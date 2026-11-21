@@ -141,10 +141,11 @@ export async function historyList(limit = 60) {
   return out.slice(0, limit);
 }
 /** Reverse every change in a batch, newest first. Recorded as its own batch. */
-export async function undoBatch(batch) {
+export async function undoBatch(batch, label = null) {
   const rows = await db.history.where('batch').equals(batch).reverse().sortBy('seq');
   if (!rows.length) return 0;
-  beginBatch('Undo: ' + (rows.find(r => r.label)?.label || 'change'));
+  const was = rows.find(r => r.label)?.label || 'change';
+  beginBatch(label || 'Undo: ' + was);
   try {
     for (const r of rows) {
       if (r.before) await put(r.tbl, r.before);
@@ -154,6 +155,20 @@ export async function undoBatch(batch) {
   for (const r of rows) await db.history.update(r.seq, { undone: true });
   return rows.length;
 }
+/**
+ * The undo that Redo would reverse: the newest change, when it's an Undo that hasn't been redone.
+ * { batch, label } (label: what it undid) or null.
+ */
+export async function redoable() {
+  const l = await historyList(5);
+  const top = l[0];
+  return top && !top.undone && (top.label || '').startsWith('Undo: ') ? { batch: top.batch, label: top.label.slice(6) } : null;
+}
+/** Puts back what the last Undo took back (by undoing the undo), as one change. */
+export async function redo() {
+  const r = await redoable();
+  return r ? undoBatch(r.batch, 'Redo: ' + r.label) : 0;
+}
 
 // ---- what you may change in a shared budget -----------------------------------------------
 // The server says your level in this budget (role) and who you are to it (actor, what your
@@ -161,6 +176,8 @@ export async function undoBatch(batch) {
 // have no limits. The server enforces the same rules; this keeps the app from making changes that
 // would only be refused.
 export const access = { role: null, actor: null };
+/** Who you are in this budget (the server's name for you), or null offline. */
+export function actorName() { return access.actor || null; }
 export function setAccess(role, actor) {
   if (!role || (role === access.role && actor === access.actor)) return;
   access.role = role; access.actor = actor || null;
@@ -180,6 +197,11 @@ function refuse() {
 /** null when allowed; 'quiet' for settings that simply aren't saved; otherwise refuses. */
 function check(tbl, row, before) {
   if (canChangeAll()) return null;
+  // "Add purchases" people share the tap-to-pay purchases they catch (capture:<id>), their own only.
+  if (access.role === 'spender' && tbl === 'household_prefs' && String(row.id || '').startsWith('capture:')) {
+    let by = null; try { by = JSON.parse((before || row).value || '{}').by; } catch {}
+    if (!by || by === access.actor) return null;
+  }
   if (tbl === 'household_prefs') return 'quiet';   // conveniences (remembered cards, badges): just not saved
   // "Add purchases": their own purchases only (money out, not a transfer), like the server.
   const purchase = r => !r || r.deleted || (!r.transfer_id && Number(r.amount) <= 0);
@@ -212,9 +234,12 @@ export async function put(tbl, row) {
     notify();
     throw e;
   }
+  if (tbl === 'transactions') lastLocalTx = Date.now();
   notify();
   return full;
 }
+/** When a transaction was last changed on this device (ms), so a change it makes can be shown. */
+export let lastLocalTx = 0;
 /**
  * Many rows of one table in a single database transaction, one history batch (one Undo) and one
  * redraw. For imports: hundreds of separate put()s each count the history and re-render the app,
@@ -253,11 +278,19 @@ export const restore = (tbl, id) => db[tbl].get(id).then(r => r && put(tbl, { ..
 
 /** Move money between accounts. `category_id` (optional) makes the outflow leg a budgeted
  *  expense — used for paying off-budget loans from a category (mortgage, car loan). */
-export async function transfer({ from_account_id, to_account_id, amount, date, memo = '', category_id = null }) {
+/**
+ * Both sides of a transfer (a card or loan payment too), saved as one change: Undo takes back both.
+ * category_id: a payment to an off-budget loan comes out of that category in the same change.
+ */
+export async function transfer({ from_account_id, to_account_id, amount, date, memo = '', category_id = null, label = 'Transfer' }) {
   const transfer_id = uuid();
   const a = Math.abs(amount);
-  await put('transactions', { account_id: from_account_id, date, amount: -a, memo, transfer_id, payee: 'Transfer', category_id: category_id || null, cleared: 0 });
-  await put('transactions', { account_id: to_account_id, date, amount: a, memo, transfer_id, payee: 'Transfer', category_id: null, cleared: 0 });
+  const own = !batchId;
+  if (own) beginBatch(label);
+  try {
+    await put('transactions', { account_id: from_account_id, date, amount: -a, memo, transfer_id, payee: 'Transfer', category_id: category_id || null, cleared: 0 });
+    await put('transactions', { account_id: to_account_id, date, amount: a, memo, transfer_id, payee: 'Transfer', category_id: null, cleared: 0 });
+  } finally { if (own) endBatch(); }
   return transfer_id;
 }
 

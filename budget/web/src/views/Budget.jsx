@@ -270,6 +270,8 @@ export function Budget({ data }) {
             <span>Card debt to fund: <b class="money">{fmt(mc.payoffDebt.amount)}</b> in {mc.payoffDebt.cat.name}</span>
             {v.ready_to_assign > 0 && <button class="link" onClick={async () => {
               const add = Math.min(v.ready_to_assign, mc.payoffDebt.amount);
+              const all = add >= v.ready_to_assign;
+              if (!(await ask(`Assign ${fmt(add)} to ${mc.payoffDebt.cat.name}?${all ? `\n\nThat's all of your Ready to assign: nothing will be left for other categories this month.` : `\n\n${fmt(v.ready_to_assign - add)} stays in Ready to assign.`}`, { title: all ? 'Use all of Ready to assign?' : 'Fund card debt?', ok: `Assign ${fmt(add)}` }))) return;
               await assign(mc.payoffDebt.cat.id, month, mc.payoffDebt.cat.assigned + add);
               ui.toast(`Funded ${fmt(add)} toward ${mc.payoffDebt.cat.name}`);
             }}>Fund {fmt(Math.min(v.ready_to_assign, mc.payoffDebt.amount))}</button>}
@@ -492,7 +494,7 @@ export function Budget({ data }) {
 /** Dashboard "Category detail" widget: the chosen category, opened. */
 function CategoryDetail({ c, ...rest }) {
   if (!c) return <div class="card"><span class="eyebrow">Category detail</span><span class="head">Tap a category to see its details, trend and transactions here.</span></div>;
-  return <div class="card detailw"><span class="eyebrow">{c.group_name}</span><CategoryRow key={c.id} c={c} open onToggle={() => {}} {...rest} /></div>;
+  return <div class="card detailw"><span class="eyebrow">{c.group_name}</span><CategoryRow key={c.id} c={c} open inline onToggle={() => {}} {...rest} /></div>;
 }
 
 function DueRow({ s, data }) {
@@ -514,7 +516,7 @@ function DueRow({ s, data }) {
 
 const ColHeads = () => <div class="ccols"><span>Category</span><span>Assigned</span><span>Spent</span><span>Available</span></div>;
 
-function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked, onToggle, rta, ui, data, closed }) {
+function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked, onToggle, rta, ui, data, closed, inline = false }) {
   const [merging, setMerging] = useState(false);
   const [moving, setMoving] = useState(false);
   const [covering, setCovering] = useState(false);
@@ -555,18 +557,9 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
     if (Object.keys(patch).length) { const { group_name, group_sort, assigned, activity, available, ...row } = c; await put('categories', { ...row, ...patch }); }
     setTarget(null); setNote(null);
   };
-  return (
-    <div class={'cat ' + view + (open ? ' open' : '') + (picked ? ' picked' : '') + (pour ? ' pour' : '')} id={'cat-' + c.id}>
-        <div class="crow" onClick={onToggle}>
-          <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
-          <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
-          <Roll class={'s money ' + (over ? 'neg' : '') + (long(spent) ? ' long' : '')} value={spent} />
-          <span><Roll class={'av money ' + avCls + (long(c.available) ? ' long' : '')} value={c.available} /></span>
-          <div class={'thin ' + (over ? 'over' : '')}><i style={`width:${over ? 100 : pct}%`} /></div>
-        </div>
-      {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{extra}</div>}
-      {c.note && !open && <div class="note" onClick={onToggle}>{c.note}</div>}
-      {open && (
+  // The category's details: in a pop-up from the list (tap outside, Back or Close to close it), or
+  // inline in a wide screen's Category detail panel.
+  const details = open && (
         <>
           {closed && <div class="head">🔒 Month closed — assignments locked.</div>}
           <PaidWith data={data} month={month} c={c} />
@@ -618,7 +611,19 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
           </div>
           {merging && <MergeCategory c={c} data={data} ui={ui} onDone={() => setMerging(false)} />}
         </>
-      )}
+  );
+  return (
+    <div class={'cat ' + view + (open ? ' open' : '') + (picked ? ' picked' : '') + (pour ? ' pour' : '')} id={'cat-' + c.id}>
+        <div class="crow" onClick={onToggle}>
+          <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
+          <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
+          <Roll class={'s money ' + (over ? 'neg' : '') + (long(spent) ? ' long' : '')} value={spent} />
+          <span><Roll class={'av money ' + avCls + (long(c.available) ? ' long' : '')} value={c.available} /></span>
+          <div class={'thin ' + (over ? 'over' : '')}><i style={`width:${over ? 100 : pct}%`} /></div>
+        </div>
+      {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{extra}</div>}
+      {c.note && !open && <div class="note" onClick={onToggle}>{c.note}</div>}
+      {open && (inline ? details : <CatSheet c={c} data={data} month={month} onClose={onToggle}>{details}</CatSheet>)}
     </div>
   );
 }
@@ -787,6 +792,29 @@ function BorrowNote({ data, month, c }) {
       {gave.map(x => <div class="head">Gave {fmt(x.amount)} to <Link x={x} /> on {dayOf(x.date)}</div>)}
     </div>
   );
+}
+
+/** A category's details as a pop-up: its name and numbers on top, everything else below. */
+function CatSheet({ c, data, month, onClose, children }) {
+  useModal(onClose);
+  const spent = -Math.min(0, c.activity);
+  return createPortal((
+    <div class="scrim" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div class="sheet catdetail" role="dialog" aria-modal="true" aria-label={c.name}>
+        <div class="handle" />
+        <div class="row between" style="align-items:flex-start">
+          <div class="col" style="min-width:0"><b class="catdetail-name"><Icon data={data} c={c} />{c.name}</b><span class="head">{c.group_name} · {monthLabel(month)}</span></div>
+          <button class="ghost" onClick={onClose}>Close</button>
+        </div>
+        <div class="catdetail-nums">
+          <div><span class="head">Assigned</span><b class="money">{fmt(c.assigned)}</b></div>
+          <div><span class="head">Spent</span><b class={'money' + (c.available < 0 ? ' neg' : '')}>{fmt(spent)}</b></div>
+          <div><span class="head">Available</span><b class={'money ' + (c.available < 0 ? 'neg' : c.available > 0 ? 'pos' : '')}>{fmt(c.available)}</b></div>
+        </div>
+        {children}
+      </div>
+    </div>
+  ), document.body);
 }
 
 /** $10,000 and up: drawn a little smaller so a category's three amounts never run into each other. */

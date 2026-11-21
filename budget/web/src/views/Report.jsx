@@ -36,7 +36,7 @@ export function Report({ data, month: m0 }) {
         <p class="muted">Generated {new Date().toLocaleString()} · amounts in USD</p>
 
         <h2>Summary</h2>
-        <table>
+        <div class="tscroll"><table>
           <tbody>
             <tr><td>Income</td><td class="num">{fmt(v.income_total)}</td></tr>
             <tr><td>Spent from categories</td><td class="num">{fmt(-spent)}</td></tr>
@@ -44,10 +44,10 @@ export function Report({ data, month: m0 }) {
             <tr><td>Available in categories</td><td class="num">{fmt(v.totals.available)}</td></tr>
             <tr><td>Ready to assign</td><td class="num">{fmt(v.ready_to_assign)}</td></tr>
           </tbody>
-        </table>
+        </table></div>
 
         <h2>Categories</h2>
-        <table>
+        <div class="tscroll"><table>
           <thead><tr><th>Category</th><th class="num">Assigned</th><th class="num">Activity</th><th class="num">Available</th></tr></thead>
           <tbody>
             {v.groups.filter(g => g.rows.length).map(g => [
@@ -56,16 +56,16 @@ export function Report({ data, month: m0 }) {
             ])}
             <tr class="grp"><td>Total</td><td class="num">{fmt(v.totals.assigned)}</td><td class="num">{fmt(v.totals.activity)}</td><td class="num">{fmt(v.totals.available)}</td></tr>
           </tbody>
-        </table>
+        </table></div>
 
         <h2>Accounts at end of {monthLabel(month)}</h2>
-        <table>
+        <div class="tscroll"><table>
           <thead><tr><th>Account</th><th>Type</th><th class="num">Balance</th></tr></thead>
           <tbody>{accts.map(a => <tr><td>{a.name}</td><td>{a.type}{a.on_budget ? '' : ' (off budget)'}</td><td class="num">{fmt(a.balance)}</td></tr>)}</tbody>
-        </table>
+        </table></div>
 
         <h2>Transactions ({txs.length})</h2>
-        <table class="small">
+        <div class="tscroll"><table class="small">
           <thead><tr><th>Date</th><th>Payee</th><th>Account</th><th>Category</th><th class="num">Amount</th></tr></thead>
           <tbody>
             {txs.map(t => (
@@ -79,7 +79,7 @@ export function Report({ data, month: m0 }) {
             ))}
             {!txs.length && <tr><td colspan="5" class="muted">No transactions in {monthLabel(month)}.</td></tr>}
           </tbody>
-        </table>
+        </table></div>
       </div>
     </div>
   );

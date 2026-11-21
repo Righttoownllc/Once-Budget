@@ -5,7 +5,7 @@
 import { listCaptures, onNative, isNative, callNative, captureBudget, budgetId, BRIDGE_VERSION, finishCapture } from './platform.js';
 import { applyRules, ruleKey, getDefaultAccount } from './features.js';
 import { payeeMemory, monthView, ym, fmt } from './budget.js';
-import { put, remove, setPref, canChangeAll } from './store.js';
+import { put, remove, setPref, canChangeAll, canAddPurchases, actorName } from './store.js';
 
 // Caught purchases are shared with the budget while they wait ("capture:<id>" budget settings), so
 // every phone and the web app show the same "to log" bubble, and saving or dismissing it anywhere
@@ -20,8 +20,12 @@ const published = new Set((() => { try { return JSON.parse(localStorage.getItem(
 const savePub = () => { try { localStorage.setItem(PUB, JSON.stringify([...published].slice(-200))); } catch {} };
 export const captures = () => list;
 export const onCaptures = fn => { subs.add(fn); return () => subs.delete(fn); };
-const shareable = () => !!data && canChangeAll() && captureBudget() === budgetId();
-const fields = c => ({ id: c.id, amount: c.amount, merchant: c.merchant, card: c.card, last4: c.last4, postedAt: c.postedAt, hidden: !!c.hidden });
+const shareable = () => !!data && canAddPurchases() && captureBudget() === budgetId();
+// A shared purchase records who caught it. Everyone in the budget sees it; logging (or dismissing) it
+// is for the person who caught it, or an owner or member (people at "Add purchases" can't log
+// someone else's; the server refuses that too).
+const fields = c => ({ id: c.id, amount: c.amount, merchant: c.merchant, card: c.card, last4: c.last4, postedAt: c.postedAt, hidden: !!c.hidden, by: actorName() });
+export const canLogCapture = c => canChangeAll() || !c.shared || (!!c.by && c.by === actorName());
 
 async function merge() {
   const prefs = data?.prefs || {}, txIds = new Set((data?.txs || []).map(t => t.id));

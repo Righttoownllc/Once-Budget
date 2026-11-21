@@ -4,9 +4,9 @@ import { ask } from '../dialog.js';
 import { fmt, today, payeeMemory, frequentCategories, monthView, ym, addDays, parseMoney, stampLabel } from '../budget.js';
 import { put, remove, transfer, restore, haptic, beginBatch, endBatch, uuid, setPref, canChangeAll } from '../store.js';
 import { finishCapture, canOpenWallet, openWallet } from '../platform.js';
-import { cardKey, cardLabel, refreshCaptures, doneCapture, captureTxId } from '../captures.js';
+import { cardKey, cardLabel, refreshCaptures, doneCapture, captureTxId, canLogCapture } from '../captures.js';
 import { useUI, useModal } from '../main.jsx';
-import { applyRules, learnRule, getDefaultAccount, isClosedDate, perBudget } from '../features.js';
+import { applyRules, learnRule, getDefaultAccount, isClosedDate, perBudget, loanIcon } from '../features.js';
 import { CatInput, CatPicker } from './CatInput.jsx';
 import { Pick } from './Pick.jsx';
 import { catIcon } from '../icons.jsx';
@@ -47,9 +47,19 @@ export function QuickAdd({ data, opts, onClose }) {
 
   // "Add purchases" people log purchases only: no income, transfers or card payments.
   const onlySpent = !canChangeAll();
-  const [kind, setKind] = useState(editing ? (otherLeg ? 'transfer' : editing.amount > 0 ? 'in' : 'out') : onlySpent ? 'out' : opts.kind || (opts.pay_to ? 'transfer' : 'out'));
+  // An existing loan payment (a transfer into an off-budget loan) opens as Spent with "This is a loan
+  // payment" ticked, the same way it was entered, whichever side of it was tapped.
+  const acctOf = id => data.accounts.find(a => a.id === id);
+  const loanLeg = otherLeg ? [editing, otherLeg].find(t => acctOf(t.account_id)?.type === 'loan' && !acctOf(t.account_id)?.on_budget && t.amount > 0) : null;
+  const payLeg = loanLeg ? [editing, otherLeg].find(t => t !== loanLeg) : null;
+  const loanEdit = !!loanLeg && payLeg.amount < 0;
+  const [loanOn, setLoanOn] = useState(loanEdit);   // "This is a loan payment" (Spent): a transfer to the loan, from the category
+  const [kind, setKind] = useState(loanEdit ? 'out' : editing ? (otherLeg ? 'transfer' : editing.amount > 0 ? 'in' : 'out') : onlySpent ? 'out' : opts.kind || (opts.pay_to ? 'transfer' : 'out'));
   // A tip the bank hasn't posted: the amount box holds what the bank shows (before the tip).
   const startTip = editing && !otherLeg ? tipWaiting(editing) : 0;
+  // The keypad stays folded away when the amount is already known (a tap-to-pay purchase, an edit, a
+  // Pay button), so approving is just category and Save; tapping the amount brings it up.
+  const [padOpen, setPadOpen] = useState(!(editing || opts.amount || opts.capture?.amount));
   const [digits, setDigits] = useState(editing ? String(Math.abs(editing.amount) - startTip) : opts.amount ? String(opts.amount) : '');
   // An existing tip that matches one of the percent buttons opens with that button picked.
   const [tipMode, setTipMode] = useState(() => {
@@ -63,7 +73,7 @@ export function QuickAdd({ data, opts, onClose }) {
   const [payee, setPayee] = useState(editing?.payee && !otherLeg ? editing.payee : opts.payee || '');
   const [category, setCategory] = useState(editing?.category_id || (otherLeg && otherLeg.category_id) || '');
   const defAcct = getDefaultAccount();
-  const [account, setAccount] = useState(editing?.account_id || opts.account_id || (openAccts.some(a => a.id === defAcct) ? defAcct : null) || openAccts.find(a => !acctIsLiability(a.type))?.id || openAccts[0]?.id || '');
+  const [account, setAccount] = useState((loanEdit ? payLeg.account_id : null) || editing?.account_id || opts.account_id || (openAccts.some(a => a.id === defAcct) ? defAcct : null) || openAccts.find(a => !acctIsLiability(a.type))?.id || openAccts[0]?.id || '');
   const [other, setOther] = useState(otherLeg?.account_id || opts.pay_to || openAccts.find(a => a.id !== (opts.account_id || openAccts[0]?.id))?.id || '');
   const [date, setDate] = useState(editing?.date || opts.date || today());
   const cap = opts.capture || null;
@@ -75,7 +85,7 @@ export function QuickAdd({ data, opts, onClose }) {
     if (cap?.last4 && account && data.prefs?.[cardKey(cap.last4)] !== account) await setPref(cardKey(cap.last4), account);
   };
   const finishCap = async () => { if (cap) await doneCapture(cap); };
-  const dismissCap = async () => { await doneCapture(cap); ui.toast('Dismissed tap-to-pay purchase', { plain: true }); onClose(); };
+  const dismissCap = async () => { if (!canLogCapture(cap)) return; await doneCapture(cap); ui.toast('Dismissed tap-to-pay purchase', { plain: true }); onClose(); };
   const closedNew = !editing && isClosedDate(data, date);
   const [cleared, setCleared] = useState(editing ? editing.cleared > 0 : false);
   const [memo, setMemo] = useState(editing?.memo || '');
@@ -147,6 +157,22 @@ export function QuickAdd({ data, opts, onClose }) {
     return ids.map(id => catById[id]).filter(Boolean).slice(0, 6);
   }, [frequent, category, kind, other]);
 
+  // Loans offered for "This is a loan payment": every open loan, unless it was set not to be (loanpay:<id> = 0).
+  const loans = openAccts.filter(a => a.type === 'loan' && (data.prefs?.['loanpay:' + a.id] !== '0' || a.id === loanLeg?.account_id));
+  const [loanId, setLoanId] = useState(loanEdit ? loanLeg.account_id : '');
+  const loan = loans.find(a => a.id === loanId) || loans[0] || null;
+  // Ticking "This is a loan payment" picks the category it came from last time (or one named like a
+  // loan payment), unless you've already chosen one.
+  useEffect(() => {
+    if (!loanOn || !loan || touchedCat) return;
+    const legs = new Set(data.txs.filter(t => t.account_id === loan.id && t.transfer_id).map(t => t.transfer_id));
+    const last = data.txs.filter(t => legs.has(t.transfer_id) && t.account_id !== loan.id && t.category_id).sort((a, b) => b.date.localeCompare(a.date))[0]?.category_id;
+    const words = loan.name.toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2);
+    const named = data.categories.find(c => !c.deleted && !isIncomeCat(c.id) && words.some(w => c.name.toLowerCase().includes(w)))
+      || data.categories.find(c => !c.deleted && !isIncomeCat(c.id) && /car payment|loan|mortgage|student/i.test(c.name));
+    const pick = (last && catById[last]) ? last : named?.id;
+    if (pick) setCategory(pick);
+  }, [loanOn, loan?.id]);
   const selectedAcct = openAccts.find(a => a.id === account);
   const otherAcct = openAccts.find(a => a.id === other);
   // Paying an off-budget loan: the money leaves the budget for good, so it comes from a category.
@@ -213,16 +239,34 @@ export function QuickAdd({ data, opts, onClose }) {
     return hit || null;
   };
 
+  // A payment to a card or loan moves real money: say exactly what will happen before doing it.
+  const confirmPay = (to, from) => ask(`Pay ${fmt(cents)} to ${to.name} from ${from?.name || 'this account'}?${to.on_budget ? '' : `\n\nIt comes out of ${catById[category]?.name || 'Ready to Assign'} and lowers what you owe on ${to.name}.`}`, { title: 'Make this payment?', ok: `Pay ${fmt(cents)}` });
   const save = async (another = false, force = false) => {
     if (!cents) return;
+    if (cap && !canLogCapture(cap)) { ui.toast('Someone else caught this purchase. They, or an owner, can log it.', { plain: true }); return; }
+    if (kind === 'out' && loanOn && loan && !(editing && (editing.split_id || (otherLeg && !loanEdit)))) {
+      if (!(await confirmPay(loan, selectedAcct))) return;
+      // A purchase already entered (or this loan payment, edited) is removed and replaced in the same change.
+      beginBatch(loanEdit ? `Edited payment to ${loan.name}` : editing ? `Made ${editing.payee || 'a purchase'} a payment to ${loan.name}` : `Paid ${loan.name} ${fmt(cents)}`);
+      try {
+        if (editing) await remove('transactions', editing.id);
+        if (otherLeg) await remove('transactions', otherLeg.id);
+        await transfer({ from_account_id: account, to_account_id: loan.id, amount: cents, date, memo, category_id: category || null });
+      } finally { endBatch(); }
+      haptic('success'); ui.toast(`${editing ? 'Now a payment to' : 'Paid'} ${loan.name}${category ? ' from ' + catById[category].name : ''}`); onClose(); return;
+    }
     if (!force) {
       const card = looksLikePayment();
       if (card) { setGuard({ card, another }); return; }
     }
     if (kind === 'transfer') {
       if (!other || other === account) return;
-      if (editing && otherLeg) { await remove('transactions', editing.id); await remove('transactions', otherLeg.id); }
-      await transfer({ from_account_id: account, to_account_id: other, amount: cents, date, memo, category_id: loanPay ? category || null : null });
+      if (otherAcct && acctIsLiability(otherAcct.type) && !(await confirmPay(otherAcct, selectedAcct))) return;
+      beginBatch(otherAcct && acctIsLiability(otherAcct.type) ? `Paid ${otherAcct.name} ${fmt(cents)}` : `Transfer ${fmt(cents)}`);
+      try {
+        if (editing && otherLeg) { await remove('transactions', editing.id); await remove('transactions', otherLeg.id); }
+        await transfer({ from_account_id: account, to_account_id: other, amount: cents, date, memo, category_id: loanPay ? category || null : null });
+      } finally { endBatch(); }
       if (loanPay && category) {
         const txs = data.txs.concat([{ id: 'x', account_id: account, date, amount: -cents, category_id: category }]);
         const v = monthView({ ...data, txs }, ym());
@@ -259,8 +303,11 @@ export function QuickAdd({ data, opts, onClose }) {
         ...(!editing && cap?.postedAt ? { created_at: cap.postedAt } : {}),
         ...(!editing && cap ? { id: captureTxId(cap) } : {}),
       };
-      if (editing && otherLeg) await remove('transactions', otherLeg.id);
-      const saved = await put('transactions', row);
+      let saved;
+      if (editing && otherLeg) {
+        beginBatch(`Changed transfer to ${finalPayee || 'a transaction'}`);
+        try { await remove('transactions', editing.id); await remove('transactions', otherLeg.id); saved = await put('transactions', row); } finally { endBatch(); }
+      } else saved = await put('transactions', row);
       // 15. confirmation with the category's new available
       if (row.category_id) {
         const txs = data.txs.filter(t => t.id !== saved.id).concat([saved]);
@@ -320,7 +367,7 @@ export function QuickAdd({ data, opts, onClose }) {
           </div>
         )}
         {cap?.hidden && canOpenWallet() && <button class="ghost" style="align-self:center" onClick={() => openWallet().catch(e => ui.toast(e.message))}>See amount in Google Wallet ›</button>}
-        <div class={'amt money ' + (kind === 'in' ? 'pos' : '')}>
+        <div class={'amt money ' + (kind === 'in' ? 'pos' : '') + (padOpen ? '' : ' tapamt')} role="button" tabIndex={0} aria-label={padOpen ? 'Amount' : 'Amount: tap to change'} onClick={() => setPadOpen(true)}>
           {kind === 'in' ? '+' : kind === 'out' ? '−' : ''}${whole}.<span class="cents">{frac}</span>
         </div>
         {tipOn && !tipOpen && <button class="memo-link" style="align-self:center;margin-top:-6px" onClick={() => setTipOpen(true)}>+ tip</button>}
@@ -421,6 +468,15 @@ export function QuickAdd({ data, opts, onClose }) {
             <input type="date" aria-label="Date" value={date} onInput={e => setDate(e.target.value)} />
           </div>
         </div>
+        {kind === 'out' && !(editing && (editing.split_id || (otherLeg && !loanEdit))) && loans.length > 0 && canChangeAll() && (
+          <div class="loanpay">
+            <label class="toggle"><input type="checkbox" checked={loanOn} onChange={e => setLoanOn(e.target.checked)} /> <span>{loan ? loanIcon(data, loan) : '🏦'} This is a loan payment</span></label>
+            {loanOn && <>
+              {loans.length > 1 && <div class="field"><span class="lbl">Loan</span><Pick title="Which loan?" value={loan?.id} onChange={setLoanId} options={loans.map(a => ({ value: a.id, label: `${loanIcon(data, a)} ${a.name}` }))} /></div>}
+              <span class="head">Pays {loan.name}: it comes out of {catById[category]?.name || 'the category you pick'} and lowers what you owe, as one change (Undo takes back both).</span>
+            </>}
+          </div>
+        )}
         {(kind !== 'transfer' || !showMemo) && (
           <div class="row addopts">
             {kind !== 'transfer' && <label class="check"><input type="checkbox" checked={cleared} onChange={e => setCleared(e.target.checked)} /> Cleared</label>}
@@ -440,10 +496,18 @@ export function QuickAdd({ data, opts, onClose }) {
               ? <>Card payments are transfers, not spending — the money already left {catById[category]?.name || 'a category'} when you swiped. Saving this as "Spent" would count it twice.</>
               : <>Loan payments should also lower the {guard.card.name} balance. Saved as a payment, it still comes out of {catById[category]?.name || 'the category you pick'} — and the loan goes down too.</>}</span>
             <div class="row" style="flex-wrap:wrap">
-              <button class="primary" onClick={async () => { setGuard(null); const toLoan = !guard.card.on_budget; await transfer({ from_account_id: account, to_account_id: guard.card.id, amount: cents, date, memo, category_id: toLoan ? category || null : null }); ui.toast(toLoan ? `Paid ${guard.card.name}${category ? ' from ' + catById[category].name : ''}` : `Paid ${guard.card.name}`); onClose(); }}>Yes, make it a payment</button>
+              <button class="primary" onClick={async () => { setGuard(null); const toLoan = !guard.card.on_budget; await transfer({ from_account_id: account, to_account_id: guard.card.id, amount: cents, date, memo, category_id: toLoan ? category || null : null, label: `Paid ${guard.card.name} ${fmt(cents)}` }); ui.toast(toLoan ? `Paid ${guard.card.name}${category ? ' from ' + catById[category].name : ''}` : `Paid ${guard.card.name}`); onClose(); }}>Yes, make it a payment</button>
               <button onClick={() => { const g = guard; setGuard(null); if (!g.card.on_budget && category) rememberNotPayment(category); save(g.another, true); }}>No, it's spending</button>
             </div>
           </div>
+        ) : !padOpen ? (
+        <div class="row padclosed">
+          <button class="ghost" onClick={() => setPadOpen(true)}>✎ Change amount</button>
+          {editing ? <button class="ghost neg" onClick={del}>Delete</button> : null}
+          <button class="save" style="flex:1" onClick={() => save(false)} disabled={closedNew || !cents || (kind === 'transfer' && (!other || other === account)) || (splits && splitRest !== 0)}>
+            {editing ? 'Update' : kind === 'transfer' && acctIsLiability(openAccts.find(a => a.id === other)?.type) ? 'Pay' : 'Save'}
+          </button>
+        </div>
         ) : (
         <div class="pad">
           {['1', '2', '3'].map(k => <button onClick={() => press(k)}>{k}</button>)}

@@ -1,7 +1,7 @@
 // Helpers for the v0.4.0 features. Pure functions over the loaded data.
 import { paydaysBetween } from './paydays.js';
 import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst } from './budget.js';
-import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll } from './store.js';
+import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db } from './store.js';
 import { fmt } from './budget.js';
 import { budgetId } from './platform.js';
 /** localStorage key for something that belongs to one budget (account ids, months seen). */
@@ -91,9 +91,11 @@ export function netWorthSeries(data, monthsBack = 12) {
   const sorted = [...data.txs].sort((a, b) => a.date.localeCompare(b.date));
   let i = 0; let cash = 0, debt = 0;
   const isDebt = Object.fromEntries(data.accounts.map(a => [a.id, a.type === 'credit' || a.type === 'loan']));
+  const counted = new Set(data.accounts.filter(a => inNetWorth(data, a.id)).map(a => a.id));   // accounts left out of net worth don't count
   return months.map(m => {
     while (i < sorted.length && sorted[i].date.slice(0, 7) <= m) {
       const t = sorted[i++];
+      if (!counted.has(t.account_id)) continue;
       if (isDebt[t.account_id]) debt += t.amount; else cash += t.amount;
     }
     return { month: m, cash, debt, net: cash + debt };
@@ -127,27 +129,46 @@ export const dueScheduled = (data, within = 3) => {
   const limit = addDays(today(), within);
   return data.scheduled.filter(s => s.next_date <= limit).sort((a, b) => a.next_date.localeCompare(b.next_date));
 };
-/** Post one scheduled item as a real transaction (or transfer) and move its next_date forward. */
-export async function postScheduled(s, date = s.next_date) {
-  if (s.transfer_to) {
-    const transfer_id = uuid(); const a = Math.abs(s.amount);
-    // category_id on a transfer = loan payment from a category (outflow leg carries it)
-    await put('transactions', { account_id: s.account_id, date, amount: -a, memo: s.memo, transfer_id, payee: 'Transfer', category_id: s.category_id || null, cleared: 0 });
-    await put('transactions', { account_id: s.transfer_to, date, amount: a, memo: s.memo, transfer_id, payee: 'Transfer', category_id: null, cleared: 0 });
-  } else {
-    await put('transactions', { account_id: s.account_id, date, payee: s.payee, category_id: s.category_id || null, memo: s.memo, amount: s.amount, cleared: 0 });
-  }
-  await put('scheduled', { ...s, next_date: advance(s.next_date, s.frequency) });
+/**
+ * Post one scheduled item as a real transaction (or transfer) and move its next_date forward, as one
+ * change: Undo takes back both. Each occurrence has a fixed id ("sch-<schedule>-<date>"), so posting
+ * it twice is still one transaction, and an automatic post you undid isn't posted again by itself.
+ */
+export const occurrenceId = (s, date = s.next_date) => `sch-${s.id}-${date}`;
+export async function postScheduled(s, date = s.next_date, auto = false) {
+  const oid = occurrenceId(s, s.next_date);
+  const own = beginBatch(`${auto ? 'Auto-posted' : 'Posted'} ${s.payee && s.payee !== 'Transfer' ? s.payee : 'scheduled transfer'} ${fmt(Math.abs(s.amount))}`);
+  try {
+    if (s.transfer_to) {
+      const transfer_id = uuid(); const a = Math.abs(s.amount);
+      // category_id on a transfer = loan payment from a category (outflow leg carries it)
+      await put('transactions', { id: oid + '-a', account_id: s.account_id, date, amount: -a, memo: s.memo, transfer_id, payee: 'Transfer', category_id: s.category_id || null, cleared: 0, deleted: 0 });
+      await put('transactions', { id: oid + '-b', account_id: s.transfer_to, date, amount: a, memo: s.memo, transfer_id, payee: 'Transfer', category_id: null, cleared: 0, deleted: 0 });
+    } else {
+      await put('transactions', { id: oid, account_id: s.account_id, date, payee: s.payee, category_id: s.category_id || null, memo: s.memo, amount: s.amount, cleared: 0, deleted: 0 });
+    }
+    await put('scheduled', { ...s, next_date: advance(s.next_date, s.frequency) });
+  } finally { endBatch(); }
+  return own;
 }
 export const skipScheduled = s => put('scheduled', { ...s, next_date: advance(s.next_date, s.frequency) });
-/** Auto-post anything marked auto that is due today or earlier. Returns count. */
+/** True when this occurrence was posted and then taken back (Undo or delete): don't post it by itself again. */
+async function takenBack(s) {
+  const oid = occurrenceId(s);
+  const row = (await db.transactions.get(oid)) || (await db.transactions.get(oid + '-a'));
+  return !!row && !!row.deleted;
+}
 export async function autoPostDue(data) {
   if (!canChangeAll()) return 0;   // someone with a limited level in a shared budget: owners' devices post these
   let n = 0;
   for (const s of data.scheduled.filter(s => s.auto && s.next_date <= today())) {
-    // Guard against posting the same thing repeatedly if months were missed: post each due occurrence.
+    // Post each due occurrence (months may have been missed). One you took back stays due, in the
+    // Due list, to post or skip by hand.
     let cur = s;
-    while (cur.next_date <= today()) { await postScheduled(cur); cur = { ...cur, next_date: advance(cur.next_date, cur.frequency) }; n++; if (n > 50) break; }
+    while (cur.next_date <= today()) {
+      if (await takenBack(cur)) break;
+      await postScheduled(cur, cur.next_date, true); cur = { ...cur, next_date: advance(cur.next_date, cur.frequency) }; n++; if (n > 50) break;
+    }
   }
   return n;
 }
@@ -370,7 +391,9 @@ export const setDefaultAccount = id => { try { id ? localStorage.setItem(DEF_KEY
  */
 export function ageOfMoney(data, asOf = today()) {
   const onBudget = new Set(data.accounts.filter(a => a.on_budget).map(a => a.id));
-  const txs = data.txs.filter(t => onBudget.has(t.account_id) && !t.transfer_id && t.date <= asOf)
+  // A starting balance that's a debt (what a card already owed when you added it) isn't spending:
+  // counting it would use up your oldest money on paper and make real purchases look brand new.
+  const txs = data.txs.filter(t => onBudget.has(t.account_id) && !t.transfer_id && t.date <= asOf && !(t.amount < 0 && t.payee === 'Starting balance'))
     .sort((a, b) => a.date.localeCompare(b.date) || a.updated_at - b.updated_at);
   // Transfers to off-budget accounts (loan payments) are real outflows from the budget's view.
   const loanPays = data.txs.filter(t => onBudget.has(t.account_id) && t.transfer_id && t.amount < 0 && t.date <= asOf &&
@@ -790,3 +813,16 @@ export function coverNotes(data, month, catId) {
 }
 /** Opens a category on the Budget tab (in `month`), from anywhere on it. */
 export const goCat = (id, month) => dispatchEvent(new CustomEvent('budget:gocat', { detail: { id, month } }));
+
+// ---- Loan kinds and net worth -------------------------------------------------------
+/** What kind of loan an account is (household_prefs loankind:<id>), guessed from its name until set. */
+export const LOAN_KINDS = [['car', 'Car', '🚗'], ['mortgage', 'Mortgage', '🏠'], ['student', 'Student', '🎓'], ['personal', 'Personal', '💵'], ['other', 'Other', '🏦']];
+export function loanKind(data, a) {
+  const set = data.prefs?.['loankind:' + a.id];
+  if (set && LOAN_KINDS.some(k => k[0] === set)) return set;
+  const n = (a.name || '').toLowerCase();
+  return /mortgage|home|house|condo/.test(n) ? 'mortgage' : /car|auto|truck|van|vehicle|bolt|prius|civic|camry|ford|honda|toyota|tesla/.test(n) ? 'car' : /student|school|college/.test(n) ? 'student' : 'other';
+}
+export const loanIcon = (data, a) => (LOAN_KINDS.find(k => k[0] === loanKind(data, a)) || LOAN_KINDS[4])[2];
+/** Whether an account counts in net worth (household_prefs networth:<id> = 0 leaves it out). */
+export const inNetWorth = (data, id) => data.prefs?.['networth:' + id] !== '0';

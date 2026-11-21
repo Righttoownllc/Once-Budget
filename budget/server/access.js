@@ -119,10 +119,21 @@ export const canChangeAll = role => role === 'owner' || role === 'member';
  * change their own purchases only: money going out, not a transfer (so no card or loan payments, no
  * moving money between accounts) and no income. Deleting their own purchase is allowed.
  */
-export function mayWrite(role, actor, tbl, prev, row = null) {
+export function mayWrite(role, actor, tbl, prev, row = null, hh = null) {
   if (canChangeAll(role)) return true;
+  // "Add purchases": they share the tap-to-pay purchases they catch (capture:<id>), their own only.
+  if (role === 'spender' && tbl === 'household_prefs' && row && String(row.id || '').startsWith('capture:')) {
+    const by = v => { try { return JSON.parse(v || '{}').by || null; } catch { return null; } };
+    if (prev && by(prev.value) !== actor) return false;
+    return row.deleted ? true : by(row.value) === actor;
+  }
   if (role !== 'spender' || tbl !== 'transactions') return false;
   if (prev && prev.created_by !== actor) return false;
+  // A tap-to-pay purchase someone else caught (shared as capture:<id>, saved as cap-<id>) is theirs to log.
+  if (hh && row && !prev && String(row.id || '').startsWith('cap-')) {
+    const cap = db.prepare('SELECT value FROM household_prefs WHERE household_id = ? AND id = ? AND deleted = 0').get(hh, 'capture:' + row.id.slice(4));
+    try { const by = cap && JSON.parse(cap.value).by; if (by && by !== actor) return false; } catch {}
+  }
   if (row && !row.deleted && (row.transfer_id || Number(row.amount) > 0)) return false;
   if (prev && (prev.transfer_id || Number(prev.amount) > 0)) return false;
   return true;

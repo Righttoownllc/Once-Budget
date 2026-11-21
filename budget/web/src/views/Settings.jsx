@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Shell } from '../main.jsx';
 import { db, sync, syncState, TABLES, put, putMany, APP_VERSION, CHANGELOG, updateAvailable, beginBatch, endBatch, historyList, undoBatch, reloadApp } from '../store.js';
-import { confirmUndo } from '../main.jsx';
+import { confirmUndo, undoToast } from '../main.jsx';
 import { ask, tell } from '../dialog.js';
 import { connState, useUI, applyUpdate, enablePush, disablePush, pushStatus } from '../main.jsx';
 import { useState as useS } from 'preact/hooks';
@@ -295,7 +295,7 @@ function History({ alwaysOpen }) {
                 <div class="p" style="font-size:14px">{b.label || 'Change'}{b.count > 1 ? <span class="pill" style="margin-left:6px">{b.count}</span> : null}</div>
                 <div class="s">{when(b.ts)}{b.undone ? ' · undone' : ''}</div>
               </div>
-              {!b.undone && <button style="min-height:34px;padding:5px 10px" onClick={async () => { if (!(await confirmUndo(b.label))) return; const n = await undoBatch(b.batch); ui.toast(`Undid ${n} change${n === 1 ? '' : 's'}`); refresh(); }}>Undo</button>}
+              {!b.undone && <button style="min-height:34px;padding:5px 10px" onClick={async () => { if (!(await confirmUndo(b.label))) return; const n = await undoBatch(b.batch); undoToast(ui, b.label, n); refresh(); }}>Undo</button>}
             </div>
           ))}
         </div>

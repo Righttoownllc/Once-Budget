@@ -3,11 +3,13 @@
   --head: #1b2a41; --head-ink: #fff; --head-muted: #b9c3d3; --head-pos: #8fe0b0;
   --pos: #2f855a; --neg: #c53030; --neg-bg: #fde2e2; --pos-bg: #c6f6d5; --rec-bg: #bee3f8; --rec-ink: #2a4365;
   --sheet-shadow: 0 -8px 30px rgba(0,0,0,.18);
+  --cash: #0d9488; --cash-bg: #ccfbf1; --credit: #6d5bd0; --credit-bg: #ede9fe; --loan: #d97706; --loan-bg: #fef3c7;
 }
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; }
   :root { --bg: #0f172a; --card: #1e293b; --ink: #e2e8f0; --muted: #94a3b8; --line: #2b3a50; --chip: #273449;
-    --head: #0b1322; --pos: #4ade80; --neg: #f87171; --neg-bg: #4a1d1d; --pos-bg: #1f3d2c; --rec-bg: #1e3a5f; --rec-ink: #bfdbfe; }
+    --head: #0b1322; --pos: #4ade80; --neg: #f87171; --neg-bg: #4a1d1d; --pos-bg: #1f3d2c; --rec-bg: #1e3a5f; --rec-ink: #bfdbfe;
+    --cash: #2dd4bf; --cash-bg: #134e4a; --credit: #a78bfa; --credit-bg: #2e2657; --loan: #fbbf24; --loan-bg: #4a3510; }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { height: 100%; }
@@ -994,3 +996,68 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .txamt { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
 .tipwait { font-size: 11px; font-weight: 600; color: #d97706; white-space: nowrap; }
 @media (prefers-color-scheme: dark) { .tipwait { color: #f59e0b; } }
+
+/* Monthly report on a narrow phone: smaller text and tighter cells so the money columns fit; a table
+   that still can't fit (the transactions list) scrolls sideways instead of being cut off. */
+.report-page .tscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 480px) {
+  .report-page { padding: 12px 10px; }
+  .report-page h1 { font-size: 18px; }
+  .report-page table { font-size: 11.5px; }
+  .report-page table.small { font-size: 10.5px; }
+  .report-page th, .report-page td { padding: 3px 3px; }
+  .report-page td.indent { padding-left: 10px; }
+}
+@media print { .report-page .tscroll { overflow: visible; } }
+/* Quick add: "This is a loan payment" */
+.loanpay { display: flex; flex-direction: column; gap: 6px; background: var(--chip); border-radius: 12px; padding: 8px 10px; }
+/* Confirmations (ask/tell) always sit above any open sheet, so their buttons can be tapped. */
+.scrim.center { z-index: 60; }
+.nwrow { background: var(--chip); border-radius: 10px; padding: 8px 10px; align-items: center; gap: 8px; }
+/* A category's details as a pop-up */
+.catdetail { gap: 10px; }
+.catdetail-name { font-size: 18px; display: flex; align-items: center; gap: 6px; }
+.catdetail-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.catdetail-nums > div { display: flex; flex-direction: column; background: var(--chip); border-radius: 12px; padding: 8px 10px; min-width: 0; }
+.catdetail-nums b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Quick add with the keypad folded away: the amount is tappable, and Save sits on its own row */
+.amt.tapamt { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 6px; text-decoration-thickness: 2px; }
+.padclosed { gap: 8px; align-items: stretch; }
+.padclosed .save { background: var(--pos); color: #fff; border: 0; min-height: 52px; font-size: 17px; font-weight: 700; border-radius: 14px; }
+/* The category pill after your change moves a category's money (see CatPill in main.jsx) */
+.pillstack { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: calc(100vw - 32px); pointer-events: none; }
+.catpill { display: flex; align-items: center; gap: 8px; max-width: 100%; white-space: nowrap; background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 12px 6px 6px; box-shadow: 0 8px 24px rgba(0,0,0,.28); font-size: 14px;
+  animation: pillIn .25s ease-out, pillOut .3s ease-in 3.2s forwards; }
+.catpill .ic { width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--chip); display: grid; place-items: center; font-size: 15px; }
+.catpill .nm { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.catpill .roll { display: inline-flex; flex: none; height: 20px; line-height: 20px; overflow: hidden; font-weight: 800; font-variant-numeric: tabular-nums; animation: rollTint 1.4s ease-out; }
+.catpill.down .roll { --tint: var(--neg); } .catpill.up .roll { --tint: var(--pos); }
+.catpill .roll.neg { color: var(--neg); }
+.catpill .col { display: inline-flex; flex-direction: column; height: 40px; animation: .7s cubic-bezier(.2,.8,.2,1) both; }
+.catpill .col b { height: 20px; font-weight: 800; }
+.catpill.down .col { animation-name: rollDown; } .catpill.up .col { animation-name: rollUp; }
+.catpill .tag { flex: none; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 7px; animation: tagPop .3s ease-out .35s both; }
+.catpill.down .tag { background: var(--neg-bg); color: var(--neg); } .catpill.up .tag { background: var(--pos-bg); color: var(--pos); }
+@keyframes rollDown { from { transform: translateY(-20px); } to { transform: translateY(0); } }
+@keyframes rollUp { from { transform: translateY(0); } to { transform: translateY(-20px); } }
+@keyframes rollTint { 0%, 55% { color: var(--tint); } }
+@keyframes tagPop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
+@keyframes pillIn { from { opacity: 0; transform: translateY(-14px); } }
+@keyframes pillOut { to { opacity: 0; transform: translateY(-14px); } }
+@media (prefers-reduced-motion: reduce) {
+  .catpill, .catpill .roll, .catpill .tag { animation: none; }
+  .catpill .col { animation: none; transform: translateY(0); }
+  .catpill.up .col { transform: translateY(-20px); }
+}
+/* Account list: a colour stripe per account type; the default account's row is tinted in that colour */
+.acct.tone-cash { --tone: var(--cash); --tone-bg: var(--cash-bg); }
+.acct.tone-credit { --tone: var(--credit); --tone-bg: var(--credit-bg); }
+.acct.tone-loan { --tone: var(--loan); --tone-bg: var(--loan-bg); }
+.acct[class*="tone-"] { position: relative; padding-left: 14px; }
+.acct[class*="tone-"]::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 4px; border-radius: 2px; background: var(--tone); }
+.acct.def { background: var(--tone-bg); margin: 0 -14px; padding-left: 28px; padding-right: 14px; border-top-color: transparent; }
+.acct.def::before { left: 14px; }
+.acct.def + .acct { border-top-color: transparent; }
+.card > div > .acct.def:first-child { margin-top: 4px; }
+.defchip { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; line-height: 1.4; color: var(--tone); background: var(--card); border: 1px solid var(--tone); border-radius: 999px; padding: 0 7px; vertical-align: 2px; }
+.acct .pill, .defchip { white-space: nowrap; }

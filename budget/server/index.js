@@ -291,7 +291,7 @@ api.post('/sync', async c => {
       for (const row of incoming[t] || []) {
         if (!row || !row.id) continue;
         const prev = db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(row.id, hh);
-        if (!mayWrite(role, actor, t, prev, row)) { (refused[t] ||= []).push(row.id); if (prev) (current[t] ||= []).push(prev); continue; }
+        if (!mayWrite(role, actor, t, prev, row, hh)) { (refused[t] ||= []).push(row.id); if (prev) (current[t] ||= []).push(prev); continue; }
         const r = upsert(t, row, hh, actor); if (r.conflict) conflicts++; else applied[t]++;
       }
     }
@@ -300,7 +300,7 @@ api.post('/sync', async c => {
 });
 
 // Simple REST for scripting / curl testing.
-const rowOk = (c, t, id, row = null) => mayWrite(c.get('role'), c.get('user').email, t, id ? db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(id, c.get('hh')) : undefined, row);
+const rowOk = (c, t, id, row = null) => mayWrite(c.get('role'), c.get('user').email, t, id ? db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(id, c.get('hh')) : undefined, row, c.get('hh'));
 const notAllowed = c => c.json({ error: c.get('role') === 'viewer' ? 'You can view this budget but not change it.' : 'You can add purchases in this budget, and change the ones you added. Ask an owner for anything else.' }, 403);
 /** Route guard: people who can change everything in the budget (owners and members). */
 const editorsOnly = async (c, next) => (canChangeAll(c.get('role')) ? next() : notAllowed(c));

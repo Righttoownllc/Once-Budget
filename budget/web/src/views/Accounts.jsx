@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
-import { Shell, useUI, nav } from '../main.jsx';
+import { createPortal } from 'preact/compat';
+import { Shell, useUI, useModal, nav } from '../main.jsx';
 import { balances, fmt, parseMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView } from '../budget.js';
 import { put, remove, restore, haptic, beginBatch, endBatch, canChangeAll } from '../store.js';
 import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
 import { pop } from '../fun.js';
-import { reconcileAge, getDefaultAccount, setDefaultAccount } from '../features.js';
+import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, loanIcon, inNetWorth } from '../features.js';
 import { SearchResults } from './Search.jsx';
 import { CsvImport } from './CsvImport.jsx';
 import { Help } from './Info.jsx';
@@ -17,6 +18,8 @@ import { Select } from './Pick.jsx';
 
 const TYPES = { checking: 'Checking', savings: 'Savings', cash: 'Cash', credit: 'Credit card', loan: 'Loan' };
 const isLiability = t => t === 'credit' || t === 'loan';
+// Each account type's colour (a stripe on the account list): cash teal, cards purple, loans amber.
+const acctTone = t => (t === 'credit' ? 'tone-credit' : t === 'loan' ? 'tone-loan' : 'tone-cash');
 
 export function Accounts({ data }) {
   const ui = useUI();
@@ -29,24 +32,32 @@ export function Accounts({ data }) {
   const cash = accts.filter(a => !isLiability(a.type));
   const cards = accts.filter(a => a.type === 'credit');
   const loans = accts.filter(a => a.type === 'loan');
-  const sum = l => l.reduce((s, a) => s + a.balance, 0);
+  // Net worth counts only the accounts you've left in it (tap the figure to choose).
+  const sum = l => l.filter(a => inNetWorth(data, a.id)).reduce((s, a) => s + a.balance, 0);
   const netWorth = sum(accts);
+  const leftOut = accts.filter(a => !inNetWorth(data, a.id)).length;
+  const [choosing, setChoosing] = useState(false);
 
   const top = (
     <div class="col">
       <span class="eyebrow">Net worth <Help k="networth" /></span>
-      <Roll class={'rta money ' + (netWorth < 0 ? 'bad' : 'ok')} value={netWorth} ms={900} />
-      <span class="head" style="color:var(--head-muted)">Cash <b class="money" style="color:#fff">{fmt(sum(cash))}</b> · Debt <b class="money" style="color:#fff">{fmt(sum(cards) + sum(loans))}</b></span>
+      <button type="button" class="rtabtn" onClick={() => setChoosing(true)} aria-label="Net worth: choose which accounts count">
+        <Roll class={'rta money ' + (netWorth < 0 ? 'bad' : 'ok')} value={netWorth} ms={900} /><span class="rtainfo" aria-hidden="true">›</span>
+      </button>
+      <span class="head" style="color:var(--head-muted)">Cash <b class="money" style="color:#fff">{fmt(sum(cash))}</b> · Debt <b class="money" style="color:#fff">{fmt(sum(cards) + sum(loans))}</b>{leftOut ? ` · ${leftOut} account${leftOut === 1 ? '' : 's'} not counted` : ''}</span>
+      {choosing && <NetWorthSheet data={data} accts={accts} onClose={() => setChoosing(false)} />}
     </div>
   );
 
+  // The account new transactions start on (this device) is tinted in its type's colour.
+  const defId = getDefaultAccount();
   const section = (title, list) => list.length > 0 && (
     <div class="card">
       <div class="row between"><span class="eyebrow">{title}</span><span class="eyebrow money">{fmt(sum(list))}</span></div>
       <div>
         {list.map(a => (
-          <a class="acct" href={'#/accounts/' + a.id} key={a.id}>
-            <div class="col"><span style="font-weight:500">{a.name} <ReconBadge acct={a} /></span><span class="head">{a.type === 'credit' && a.balance < 0 ? <CoverTag acct={a} data={data} /> : <>{TYPES[a.type]}{a.cleared_balance !== a.balance ? ` · ${fmt(a.balance - a.cleared_balance)} uncleared` : ''}</>}{a.tips_pending > 0 && <span class="tiptag"> · bank shows {fmt(Math.abs(a.balance + a.tips_pending))}{a.balance + a.tips_pending < 0 && isLiability(a.type) ? ' owed' : ''} until {fmt(a.tips_pending)} in tips post</span>}</span></div>
+          <a class={'acct ' + acctTone(a.type) + (a.id === defId ? ' def' : '')} href={'#/accounts/' + a.id} key={a.id}>
+            <div class="col"><span style="font-weight:500">{a.name}{a.id === defId && <span class="defchip">Default</span>} <ReconBadge acct={a} /></span><span class="head">{a.type === 'credit' && a.balance < 0 ? <CoverTag acct={a} data={data} /> : <>{TYPES[a.type]}{a.cleared_balance !== a.balance ? ` · ${fmt(a.balance - a.cleared_balance)} uncleared` : ''}</>}{a.tips_pending > 0 && <span class="tiptag"> · bank shows {fmt(Math.abs(a.balance + a.tips_pending))}{a.balance + a.tips_pending < 0 && isLiability(a.type) ? ' owed' : ''} until {fmt(a.tips_pending)} in tips post</span>}</span></div>
             <Roll class={'money ' + (a.balance < 0 ? 'neg' : '')} style="font-weight:600" value={a.balance} />
           </a>
         ))}
@@ -99,6 +110,27 @@ function ReadyToPay({ data, cards }) {
   );
 }
 
+/** Choose which accounts count in net worth (household_prefs networth:<id>). */
+function NetWorthSheet({ data, accts, onClose }) {
+  useModal(onClose);
+  const toggle = async (a, on) => put('household_prefs', { id: 'networth:' + a.id, value: on ? '1' : '0' });
+  return createPortal((
+    <div class="scrim" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div class="sheet" role="dialog" aria-modal="true" aria-label="Accounts in net worth">
+        <div class="handle" />
+        <div class="row between"><b>What counts in net worth</b><button class="ghost" onClick={onClose}>Done</button></div>
+        <span class="head">Untick an account to leave it out of net worth here and in Reports. It still counts in your budget as before.</span>
+        <div class="col" style="gap:4px">
+          {accts.map(a => (
+            <label class="toggle nwrow"><input type="checkbox" checked={inNetWorth(data, a.id)} onChange={e => toggle(a, e.target.checked)} />
+              <span style="flex:1">{a.type === 'loan' ? loanIcon(data, a) + ' ' : ''}{a.name} <span class="head">{TYPES[a.type]}</span></span><b class="money">{fmt(a.balance)}</b></label>
+          ))}
+        </div>
+      </div>
+    </div>
+  ), document.body);
+}
+
 function ReconBadge({ acct }) {
   const age = reconcileAge(acct);
   if (age === null) return <span class="pill amber" title="Never reconciled">never reconciled</span>;
@@ -128,6 +160,8 @@ function NewAccount({ count, onDone, data }) {
       let msg = '';
       try {
         const a = await put('accounts', { name, type, on_budget: type === 'loan' ? 0 : 1, closed: 0, sort: count, reconciled_balance: 0 });
+        if (type === 'loan' && f.loanpay && !f.loanpay.checked) await put('household_prefs', { id: 'loanpay:' + a.id, value: '0' });
+        if (type === 'loan' && f.loankind) await put('household_prefs', { id: 'loankind:' + a.id, value: f.loankind.value });
         let bal = parseMoney(f.balance.value);
         if (debt && bal > 0) bal = -bal;   // people type what they owe as a positive number
         if (bal) await put('transactions', { account_id: a.id, date: f.date.value, payee: 'Starting balance', category_id: null, memo: '', amount: bal, cleared: 1 });
@@ -165,6 +199,8 @@ function NewAccount({ count, onDone, data }) {
         </div>
         <p class="head" style="margin:0">The rate and minimum go into the debt payoff planner. With a due day and minimum, Budget schedules the monthly payment{type === 'loan' ? (loanCat ? ` from ${loanCat.name}` : '') : ''} and reminds you the morning it's due.{type === 'credit' ? " A card's starting debt lowers Ready to Assign by that much: it's money you still need to set aside to pay it off." : ''}</p>
       </>}
+      {type === 'loan' && <label>Kind of loan<Select name="loankind">{LOAN_KINDS.map(([k, l, i]) => <option value={k}>{i} {l}</option>)}</Select></label>}
+      {type === 'loan' && <label class="toggle"><input type="checkbox" name="loanpay" defaultChecked /> <span>Offer this loan when I log a payment (car, mortgage, student loan…)</span></label>}
       {!debt && <p class="head" style="margin:0">Checking, savings and cash count toward Ready to Assign.</p>}
       <div class="row"><button class="primary">Add account</button><button type="button" onClick={() => onDone()}>Cancel</button></div>
     </form>
@@ -329,8 +365,30 @@ export function AccountDetail({ data, id }) {
 
 function AccountSettings({ acct, data, onDone, onImport }) {
   const ui = useUI();
-  const [name, setName] = useState(acct.name);
   const strip = a => { const { balance, cleared_balance, tips_pending, ...row } = a; return row; };
+  // Editable details: name, type, whether it counts in the budget, and for cards and loans the rate,
+  // minimum and (loans) whether Quick add offers it as a loan payment. Saved as one change.
+  const debtPref = (() => { try { return JSON.parse(data.prefs?.['debt:' + acct.id] || '{}'); } catch { return {}; } })();
+  const start = { name: acct.name, type: acct.type, on_budget: !!acct.on_budget, apr: debtPref.apr ?? '', min: debtPref.min ? (debtPref.min / 100).toFixed(2) : '', loanpay: data.prefs?.['loanpay:' + acct.id] !== '0', kind: loanKind(data, acct), nw: inNetWorth(data, acct.id) };
+  const [ed, setEd] = useState(start);
+  const isDebt = ed.type === 'credit' || ed.type === 'loan';
+  const saveEdit = async () => {
+    if (!ed.name.trim()) return ui.toast('Give the account a name');
+    beginBatch(`Edited account ${ed.name.trim()}`);
+    try {
+      await put('accounts', { ...strip(acct), name: ed.name.trim(), type: ed.type, on_budget: ed.on_budget ? 1 : 0 });
+      if (isDebt) {
+        const apr = String(ed.apr).trim() === '' ? undefined : Math.max(0, parseFloat(ed.apr) || 0);
+        const min = parseMoney(ed.min) || undefined;
+        await put('household_prefs', { id: 'debt:' + acct.id, value: JSON.stringify({ ...debtPref, apr, min }) });
+      }
+      if (ed.type === 'loan') await put('household_prefs', { id: 'loanpay:' + acct.id, value: ed.loanpay ? '1' : '0' });
+      if (ed.type === 'loan' && ed.kind !== start.kind) await put('household_prefs', { id: 'loankind:' + acct.id, value: ed.kind });
+      if (ed.nw !== start.nw) await put('household_prefs', { id: 'networth:' + acct.id, value: ed.nw ? '1' : '0' });
+    } finally { endBatch(); }
+    ui.toast(`Saved ${ed.name.trim()}`);
+  };
+  const changed = Object.keys(start).some(k => String(ed[k]) !== String(start[k]));
   const siblings = data.accounts.filter(a => !a.closed).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
   const idx = siblings.findIndex(a => a.id === acct.id);
   const move = async dir => {
@@ -340,11 +398,20 @@ function AccountSettings({ acct, data, onDone, onImport }) {
   };
   return (
     <div class="card form">
-      <span class="eyebrow">Account settings</span>
-      <div class="row">
-        <input value={name} onInput={e => setName(e.target.value)} aria-label="Account name" />
-        <button onClick={async () => { if (name.trim() && name !== acct.name) { await put('accounts', { ...strip(acct), name: name.trim() }); ui.toast('Renamed'); } }}>Rename</button>
-      </div>
+      <span class="eyebrow">Edit account</span>
+      <label>Name<input value={ed.name} onInput={e => setEd({ ...ed, name: e.target.value })} /></label>
+      <label>Type<Select value={ed.type} onChange={e => { const t = e.target.value; setEd({ ...ed, type: t, on_budget: t === 'loan' ? false : t !== acct.type && acct.type === 'loan' ? true : ed.on_budget }); }}>{Object.entries(TYPES).map(([k, v]) => <option value={k}>{v}</option>)}</Select></label>
+      <label class="toggle"><input type="checkbox" checked={ed.on_budget} onChange={e => setEd({ ...ed, on_budget: e.target.checked })} /> <span>Counts in the budget{ed.on_budget ? '' : ' (off budget: tracked, but not in Ready to Assign)'}</span></label>
+      {isDebt && <div class="grid2">
+        <label>Interest rate (APR %)<input class="num" inputMode="decimal" value={ed.apr} onInput={e => setEd({ ...ed, apr: e.target.value })} placeholder={ed.type === 'credit' ? 'e.g. 21.99' : 'e.g. 6.4'} /></label>
+        <label>Minimum payment<input class="num" inputMode="decimal" value={ed.min} onInput={e => setEd({ ...ed, min: e.target.value })} placeholder="0.00" /></label>
+      </div>}
+      {ed.type === 'loan' && <label>Kind of loan<Select value={ed.kind} onChange={e => setEd({ ...ed, kind: e.target.value })}>{LOAN_KINDS.map(([k, l, i]) => <option value={k}>{i} {l}</option>)}</Select></label>}
+      <label class="toggle"><input type="checkbox" checked={ed.nw} onChange={e => setEd({ ...ed, nw: e.target.checked })} /> <span>Counts in net worth</span></label>
+      {ed.type === 'loan' && <label class="toggle"><input type="checkbox" checked={ed.loanpay} onChange={e => setEd({ ...ed, loanpay: e.target.checked })} /> <span>Offer this loan when I log a payment (car, mortgage, student loan…)</span></label>}
+      {(ed.type !== acct.type || ed.on_budget !== !!acct.on_budget) && <span class="head neg">Changing the type or whether it counts in the budget changes Ready to Assign and your reports from now on, including its past transactions.</span>}
+      <button class="primary" disabled={!changed} onClick={saveEdit}>Save changes</button>
+      <span class="eyebrow" style="margin-top:6px">More</span>
       <label class="check"><input type="checkbox" checked={getDefaultAccount() === acct.id} onChange={e => { setDefaultAccount(e.target.checked ? acct.id : null); ui.toast(e.target.checked ? `${acct.name} is now the default for new transactions` : 'Default cleared'); }} /> Default account for new transactions (this device)</label>
       <div class="row" style="flex-wrap:wrap">
         <button disabled={idx <= 0} onClick={() => move(-1)}>↑ Move up</button>

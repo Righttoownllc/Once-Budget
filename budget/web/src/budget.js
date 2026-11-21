@@ -89,7 +89,7 @@ export function monthView({ accounts, groups, categories, months, txs, prefs }, 
   let paidDown = 0;
   if (payoffRow) {
     const availByCat = Object.fromEntries(rows.map(r => [r.id, r.available]));
-    paidDown = payoffHeld({ accounts, txs, prefs }, month, availByCat).paidDown;
+    paidDown = payoffHeld({ accounts, txs, prefs, months }, month, availByCat).paidDown;
     payoffRow.available += paidDown;
     payoffRow.paid_down = paidDown;
   }
@@ -139,7 +139,7 @@ export function monthView({ accounts, groups, categories, months, txs, prefs }, 
  * purchases first. availByCat: each category's available this month, before this adjustment.
  * { byCard: { id: { putIn, held } }, paidDown }
  */
-export function payoffHeld({ accounts, txs, prefs }, month, availByCat) {
+export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availByCat) {
   const payoff = prefs?.payoff_category_id;
   const out = { byCard: {}, paidDown: 0 };
   if (!payoff) return out;
@@ -173,6 +173,7 @@ export function payoffHeld({ accounts, txs, prefs }, month, availByCat) {
     let rest = amt;
     ids.forEach((id, i) => { const share = i === ids.length - 1 ? rest : Math.round(amt * by[id] / tot); ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + share); rest -= share; });
   }
+  const paidIn = {};   // payoff-held debt paid down, by the month of the payment
   for (const id of cards) {
     const list = (byCard[id] || []).slice().sort((a, b) => a.date.localeCompare(b.date) || (a.created_at || 0) - (b.created_at || 0));
     const ends = Object.keys(rollAt[id] || {}).sort();
@@ -185,7 +186,8 @@ export function payoffHeld({ accounts, txs, prefs }, month, availByCat) {
       } else {
         const toOther = Math.min(t.amount, Math.max(0, other));
         other -= toOther;
-        held = Math.max(0, held - (t.amount - toOther));
+        const was = held; held = Math.max(0, held - (t.amount - toOther));
+        if (was > held) { const m = t.date.slice(0, 7); paidIn[m] = (paidIn[m] || 0) + was - held; }
       }
     }
     roll('9999-99');
@@ -193,9 +195,24 @@ export function payoffHeld({ accounts, txs, prefs }, month, availByCat) {
     let over = 0;
     for (const [cid, amt] of Object.entries(spent[id] || {})) { const a = availByCat[cid] ?? 0; if (a < 0) over += Math.min(-a, Math.max(0, amt - (rolledFrom[cid] || 0))); }
     const base = Math.min(debt, (uncat[id] || 0) + over);
-    held = Math.min(held, Math.max(0, debt - base));
+    const capped = Math.min(held, Math.max(0, debt - base));
+    if (held > capped) paidIn[month] = (paidIn[month] || 0) + held - capped;
+    held = capped;
     out.byCard[id] = { putIn: put, held };
-    out.paidDown += put - held;
+  }
+  // Money assigned to the payoff category is set aside for these payments: a payment uses it up first
+  // (what's been assigned that month or before and not used yet), and only what's beyond it comes out
+  // of Ready to Assign. paidDown = that part. (Assigned in the payoff category = what you put in plus
+  // what was rolled there, since a roll is recorded as a negative assignment.)
+  const fundIn = {};
+  for (const b of months) if (b.category_id === payoff && !b.deleted && b.month <= month) fundIn[b.month] = (fundIn[b.month] || 0) + b.assigned;
+  for (const [m, moved] of Object.entries(rolled)) for (const amt of Object.values(moved)) fundIn[m] = (fundIn[m] || 0) + amt;
+  let bank = 0;
+  for (const m of [...new Set([...Object.keys(fundIn), ...Object.keys(paidIn)])].sort()) {
+    bank = Math.max(0, bank + (fundIn[m] || 0));
+    const p = paidIn[m] || 0, used = Math.min(p, bank);
+    bank -= used;
+    out.paidDown += p - used;
   }
   return out;
 }

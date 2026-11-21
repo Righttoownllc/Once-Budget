@@ -1,5 +1,106 @@
 [
   {
+    "version": "1.65.0",
+    "date": "2026-11-20",
+    "changes": [
+      "Accounts: each account has a colour stripe for its type (teal cash, purple credit cards, amber loans), and your default account for new transactions is tinted in its colour with a Default label"
+    ]
+  },
+  {
+    "version": "1.64.1",
+    "date": "2026-11-20",
+    "changes": [
+      "The note after a change that moves a category's money is now a pill at the top: the category's balance rolls like an odometer from the old amount to the new one (down for spending, up for money back) with a −$50.00 / +$50.00 tag"
+    ]
+  },
+  {
+    "version": "1.64.0",
+    "date": "2026-11-18",
+    "changes": [
+      "Quick add keeps the keypad folded away when the amount is already known (a tap-to-pay purchase, an edit, a Pay button): pick the category and Save. Tap the amount, or ✎ Change amount, to bring the keypad up",
+      "When a transaction you add, change, delete or clear moves a category's money, a small note at the top shows it, like \"🛒 Groceries $496.77 → $446.77 ▼\""
+    ]
+  },
+  {
+    "version": "1.63.0",
+    "date": "2026-11-15",
+    "changes": [
+      "Tap-to-pay purchases waiting to be logged: everyone in the budget sees them, including ones caught by people at \"Add purchases\" (they share theirs now). Logging or dismissing one is for the person who caught it, or an owner or member; at \"Add purchases\" you can't log someone else's (the server refuses it too)"
+    ]
+  },
+  {
+    "version": "1.62.1",
+    "date": "2026-11-13",
+    "changes": [
+      "Debt planner: new switch \"Put paid-off debts' payments toward the next one\" (on by default). Off shows the dates if you keep paying only what you pay now; the planner shows the other choice's debt-free date and interest next to it"
+    ]
+  },
+  {
+    "version": "1.62.0",
+    "date": "2026-11-13",
+    "changes": [
+      "Budget tab: tapping a category opens its details in a pop-up (assigned, spent and available on top, then everything as before) instead of expanding the list. Tap outside, Back or Close to close it",
+      "\"Fund\" for card debt asks first, and says plainly when it would use all of Ready to assign",
+      "Fixed: age of money counted the debt a card already had when you added it as spending, which kept it stuck at a day or two. It now grows as your money ages"
+    ]
+  },
+  {
+    "version": "1.61.0",
+    "date": "2026-11-13",
+    "changes": [
+      "Loans have a kind (Car, Mortgage, Student, Personal, Other), set when you add or edit the account and guessed from its name until then. \"This is a loan payment\" works for any of them and shows that loan's icon (🏠 for a mortgage)",
+      "Net worth: tap the figure on Accounts to choose which accounts count (also under ⋯ › Edit account › Counts in net worth). Reports, the dashboard and recaps use the same choice; your budget isn't affected"
+    ]
+  },
+  {
+    "version": "1.60.2",
+    "date": "2026-11-13",
+    "changes": [
+      "Fixed: paying a card or loan whose debt is in the payoff category took the money out of Ready to Assign even when you had already assigned it to the payoff category, so it counted twice (Ready to Assign could go negative). Money assigned to the payoff category is now used up by the payments first; only a payment beyond it comes out of Ready to Assign"
+    ]
+  },
+  {
+    "version": "1.60.1",
+    "date": "2026-11-13",
+    "changes": [
+      "Loan payments look the same wherever you edit them: a scheduled one and a posted one both open as Spent with \"This is a loan payment\" ticked and the loan chosen, and Scheduled lists them as \"🚗 Car loan payment\"",
+      "Fixed: changing a transfer into Spent left the other half of the transfer behind. Both halves are now replaced in one change"
+    ]
+  },
+  {
+    "version": "1.60.0",
+    "date": "2026-11-13",
+    "changes": [
+      "\"This is a loan payment\" also works when editing a purchase already entered (it becomes the loan payment, as one change) and when scheduling a payment, so each post lowers the loan",
+      "Accounts: ⋯ › Edit account changes the name, type, whether it counts in the budget, and for cards and loans the interest rate and minimum payment (and whether a loan is offered for loan payments). Saved as one change"
+    ]
+  },
+  {
+    "version": "1.59.1",
+    "date": "2026-11-13",
+    "changes": [
+      "Fixed: undoing a scheduled item that posted automatically only took back half of it, and it then posted again the next time the Budget tab opened. Posting is now one change (the transaction and the next date together), and one you undo stays in Due to post or skip yourself instead of posting again"
+    ]
+  },
+  {
+    "version": "1.59.0",
+    "date": "2026-11-13",
+    "changes": [
+      "Quick add › Spent: tick \"This is a loan payment\" and pick the loan. It comes out of the category (the one used last time, or one named like it) and lowers the loan, as one change. New loans have a box for whether to offer them here",
+      "Paying a card or loan (including Pay from Ready to pay) asks first, saying how much, from where, and what it does",
+      "Transfers and card or loan payments are one change: Undo takes back both sides",
+      "Undo asks \"Undo this change?\" (Undo it / Keep it), and Redo puts it back: from the toast right after, or from the menu",
+      "Fixed: a confirmation shown over Quick add (like Delete) appeared behind it and couldn't be tapped"
+    ]
+  },
+  {
+    "version": "1.58.3",
+    "date": "2026-11-13",
+    "changes": [
+      "Monthly report on a narrow phone: smaller text and tighter columns so every amount fits instead of being cut off; the transactions list scrolls sideways if it still can't fit. The saved PDF is unchanged"
+    ]
+  },
+  {
     "version": "1.58.2",
     "date": "2026-11-12",
     "changes": [

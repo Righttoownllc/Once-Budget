@@ -6,11 +6,12 @@ import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
 import './app.css';
 import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair } from './platform.js';
-import { captures, onCaptures, refreshCaptures, captureDraft, captureSummary, sendCaptureHints, logConfirmed, setCaptureData } from './captures.js';
+import { captures, onCaptures, refreshCaptures, captureDraft, captureSummary, sendCaptureHints, logConfirmed, setCaptureData, canLogCapture } from './captures.js';
 import { reSignIn } from './connect.js';
 import { ask, tell, setDialogHost } from './dialog.js';
-import { subscribe, bootstrapIfEmpty, sync, syncState, APP_VERSION, CHANGELOG, updateAvailable, historyList, undoBatch, reloadApp, access, canChangeAll, canAddPurchases, dataVersion } from './store.js';
-import { loadAll } from './budget.js';
+import { subscribe, bootstrapIfEmpty, sync, syncState, APP_VERSION, CHANGELOG, updateAvailable, historyList, undoBatch, redo, redoable, reloadApp, access, canChangeAll, canAddPurchases, dataVersion, lastLocalTx } from './store.js';
+import { loadAll, monthView, ym, fmt } from './budget.js';
+import { catIcon } from './icons.jsx';
 import { watchMilestones } from './fun.js';
 import { Budget } from './views/Budget.jsx';
 import { Accounts, AccountDetail } from './views/Accounts.jsx';
@@ -40,7 +41,9 @@ export const UI = createContext({ open: () => {}, toast: () => {} });
 export const useUI = () => useContext(UI);
 
 /** Every undo asks first: undo buttons and the tappable toast sit where a stray tap lands easily. */
-export const confirmUndo = label => ask(`Undo ${label ? `"${label}"` : 'the last change'}?\n\nThis reverses that change.`, { title: 'Undo', ok: 'Undo' });
+export const confirmUndo = label => ask(`Undo ${label ? `"${label}"` : 'the last change'}?\n\nThis reverses that change. If you didn't mean to, Redo puts it back.`, { title: 'Undo this change?', ok: 'Undo it', cancel: 'Keep it' });
+/** After an Undo: say what was undone, with Redo in case it was a mis-tap. */
+export const undoToast = (ui, label, n) => ui.toast(`Undid: ${label}${n > 1 ? ` (${n} rows)` : ''}`, { plain: true, action: { label: 'Redo', fn: async () => { await redo(); ui.toast(`Redone: ${label}`, { plain: true }); } } });
 
 // ---- Back button handling --------------------------------------------------
 // Every sheet/dialog pushes a history entry while open, so the Android back button
@@ -294,10 +297,12 @@ function CaptureBanner() {
   const [list, setList] = useState(captures());
   useEffect(() => { const un = onCaptures(setList); setList(captures()); return un; }, []);   // catch a refresh that landed before subscribing
   if (!list.length) return null;
-  const c = list[0];
+  // Yours (or, for owners and members, anyone's) first; one only its catcher or an owner can log says so.
+  const c = list.find(canLogCapture) || list[0];
+  const mineToLog = canLogCapture(c);
   return (
-    <div class="banner" onClick={() => ui.openCapture(c)}>
-      <b>{list.length === 1 ? 'Log tap-to-pay purchase' : `${list.length} tap-to-pay purchases to log`}{c.shared ? <span class="head"> · caught on another phone</span> : null}</b>
+    <div class="banner" onClick={() => (mineToLog ? ui.openCapture(c) : ui.toast(`Someone else caught this purchase. They, or an owner, can log it.`, { plain: true }))}>
+      <b>{list.length === 1 ? 'Log tap-to-pay purchase' : `${list.length} tap-to-pay purchases to log`}{!mineToLog ? <span class="head"> · caught by someone else</span> : c.shared ? <span class="head"> · caught on another phone</span> : null}</b>
       <span class="head">{captureSummary(c)}</span>
     </div>
   );
@@ -348,9 +353,11 @@ function Menu({ onClose: done, data }) {
   };
   const ui = useContext(UI);
   const [last, setLast] = useState(null);
-  useEffect(() => { historyList(5).then(l => setLast(l.find(b => !b.undone && !(b.label || '').startsWith('Undo:')) || null)); }, []);
+  const [rd, setRd] = useState(null);   // the Undo that Redo would reverse
+  useEffect(() => { historyList(5).then(l => setLast(l.find(b => !b.undone && !(b.label || '').startsWith('Undo:')) || null)); redoable().then(setRd); }, []);
   const go = h => { onClose(); later(() => nav(h)); };
-  const undo = async () => { if (!last || !(await confirmUndo(last.label))) return; const n = await undoBatch(last.batch); onClose(); later(() => ui.toast(`Undid: ${last.label}${n > 1 ? ` (${n} rows)` : ''}`)); };
+  const undo = async () => { if (!last || !(await confirmUndo(last.label))) return; const n = await undoBatch(last.batch); onClose(); later(() => undoToast(ui, last.label, n)); };
+  const doRedo = async () => { if (!rd) return; await redo(); onClose(); later(() => ui.toast(`Redone: ${rd.label}`, { plain: true })); };
   const Item = ({ h, icon, label, sub }) => (
     <button class="mitem" onClick={() => go(h)}><span class="micon">{icon}</span><span class="col" style="flex:1;text-align:left"><b>{label}</b>{sub && <span class="head">{sub}</span>}</span><span class="muted">›</span></button>
   );
@@ -362,6 +369,7 @@ function Menu({ onClose: done, data }) {
         ref={sheetRef} onTouchStart={dragStart} onTouchMove={dragMove} onTouchEnd={dragEnd}>
         <div class="handle" />
         <button class="mitem" onClick={undo} disabled={!last}><span class="micon">↶</span><span class="col" style="flex:1;text-align:left"><b>Undo</b><span class="head">{last ? last.label : 'Nothing to undo'}</span></span></button>
+        {rd && <button class="mitem" onClick={doRedo}><span class="micon">↷</span><span class="col" style="flex:1;text-align:left"><b>Redo</b><span class="head">{rd.label}</span></span></button>}
         <div class="mgrid">
         <Item h="#/grid" icon="▦" label="Budget table" sub="Categories × months" />
         <Item h="#/scheduled" icon="⟳" label="Scheduled" sub={data ? `${data.scheduled.length} recurring${due ? ` · ${due} due` : ''}` : ''} />
@@ -530,6 +538,22 @@ function App() {
   useEffect(() => { if (isNative && data) syncReminders(data); }, [data]);
   // One-tap logging: keep the phone's category hints current, and log purchases saved from the notification.
   useEffect(() => { if (isNative && data) sendCaptureHints(data); }, [data]);
+  // A transaction added, edited, deleted or cleared on this device: a small note with how much each
+  // category it touched has left now ("🛒 Groceries $496.77 → $446.77 ▼"). Not for changes from sync.
+  const availRef = useRef(null);
+  const [delta, setDelta] = useState(null);
+  useEffect(() => {
+    if (!data) return;
+    const m = ym(), now = {};
+    for (const g of monthView(data, m).groups) for (const r of g.rows) now[r.id] = r.available;
+    const was = availRef.current; availRef.current = { m, now };
+    if (!was || was.m !== m || Date.now() - lastLocalTx > 2500) return;
+    const moved = Object.keys(now).filter(id => (was.now[id] ?? 0) !== now[id]).slice(0, 2);
+    if (!moved.length) return;
+    const cat = id => data.categories.find(x => x.id === id);
+    setDelta({ id: Date.now(), lines: moved.map(id => ({ icon: cat(id) ? catIcon(data, cat(id)) : '', name: cat(id)?.name || 'A category', from: was.now[id] ?? 0, to: now[id] })) });
+  }, [data]);
+  useEffect(() => { if (!delta) return; const t = setTimeout(() => setDelta(null), 3600); return () => clearTimeout(t); }, [delta]);
   // Caught purchases waiting to be logged are shared with the budget (every device shows them).
   useEffect(() => { if (data) setCaptureData(data); }, [data]);
   const dataRef = useRef(data); dataRef.current = data;
@@ -613,8 +637,13 @@ function App() {
       {data && sheet && <QuickAdd data={data} opts={sheet} onClose={ui.close} />}
       {whatsNew && <WhatsNew since={whatsNew} onClose={() => setWhatsNew(null)} />}
       <DialogHost />
+      {delta && (
+        <div class="pillstack" role="status" key={delta.id}>
+          {delta.lines.map(l => <CatPill {...l} />)}
+        </div>
+      )}
       {toast && (
-        <div class={'toast' + (toast.undoBatch ? ' tappable' : '') + (toast.win ? ' win' : '')} role="status" onClick={async () => { if (toast.undoBatch) { const b = toast.undoBatch; if (!(await confirmUndo(b.label))) return; setToast(null); const n = await undoBatch(b.batch); showToast(`Undid: ${b.label}${n > 1 ? ` (${n} rows)` : ''}`, { plain: true }); } }}>
+        <div class={'toast' + (toast.undoBatch ? ' tappable' : '') + (toast.win ? ' win' : '')} role="status" onClick={async () => { if (toast.undoBatch) { const b = toast.undoBatch; if (!(await confirmUndo(b.label))) return; setToast(null); const n = await undoBatch(b.batch); undoToast({ toast: showToast }, b.label, n); } }}>
           <span>{toast.msg}{toast.undoBatch ? <span class="head" style="color:#b9c3d3;margin-left:8px">tap to undo</span> : null}</span>
           {toast.undo && <button class="link" style="color:#8fe0b0" onClick={async e => { e.stopPropagation(); if (!(await confirmUndo(toast.msg))) return; await toast.undo(); setToast(null); }}>Undo</button>}
           {toast.action && <button class="link" style="color:#8fe0b0" onClick={async () => { await toast.action.fn(); setToast(null); }}>{toast.action.label}</button>}
@@ -629,3 +658,25 @@ render(<App />, document.getElementById('app'));
 // The Docker-served web app is a PWA. Inside the Android app the shell serves the files itself,
 // so no service worker there (it would pin an old copy of the UI).
 if (!isNative && import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+
+/**
+ * The pill at the top after your change moves a category's money: its balance rolls from the old
+ * amount to the new one like an odometer (down when spending, up when money comes back) and a
+ * −$50.00 / +$50.00 tag pops in beside it. Digits are matched from the right, so $1,000.00 → $950.00 rolls cleanly.
+ */
+function CatPill({ icon, name, from, to }) {
+  const a = fmt(from), b = fmt(to), up = to > from, n = Math.max(a.length, b.length);
+  const A = a.padStart(n, ' '), B = b.padStart(n, ' ');
+  return (
+    <div class={'catpill ' + (up ? 'up' : 'down')}>
+      <span class="ic" aria-hidden="true">{icon || '•'}</span>
+      <span class="nm">{name}</span>
+      <span class={'roll' + (to < 0 ? ' neg' : '')} aria-label={b}>
+        {[...B].map((ch, i) => A[i] === ch
+          ? (ch === ' ' ? null : <span class="ch">{ch}</span>)
+          : <span class="col" style={`animation-delay:${(n - i) * 35}ms`}>{up ? <><b>{A[i].trim() || '\u00a0'}</b><b>{ch.trim() || '\u00a0'}</b></> : <><b>{ch.trim() || '\u00a0'}</b><b>{A[i].trim() || '\u00a0'}</b></>}</span>)}
+      </span>
+      <span class="tag">{up ? '+' : '−'}{fmt(Math.abs(to - from))}</span>
+    </div>
+  );
+}

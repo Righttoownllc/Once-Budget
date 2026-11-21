@@ -29,7 +29,7 @@ function Chart({ plan, base }) {
 /** Dashboard widget: debt-free date and what's owed. */
 export function DebtCard({ data }) {
   const debts = debtList(data).filter(d => !d.excluded);
-  const plan = planPayoff(debts, Math.max(0, Number(pref(data, 'debt:extra', 0)) || 0), pref(data, 'debt:strategy', 'snowball'));
+  const plan = planPayoff(debts, Math.max(0, Number(pref(data, 'debt:extra', 0)) || 0), pref(data, 'debt:strategy', 'snowball'), pref(data, 'debt:rollover', '1') !== '0');
   const owed = debts.reduce((s, d) => s + d.balance, 0);
   return (
     <a class="card fcheck" href="#/debt">
@@ -56,8 +56,12 @@ export function Debt({ data }) {
   const [strategy, setStrategy] = useState(pref(data, 'debt:strategy', 'snowball'));
   const [extraText, setExtraText] = useState(((Number(pref(data, 'debt:extra', 0)) || 0) / 100).toFixed(2));
   const extra = Math.max(0, parseMoney(extraText));
-  const plan = planPayoff(debts, extra, strategy);
-  const other = planPayoff(debts, extra, strategy === 'snowball' ? 'avalanche' : 'snowball');
+  // Roll over: when a debt is paid off, its payment goes to the next one. Off: you keep paying only
+  // what you pay now (plus any extra), so each debt runs on its own payment.
+  const [rollover, setRollover] = useState(pref(data, 'debt:rollover', '1') !== '0');
+  const plan = planPayoff(debts, extra, strategy, rollover);
+  const other = planPayoff(debts, extra, strategy === 'snowball' ? 'avalanche' : 'snowball', rollover);
+  const flip = planPayoff(debts, extra, strategy, !rollover);
   const base = planPayoff(debts, 0, 'snowball', false);
   const save = (id, patch) => {
     let cur = {}; try { cur = JSON.parse(data.prefs?.['debt:' + id] || '{}'); } catch {}
@@ -113,8 +117,10 @@ export function Debt({ data }) {
           <button class={strategy === 'snowball' ? 'on' : ''} onClick={() => pick('snowball')}>Snowball</button>
           <button class={strategy === 'avalanche' ? 'on' : ''} onClick={() => pick('avalanche')}>Avalanche</button>
         </div>
-        <span class="head">{strategy === 'snowball' ? 'Smallest balance first. Each payoff comes sooner, which keeps you going.' : 'Highest interest rate first. The least interest overall.'} When a debt is paid off, its payment rolls onto the next one.</span>
+        <span class="head">{strategy === 'snowball' ? 'Smallest balance first. Each payoff comes sooner, which keeps you going.' : 'Highest interest rate first. The least interest overall.'} {rollover ? 'When a debt is paid off, its payment rolls onto the next one.' : 'Each debt is paid with its own payment; a paid-off payment isn\'t moved to the next.'}</span>
         {sameNote && <span class="head samenote">ⓘ {sameNote}</span>}
+        <label class="toggle"><input type="checkbox" checked={rollover} onChange={e => { setRollover(e.target.checked); setPref('debt:rollover', e.target.checked ? '1' : '0'); }} /> <span>Put paid-off debts' payments toward the next one</span></label>
+        <span class="head">{rollover ? 'Switched off' : 'Switched on'}: debt-free {flip.never ? 'never with these payments' : <b>{monthName(flip.months)}</b>}{!flip.never && !plan.never && flip.months !== plan.months ? ` (${Math.abs(flip.months - plan.months)} months ${flip.months < plan.months ? 'sooner' : 'later'})` : ''}, {fmt(flip.interest)} interest.</span>
         <label>Extra per month, on top of the minimums<input inputMode="decimal" value={extraText} onInput={e => setExtraText(e.target.value)} onBlur={e => { const v = Math.max(0, parseMoney(e.target.value)); setPref('debt:extra', v); setExtraText((v / 100).toFixed(2)); }} /></label>
       </div>
 
