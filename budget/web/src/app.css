@@ -4,12 +4,14 @@
   --pos: #2f855a; --neg: #c53030; --neg-bg: #fde2e2; --pos-bg: #c6f6d5; --rec-bg: #bee3f8; --rec-ink: #2a4365;
   --sheet-shadow: 0 -8px 30px rgba(0,0,0,.18);
   --cash: #0d9488; --cash-bg: #ccfbf1; --credit: #6d5bd0; --credit-bg: #ede9fe; --loan: #d97706; --loan-bg: #fef3c7;
+  --rule: #f59e0b; --rule-bg: #fff7e6;
 }
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; }
   :root { --bg: #0f172a; --card: #1e293b; --ink: #e2e8f0; --muted: #94a3b8; --line: #2b3a50; --chip: #273449;
     --head: #0b1322; --pos: #4ade80; --neg: #f87171; --neg-bg: #4a1d1d; --pos-bg: #1f3d2c; --rec-bg: #1e3a5f; --rec-ink: #bfdbfe;
-    --cash: #2dd4bf; --cash-bg: #134e4a; --credit: #a78bfa; --credit-bg: #2e2657; --loan: #fbbf24; --loan-bg: #4a3510; }
+    --cash: #2dd4bf; --cash-bg: #134e4a; --credit: #a78bfa; --credit-bg: #2e2657; --loan: #fbbf24; --loan-bg: #4a3510;
+    --rule: #fbbf24; --rule-bg: #3a2c0c; }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { height: 100%; }
@@ -1061,3 +1063,12 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .card > div > .acct.def:first-child { margin-top: 4px; }
 .defchip { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; line-height: 1.4; color: var(--tone); background: var(--card); border: 1px solid var(--tone); border-radius: 999px; padding: 0 7px; vertical-align: 2px; }
 .acct .pill, .defchip { white-space: nowrap; }
+/* Quick add: "Always <category> for <payee>" switch, decided before Save */
+.remember { display: flex; gap: 10px; align-items: center; border-radius: 12px; padding: 9px 12px; border: 1.5px solid var(--line); background: var(--card); cursor: pointer; }
+.remember.on { background: var(--rule-bg); border-color: var(--rule); }
+.remember input { appearance: none; -webkit-appearance: none; width: 40px; height: 24px; min-height: 0; padding: 0; border: 0; flex: none; margin: 0; border-radius: 12px; background: var(--line); position: relative; transition: background .15s; cursor: pointer; }
+.remember input::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .15s; }
+.remember input:checked { background: var(--rule); }
+.remember input:checked::after { left: 19px; }
+.remember input:focus-visible { outline: 2px solid var(--rule); outline-offset: 2px; }
+.remember b { font-size: 14px; } .remember .head { font-size: 12px; }

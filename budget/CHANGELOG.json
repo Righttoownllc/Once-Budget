@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.66.0",
+    "date": "2026-11-22",
+    "changes": [
+      "Quick add: picking a category yourself for a payee with no rule shows an \"Always <category> for <payee>\" switch in the form, already on. Save keeps the rule; turn it off for a one-off. It replaces the link in the Saved message that timed out",
+      "Quick add: touching anything other than the amount (payee, category, account, date…) folds the keypad away; tap the amount to bring it back"
+    ]
+  },
+  {
     "version": "1.65.0",
     "date": "2026-11-20",
     "changes": [

@@ -111,6 +111,14 @@ export function QuickAdd({ data, opts, onClose }) {
   // Auto-fill category from payee history until the user picks one themselves.
   const gmap = Object.fromEntries(data.groups.map(g => [g.id, g]));
   const rule = applyRules(data.rules, payee);
+  // Picking a category yourself for a payee with no rule offers "Always <category> for <payee>" right
+  // in the form, already on, so it's decided before Save instead of in a toast that times out.
+  // Turning it off applies to this payee + category only; changing either brings it back on.
+  const [rememberOff, setRememberOff] = useState('');
+  const rememberKey = payee.trim().toLowerCase() + '|' + category;
+  const offerRule = !rule.rule && !!payee.trim() && !!category && touchedCat && (kind === 'out' || kind === 'in') && !splits && !loanOn && canChangeAll()
+    && (!suggestion || suggestion.category_id !== category);
+  const remember = offerRule && rememberOff !== rememberKey;
   const [payeeFocus, setPayeeFocus] = useState(false);
   const payeeOptions = useMemo(() => {
     const m = new Map();
@@ -314,10 +322,8 @@ export function QuickAdd({ data, opts, onClose }) {
         const v = monthView({ ...data, txs }, ym());
         let avail = null; for (const g of v.groups) for (const r of g.rows) if (r.id === row.category_id) avail = r.available;
         const catName = catById[row.category_id].name;
-        const offerRule = !rule.rule && finalPayee && touchedCat && (!suggestion || suggestion.category_id !== row.category_id);
-        ui.toast(`${editing ? 'Updated' : 'Saved'} · ${catName} now ${fmt(avail)}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}`, offerRule ? {
-          action: { label: `Always ${catName} for ${finalPayee}`, fn: () => learnRule(data.rules, finalPayee, row.category_id, finalPayee) },
-        } : {});
+        if (remember && finalPayee) await learnRule(data.rules, finalPayee, row.category_id, finalPayee);
+        ui.toast(`${editing ? 'Updated' : 'Saved'} · ${catName} now ${fmt(avail)}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}${remember && finalPayee ? ` · ${finalPayee} will always go to ${catName}` : ''}`);
       } else ui.toast(`${editing ? 'Updated' : 'Saved'}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}`);
       await finishCap();
     }
@@ -341,7 +347,10 @@ export function QuickAdd({ data, opts, onClose }) {
 
   return createPortal((
     <div class="scrim">
-      <div class="sheet addsheet" role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'}>
+      <div class="sheet addsheet" role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'}
+        // Touching anything but the amount (payee, category, account, date, memo…) folds the keypad away;
+        // tapping the amount brings it back.
+        onPointerDown={e => { if (padOpen && !e.target.closest('.amt, .pad, .padclosed, .seg, .handle')) setPadOpen(false); }}>
         <div class="handle" />
         <div class="row between">
           <div class="seg" style="flex:1">
@@ -453,6 +462,12 @@ export function QuickAdd({ data, opts, onClose }) {
           <p class="head" style="margin:0">Transfers never touch the budget. Paying a card moves money you already spent from a category when you swiped.</p>
         )}
 
+        {offerRule && (
+          <label class={'remember' + (remember ? ' on' : '')}>
+            <input type="checkbox" role="switch" checked={remember} onChange={e => setRememberOff(e.target.checked ? '' : rememberKey)} />
+            <span class="col"><b>Always {catById[category]?.name} for {payee.trim()}</b><span class="head">{remember ? 'Saved with this purchase. Turn off for a one-off.' : 'Off: just this once.'}</span></span>
+          </label>
+        )}
         <div class="row acctdate">
           <div class="field" style="flex:1 1 130px">
             <span class="lbl">{kind === 'transfer' ? 'From' : 'Account'}</span>
