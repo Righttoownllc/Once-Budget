@@ -1,12 +1,13 @@
 {
   "name": "budget-server",
-  "version": "1.66.0",
+  "version": "1.73.3",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node --no-warnings server/index.js",
-    "dev": "node --no-warnings --watch server/index.js"
+    "dev": "node --no-warnings --watch server/index.js",
+    "test": "node --no-warnings --test server/test/*.test.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",

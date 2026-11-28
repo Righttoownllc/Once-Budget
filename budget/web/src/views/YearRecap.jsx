@@ -1,12 +1,16 @@
 import { monthView, ym, addMonths, fmt, monthLabel, startingIn } from '../budget.js';
-import { netWorthSeries } from '../features.js';
+import { netWorthSeries, netWorthAccounts, debtPaidDown, NOT_PURCHASE } from '../features.js';
+import { HiddenNetWorthNote } from './NetWorthSheet.jsx';
 import { isNative, callNative } from '../platform.js';
 import { nav } from '../main.jsx';
 import { catIcon } from '../icons.jsx';
 import { BADGES, earned } from '../achievements.js';
 
-/** "Your year": the monthly recap's big sibling (#/recap?year=YYYY). Save as PDF like the recap. */
-export function yearStats(data, year) {
+/**
+ * "Your year": the monthly recap's big sibling (#/recap?year=YYYY). Save as PDF like the recap.
+ * `all` also counts the open accounts left out of net worth in the net-worth change.
+ */
+export function yearStats(data, year, { all = false } = {}) {
   const now = ym();
   const months = []; for (let i = 1; i <= 12; i++) { const m = `${year}-${String(i).padStart(2, '0')}`; if (m <= now) months.push(m); }
   const payoff = data.prefs?.payoff_category_id || null;
@@ -25,22 +29,22 @@ export function yearStats(data, year) {
   const active = perMonth.filter(p => p.used);
   const best = active.length ? active.reduce((a, b) => (b.kept > a.kept ? b : a)) : null;
   const top = Object.values(byCat).filter(x => x.spent > 0).sort((a, b) => b.spent - a.spent).slice(0, 5);
-  const buys = data.txs.filter(t => t.date.slice(0, 4) === String(year) && t.amount < 0 && t.category_id && !t.transfer_id);
+  const buys = data.txs.filter(t => t.date.slice(0, 4) === String(year) && t.amount < 0 && t.category_id && !t.transfer_id && !NOT_PURCHASE.has(t.payee));
   const biggest = buys.reduce((m, t) => (!m || t.amount < m.amount ? t : m), null);
   const visits = {}; for (const t of buys) if (t.payee) visits[t.payee] = (visits[t.payee] || 0) + 1;
   const regular = Object.entries(visits).sort((a, b) => b[1] - a[1])[0];
   const days = new Set(buys.map(t => t.date));
   const first = active[0]?.m;
   const daysCounted = first ? Math.round((Math.min(Date.now(), new Date(`${Number(year) + 1}-01-01`)) - new Date(first + '-01')) / 864e5) : 0;
-  // Net worth and debt: end of last year (or first month) → end of this year (or now).
-  const nw = netWorthSeries(data, 24);
+  // Net worth: end of last year (or first month) → end of this year (or now).
+  const nw = netWorthSeries(data, 24, { all });
   const endM = months[months.length - 1];
   const startM = addMonths(`${year}-01`, -1);
   const a = nw.find(p => p.month === startM) || nw.find(p => p.month === first), b = nw.find(p => p.month === endM);
-  const starts = data.txs.filter(t => t.date.slice(0, 4) === String(year) && t.payee === 'Starting balance');
-  const isDebt = Object.fromEntries(data.accounts.map(x => [x.id, x.type === 'credit' || x.type === 'loan']));
+  const counted = netWorthAccounts(data, { all });   // same accounts netWorthSeries counts
+  const starts = data.txs.filter(t => t.date.slice(0, 4) === String(year) && t.payee === 'Starting balance' && counted.has(t.account_id));
   const nwChange = a && b ? b.net - a.net - starts.reduce((s, t) => s + t.amount, 0) : null;
-  const debtDown = a && b ? b.debt - a.debt - starts.filter(t => isDebt[t.account_id]).reduce((s, t) => s + t.amount, 0) : null;
+  const debtDown = debtPaidDown(data, t => t.date.slice(0, 4) === String(year));
   const got = earned(data);
   const badges = BADGES.filter(x => (got[x.id] || '').startsWith(String(year)));
   return { months: perMonth, income, spent, kept: income - spent, best, top, biggest, regular, noSpend: Math.max(0, daysCounted - days.size), onBudget, nwChange, debtDown, badges, count: buys.length, soFar: endM === now };
@@ -89,6 +93,7 @@ export function YearRecap({ data, year: y0 }) {
           <div class="rtile out"><span>Went out</span><b class="money">{fmt(s.spent)}</b></div>
           {s.nwChange !== null && <div class={'rtile ' + (s.nwChange >= 0 ? 'in' : 'out')}><span>Net worth</span><b class="money">{s.nwChange >= 0 ? '+' : '−'}{fmt(Math.abs(s.nwChange))}</b></div>}
         </div>
+        {s.nwChange !== null && <HiddenNetWorthNote data={data} />}
         <h2>Month by month</h2>
         <div class="ybars">
           {s.months.map(p => (

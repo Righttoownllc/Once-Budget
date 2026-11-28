@@ -48,7 +48,10 @@ export const now = () => Date.now();
 // --- subscriptions so views re-render after any local write or sync ----
 const listeners = new Set();
 export const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
-const notify = () => listeners.forEach(fn => fn());
+// Inside atomically() the redraw waits for the commit: views read the database as they redraw, and a
+// read started inside the transaction would join it (or fail, for a table outside it).
+let quietDepth = 0;
+const notify = () => { if (!quietDepth) listeners.forEach(fn => fn()); };
 // Goes up whenever the budget's data (or its history) is written, by anything: views reload their
 // data only then, not on every sync-status change (a sync with nothing new used to re-read every
 // table and redraw the whole app, a stutter once a minute).
@@ -103,7 +106,13 @@ export function labelFor(tbl, row, before) {
     case 'scheduled': return `${verb} scheduled ${row.payee}`;
     case 'payee_rules': return `${verb} rule ${row.match}`;
     case 'household_prefs': {
-      if (row.id.startsWith('card:')) return `Remembered card ••${row.id.slice(5)}`;
+      if (row.id.startsWith('card:')) {
+        // Forget in Settings › Cards deletes the setting; Change points it at another account.
+        const l4 = row.id.slice(5);
+        if (row.deleted) return `Forgot card ••${l4}`;
+        const to = before && !before.deleted && before.value !== row.value && mirror.accounts?.get(row.value)?.name;
+        return to ? `Card ••${l4} now logs to ${to}` : `Remembered card ••${l4}`;
+      }
       if (row.id.startsWith('icon:')) return 'Changed a category icon';
       if (row.id === 'setup:done') return 'Finished setup';
       if (row.id === 'debt:exclude') return 'Debt plan: debts included';
@@ -120,7 +129,7 @@ export function labelFor(tbl, row, before) {
   }
 }
 // Bookkeeping the app writes for itself (badges earned) isn't something you'd want Undo to reverse.
-const quiet = (tbl, row) => tbl === 'household_prefs' && /^(badges?|capture):/.test(row.id || '');
+const quiet = (tbl, row) => tbl === 'household_prefs' && /^(badges?|capture|cards):/.test(row.id || '');
 async function record(tbl, before, after) {
   if (quiet(tbl, after)) return;
   const label = batchLabel ? (batchCount++ === 0 ? batchLabel : null) : labelFor(tbl, after, before);
@@ -148,7 +157,9 @@ export async function undoBatch(batch, label = null) {
   beginBatch(label || 'Undo: ' + was);
   try {
     for (const r of rows) {
-      if (r.before) await put(r.tbl, r.before);
+      // fixMoney: an older version may have saved this copy with an amount that isn't a number
+      // (NaN), which put() refuses; it goes back as $0 rather than stopping the Undo half way.
+      if (r.before) await put(r.tbl, fixMoney(r.tbl, r.before));
       else await put(r.tbl, { ...r.after, deleted: 1 });
     }
   } finally { endBatch(); }
@@ -209,8 +220,83 @@ function check(tbl, row, before) {
   refuse();
 }
 
+// ---- money columns: whole cents only ---------------------------------------------------------
+// Every amount is stored as whole cents. A NaN saved once (a box holding just "-" or ".") used to
+// zero a category's whole assignment history in the math, so nothing that isn't a number is ever
+// written. A number that is just off whole cents (a fraction of a cent, or "-500" as text, as older
+// data may hold, e.g. a scheduled bill) is rounded and saved, as the server does (db.js checkRow):
+// refusing it would make that bill fail every time it's posted. optional: the column may also be
+// empty (null: no target).
+export const MONEY_COLUMNS = {
+  budget_months: { assigned: false },
+  transactions: { amount: false, tip_pending: true },
+  scheduled: { amount: false },
+  categories: { target: true },
+};
+export const BAD_AMOUNT_MSG = "That amount isn't a number, so it wasn't saved.";
+/** `v` as whole cents (rounded; a numeric string read as a number), or undefined if it isn't a finite number. Same rules as the server's toInt. */
+export function toCents(v) {
+  let n;
+  if (typeof v === 'number') n = v;
+  else if (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) n = Number(v);
+  else return undefined;
+  if (!Number.isFinite(n) || Math.abs(n) > Number.MAX_SAFE_INTEGER) return undefined;
+  return Math.round(n) || 0;   // never -0
+}
+/** The first money column in `row` that isn't a number at all (so can't be saved), or null. Deleted rows aren't checked (so a bad one can still be removed). */
+export function badMoney(tbl, row) {
+  const cols = MONEY_COLUMNS[tbl];
+  if (!cols || !row || row.deleted) return null;
+  for (const [col, optional] of Object.entries(cols)) {
+    if (!(col in row)) continue;
+    const v = row[col];
+    if (optional && v == null) continue;
+    if (toCents(v) === undefined) return col;
+  }
+  return null;
+}
+/** `row` with its money columns as whole cents (rounded, numeric strings read), the same row if they already are. Columns that aren't numbers are left as they are (badMoney finds them). */
+function roundMoney(tbl, row) {
+  const cols = MONEY_COLUMNS[tbl];
+  if (!cols || !row) return row;
+  let out = row;
+  for (const [c, optional] of Object.entries(cols)) {
+    if (!(c in row) || (optional && row[c] == null) || Number.isSafeInteger(row[c]) && !Object.is(row[c], -0)) continue;
+    const n = toCents(row[c]);
+    if (n === undefined) continue;
+    if (out === row) out = { ...row };
+    out[c] = n;
+  }
+  return out;
+}
+/**
+ * `row` with its money columns made whole cents: anything that isn't a number becomes 0 (a required
+ * column) or null (an optional one), a fraction is rounded. For restores and imports (putMany), so a
+ * backup holding a bad value (saved by an older version) still restores, with that one amount $0.
+ */
+export function fixMoney(tbl, row) {
+  const cols = MONEY_COLUMNS[tbl];
+  if (!cols || !row) return row;
+  const out = roundMoney(tbl, row);
+  if (!badMoney(tbl, { ...out, deleted: 0 })) return out;
+  const fixed = out === row ? { ...row } : out;
+  for (const [c, optional] of Object.entries(cols)) {
+    if (!(c in fixed) || (optional && fixed[c] == null) || toCents(fixed[c]) !== undefined) continue;
+    fixed[c] = optional ? null : 0;
+  }
+  return fixed;
+}
+let lastBadNote = 0;
+function refuseBadMoney(tbl, row, col) {
+  if (Date.now() - lastBadNote > 4000) { lastBadNote = Date.now(); dispatchEvent(new CustomEvent('budget:limited', { detail: BAD_AMOUNT_MSG })); }
+  const e = new Error(`${BAD_AMOUNT_MSG} (${tbl}.${col} = ${row[col]})`); e.limited = true; e.badAmount = true; throw e;
+}
+
 export async function put(tbl, row) {
   if (budgetChanged()) { reloadApp(); throw new Error('Switching budgets'); }
+  const bad = badMoney(tbl, row);
+  if (bad) refuseBadMoney(tbl, row, bad);
+  if (!row.deleted) row = roundMoney(tbl, row);
   const full = { deleted: 0, ...row, id: row.id || uuid(), updated_at: now() };
   const limited = access.role && !isLocal();
   if (limited || tbl === 'transactions') {
@@ -238,6 +324,22 @@ export async function put(tbl, row) {
   notify();
   return full;
 }
+/**
+ * Runs `fn` (which writes with put/assign/setPref and reads through db) as ONE database transaction
+ * over every budget table, the outbox and history: all of its writes land, with their history and
+ * outbox rows, or none do (a reload or app kill part way leaves nothing half done). Only database
+ * work may be awaited inside `fn`: no fetch, timers or native calls, which would end the transaction
+ * early. Views redraw once, after it commits (or rolls back).
+ */
+export async function atomically(fn) {
+  if (budgetChanged()) { reloadApp(); throw new Error('Switching budgets'); }
+  quietDepth++;
+  try {
+    return await db.transaction('rw', [...TABLES.map(t => db[t]), db.outbox, db.history], fn);
+  } finally {
+    if (--quietDepth === 0) notify();
+  }
+}
 /** When a transaction was last changed on this device (ms), so a change it makes can be shown. */
 export let lastLocalTx = 0;
 /**
@@ -248,7 +350,7 @@ export let lastLocalTx = 0;
 export async function putMany(tbl, rows, label) {
   if (budgetChanged()) { reloadApp(); throw new Error('Switching budgets'); }
   const ts = now(), batch = batchId || uuid();   // inside beginBatch(): part of that one Undo
-  const full = rows.map(r => ({ deleted: 0, ...r, id: r.id || uuid(), updated_at: ts }));
+  const full = rows.map(r => ({ deleted: 0, ...fixMoney(tbl, r), id: r.id || uuid(), updated_at: ts }));
   if ((access.role && !isLocal()) || tbl === 'transactions') {
     const prior = await db[tbl].bulkGet(full.map(r => r.id));
     if (access.role && !isLocal()) for (let i = 0; i < full.length; i++) if (check(tbl, full[i], prior[i]) === 'quiet') return full;
@@ -284,7 +386,7 @@ export const restore = (tbl, id) => db[tbl].get(id).then(r => r && put(tbl, { ..
  */
 export async function transfer({ from_account_id, to_account_id, amount, date, memo = '', category_id = null, label = 'Transfer' }) {
   const transfer_id = uuid();
-  const a = Math.abs(amount);
+  const a = Math.round(Math.abs(amount));   // rounded once, so both legs match (put would round -1000.5 and 1000.5 apart)
   const own = !batchId;
   if (own) beginBatch(label);
   try {
@@ -295,6 +397,9 @@ export async function transfer({ from_account_id, to_account_id, amount, date, m
 }
 
 export async function assign(category_id, month, assigned) {
+  const cents = toCents(assigned);
+  if (cents === undefined) refuseBadMoney('budget_months', { assigned }, 'assigned');
+  assigned = cents;
   // Reuse the live row for this category/month; fall back to reviving a soft-deleted one.
   const rows = await db.budget_months.where('[category_id+month]').equals([category_id, month]).toArray();
   const live = rows.filter(r => !r.deleted);
@@ -395,9 +500,9 @@ async function doSync() {
     } catch (e) { syncState.unreachable = true; syncState.lastError = 'Server unreachable'; return; }
     syncState.unreachable = false;
     if (r.status === 401) { syncState.lastError = 'Not signed in'; syncState.needsLogin = true; return; }
+    syncState.needsLogin = false;   // anything but 401 (a 404 too) means the server accepted this device
     if (r.status === 404 && webServerBudget()) { switchBudget('main'); return; }
     if (r.status === 404) { syncState.lastError = "Your server doesn't have this budget for you any more: it was deleted, or its owner stopped sharing it. Everything stays on this phone."; return; }
-    syncState.needsLogin = false;
     if (r.status === 503) { try { const j = await r.json(); syncState.lastError = j.message || 'Server setup incomplete'; } catch { syncState.lastError = 'Server setup incomplete'; } return; }
     if (!r.ok) throw new Error('sync ' + r.status);
     const res = await r.json();
@@ -427,11 +532,25 @@ async function doSync() {
     const refused = Object.entries(res.refused || {}).filter(([, ids]) => ids.length);
     await db.transaction('rw', TABLES.map(t => db[t]).concat(db.outbox, db.meta), async () => {
       // Only clear outbox entries we actually sent.
-      await db.outbox.where('seq').belowOrEqual(out.length ? out[out.length - 1].seq : 0).delete();
+      const sent = out.length ? out[out.length - 1].seq : 0;
+      await db.outbox.where('seq').belowOrEqual(sent).delete();
       for (const t of TABLES) {
-        for (const row of res.changes[t]) {
+        for (const row of res.changes?.[t] || []) {
           const local = await db[t].get(row.id);
           if (!local || local.updated_at <= row.updated_at) await db[t].put(row);
+        }
+      }
+      // Rows this device just sent that the server stored differently (its clock time instead of a
+      // fast phone clock's, its newer copy kept, a value normalised): take the server's row as it is,
+      // whatever its updated_at, so this device matches what everyone else sees. Not when the row was
+      // changed again here since (still waiting in the outbox): that newer edit goes up next sync.
+      const adjusted = res.adjusted && typeof res.adjusted === 'object' ? res.adjusted : {};
+      for (const [t, rows] of Object.entries(adjusted)) {
+        if (!TABLES.includes(t) || !Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (!row || row.id == null) continue;
+          if (await db.outbox.where('row_id').equals(row.id).filter(o => o.tbl === t && o.seq > sent).count()) continue;
+          await db[t].put(row);
         }
       }
       // Changes your level in this budget doesn't allow: put the server's version back (or drop a

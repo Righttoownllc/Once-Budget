@@ -1,19 +1,57 @@
 import { createPortal } from 'preact/compat';
 import { useState } from 'preact/hooks';
-import { useModal } from '../main.jsx';
-import { monthView, addMonths, monthLabel, fmt } from '../budget.js';
-import { spareCategories, coverFrom, cardPartOfOverspend, rollSettings } from '../features.js';
+import { useModal, nav } from '../main.jsx';
+import { monthView, addMonths, monthLabel, fmt, today } from '../budget.js';
+import { coverSources, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
+import { uuid } from '../store.js';
+import { catIcon } from '../icons.jsx';
+import { Help } from './Info.jsx';
+
+// Dates as the sheet shows them: "Wed Nov 26", "Wednesday", "Jun 2027".
+const D = iso => new Date(iso + 'T00:00:00Z');
+const wk = iso => D(iso).toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
+const md = iso => D(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const dshort = iso => `${wk(iso)} ${md(iso)}`;
+const dlong = iso => D(iso).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+const wkLong = iso => D(iso).toLocaleDateString(undefined, { weekday: 'long', timeZone: 'UTC' });
+const monYear = iso => D(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const inDays = n => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+const daysAway = n => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `${n} days away`);
+const and = l => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
+
+const When = ({ iso }) => <>{wk(iso)}<br />{md(iso)}</>;
+
+// One row of the Cover list: when (date or kind), the category, and what tapping it does.
+function CoverRow({ ctx, when, name, id, sub, tag, have, onClick, label }) {
+  return (
+    <button class="tlrow" disabled={ctx.busy} onClick={onClick} aria-label={label}>
+      <span class="when">{when}</span>
+      <span class="col" style="min-width:0;gap:2px"><span class="nm">{id ? ctx.icon(id) : ''}{name}</span>{sub && <span class="sub">{sub}</span>}{tag}</span>
+      {ctx.act(have)}
+    </button>
+  );
+}
+
+// "Set your paydays" line: its ✕ hides it for good on this device.
+const HINT_KEY = 'budget.coverPayHintOff';
+const hintOff = () => { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } };
 
 /**
  * Cover overspending in one or more categories (ids, in order). Pick where the money comes from:
- * Ready to Assign, a category that can spare some, or next month's money. A source that doesn't
- * have enough covers what it can, and the sheet stays open for the rest.
+ * Ready to Assign, a suggested mix of free money, one category, or next month's money. Money a
+ * category keeps for a bill or its target is set aside: taking it goes through a confirm step that says
+ * what it does to the bill, and with paydays set the sheet shows which bills come before payday (folded
+ * away) and which after (refill them from the pay, with a reminder). A source that doesn't have enough
+ * covers what it can, and the sheet stays open for the rest.
  */
 export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
   useModal(onClose);
-  const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [part, setPart] = useState('all');   // 'all' | 'cash': leave the card part to roll at month end
+  const [unfold, setUnfold] = useState(false);   // before-payday money shown
+  const [hint, setHint] = useState(!hintOff());
+  const [confirm, setConfirm] = useState(null);   // { item | goal, parts? }: the confirm step
+  const [remind, setRemind] = useState(true);
   const v = monthView(data, month);
   const rows = v.groups.flatMap(g => g.rows);
   const over = ids.map(id => rows.find(r => r.id === id)).filter(r => r && r.available < 0);
@@ -24,53 +62,242 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
   const caps = part === 'cash' ? Object.fromEntries(over.map(r => [r.id, -r.available - cardPart[r.id]])) : null;
   const left = part === 'cash' ? total - cardTotal : total;
   const payoffName = data.categories.find(c => c.id === rollSettings(data).payoff)?.name || 'your payoff category';
-  const spare = spareCategories(data, month, v).filter(r => !ids.includes(r.id));
-  const shown = more ? spare : spare.slice(0, 5);
+  const t0 = today();
+  const src = coverSources(data, month, v, { exclude: ids, t0 });
+  const rta = v.ready_to_assign;
+  const rtaCovers = rta >= left;
+  const sug = !rtaCovers ? suggestCover(src, left, rta) : null;
+  const showSug = sug && (sug.parts.length > 1 || sug.item);
   const nextName = monthLabel(addMonths(month, 1)).split(' ')[0];
   const what = over.length === 1 ? over[0].name : `${over.length} categories`;
+  const cat = id => data.categories.find(c => c.id === id);
+  const icon = id => { const i = catIcon(data, cat(id)); return i ? i + ' ' : ''; };
+  const pd = src.payday, pdDays = pd ? daysFrom(t0, pd.date) : 0;
 
-  const take = async (src, have, name) => {
+  const finish = (used, msg) => {
+    if (used >= left) { ui.toast(msg); onDone && onDone(); onClose(); }
+    else { ui.toast(`${fmt(used)} covered. ${fmt(left - used)} still to cover.`); setConfirm(null); }
+  };
+  // One source, one tap (free money): as before.
+  const take = async (s, have, name) => {
     const amount = Math.min(have, left);
     setBusy(true);
     try {
-      await coverFrom(data, month, over.map(r => r.id), src, amount, `Covered ${fmt(amount)} of ${what} from ${name}`, caps);
-      if (amount >= left) { ui.toast(`Covered ${what} from ${name}`); onDone && onDone(); onClose(); }
+      await coverFrom(data, month, over.map(r => r.id), s, amount, `Covered ${fmt(amount)} of ${what} from ${name}`, caps);
+      if (amount >= left) { ui.toast(coverToast(what, [name])); onDone && onDone(); onClose(); }
       else ui.toast(`${fmt(amount)} from ${name}. ${fmt(left - amount)} still to cover.`);
+    } finally { setBusy(false); }
+  };
+  // Several parts (or a set-aside source) as one change.
+  const takeMany = async (parts, toastMsg, refills = []) => {
+    const merged = [];
+    for (const p of parts) { const m = merged.find(x => x.src === p.src); if (m) m.amount += p.amount; else merged.push({ src: p.src, amount: p.amount }); }
+    const amount = merged.reduce((s, p) => s + p.amount, 0);
+    const names = and(parts.map(p => p.name).filter((n, i, a) => a.indexOf(n) === i));
+    setBusy(true);
+    try {
+      const used = await coverFromMany(data, month, over.map(r => r.id), merged, `Covered ${fmt(amount)} of ${what} from ${names}`, caps, { refills });
+      finish(used, toastMsg);
     } finally { setBusy(false); }
   };
 
   if (!total) return null;
-  const Src = ({ src, have, name, sub }) => (
-    <button class="pick coverpick" disabled={busy} onClick={() => take(src, have, name)}>
-      <span class="col" style="min-width:0"><b>{name}</b>{sub && <span class="head">{sub}</span>}</span>
-      <span class="money pos" style="font-weight:600;flex:none">{have >= left ? `Cover ${fmt(left)}` : `Take ${fmt(have)}`}</span>
-    </button>
-  );
-  return createPortal((
-    <div class="scrim">
-      <div class="sheet coversheet" role="dialog" aria-modal="true" aria-label={`Cover ${what}`}>
-        <div class="handle" />
-        <div class="row between"><b>Cover {fmt(total)} overspent</b><button class="ghost" onClick={onClose}>Cancel</button></div>
-        <span class="head">{over.length === 1 ? `${over[0].name} is overspent in ${monthLabel(month)}.` : over.map(r => `${r.name} ${fmt(r.available)}`).join(' · ')} Where should the money come from?</span>
-        {cardTotal > 0 && <>
-          <div class="seg" role="group" aria-label="How much to cover">
-            <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All {fmt(total)}</button>
-            <button class={part === 'cash' ? 'on' : ''} aria-pressed={part === 'cash'} onClick={() => setPart('cash')}>{total > cardTotal ? `Cash part ${fmt(total - cardTotal)}` : 'Leave it on the card'}</button>
-          </div>
-          <span class="head">{fmt(cardTotal)} of it was on a credit card. {part === 'cash' ? `That part stays on the card: at the end of the month it moves to ${payoffName}, and your debt plan pays it.` : 'Covering it now sets the money aside to pay that card.'}</span>
-        </>}
-        {left === 0 ? <div class="row"><button class="primary" style="flex:1" onClick={onClose}>OK, leave it</button></div> : <>
-        <div class="coverlist">
-          {v.ready_to_assign > 0 && <Src src="rta" have={v.ready_to_assign} name="Ready to assign" sub={`${fmt(v.ready_to_assign)} not given a job yet`} />}
-          {v.ready_to_assign < left && shown.map(r => <Src src={r.id} have={r.spare} name={r.name} sub={`${fmt(r.available)} left${r.why ? ' · ' + r.why : ''}`} />)}
-          {v.ready_to_assign < left && spare.length > 5 && <button class="link" onClick={() => setMore(m => !m)}>{more ? 'Fewer' : `${spare.length - 5} more categories`}</button>}
-          {!spare.length && v.ready_to_assign <= 0 && <span class="head">No category has money to spare this month.</span>}
+
+  // A closed month's assignments are locked: nothing here may write into it (the month-end roll can,
+  // but that doesn't go through this sheet).
+  if (isClosedMonth(data, month)) {
+    return sheet(`Cover ${what}`, <>
+      <div class="row between"><b class="ttl">{monthLabel(month)} is closed</b><button class="ghost" onClick={onClose}>Close</button></div>
+      <span class="head">Its assignments are locked, so its overspending can't be covered here. Reopen it under Settings › Budget rules if you need to change it.</span>
+      <div class="row"><button class="primary" style="flex:1" onClick={onClose}>OK</button></div>
+    </>);
+  }
+
+  // ---- The confirm step: taking set-aside money or a savings goal ------------------------------
+  if (confirm) {
+    const back = () => setConfirm(null);
+    const head = title => (
+      <div class="row between cfhead">
+        <button class="ghost backbtn" onClick={back} aria-label="Back to the list">‹ Back</button>
+        <button class="ghost" onClick={onClose}>Cancel</button>
+        <b class="ttl">{title}</b>
+      </div>
+    );
+    const box = (id, name, now, took) => (
+      <div class="sum">
+        <div class="ln"><span>{icon(id)}{name} now</span><span class="money">{fmt(now)}</span></div>
+        <div class="ln"><span>Covers {over.length === 1 ? icon(over[0].id) : ''}{what}</span><span class="money">−{fmt(took)}</span></div>
+        <div class="ln tot"><span>{name} after</span><span class="money">{fmt(now - took)}</span></div>
+      </div>
+    );
+    const still = took => (took < left ? <span class="short">{what} would still be <b class="money">{fmt(left - took)}</b> overspent.</span> : null);
+
+    if (confirm.goal) {
+      const g = confirm.goal, t = Math.min(g.amount, left);
+      return sheet(`Take from ${g.name}`, <>
+        {head(`Take ${fmt(t)} from ${g.name}?`)}
+        <span class="short">It's saved toward {fmt(g.target)}{g.goal_date ? ` by ${monYear(g.goal_date)}` : ''}. Taking it sets the goal back {fmt(t)}.</span>
+        {box(g.id, g.name, g.amount, t)}
+        {still(t)}
+        <div class="btns"><button class="primary" disabled={busy} onClick={() => takeMany([{ src: g.id, name: g.name, amount: t }], coverToast(what, [g.name]))}>Take {fmt(t)} from {g.name}</button></div>
+      </>);
+    }
+
+    const it = confirm.item;
+    const parts = confirm.parts || [{ src: it.id, name: it.name, amount: Math.min(it.amount, left) }];
+    // catTake: all that leaves the category (its free part too), keptPart: what comes from its bill's money.
+    const { catTake, keptPart, freePart, others, covered } = confirmTakes(it, parts);
+    const itemTake = keptPart || catTake;
+    const toastFor = then => coverToast(what, parts.map(p => p.name), then);
+    const short = shortAfter(it, catTake), newShort = short - shortAfter(it, 0);
+    const daily = it.kind === 'daytoday';
+
+    if (it.bucket === 'before') {
+      const n = daysFrom(t0, it.due);
+      return sheet(daily ? `${it.name} is needed before payday` : `${it.name}'s bill comes before payday`, <>
+        {head(daily ? `${it.name} is needed before payday` : `${it.name}'s bill comes before payday`)}
+        <div class="amberwarn" role="alert"><span aria-hidden="true" style="font-size:18px">⚠︎</span>
+          {daily
+            ? <span><b>{it.name} is used day to day until payday, {dshort(pd.date)}, {inDays(pdDays)}.</b>If you take the {fmt(itemTake)}, that leaves {fmt(Math.max(0, it.amount - itemTake))} for {it.name} until then.</span>
+            : <span><b>The bill is due {dshort(it.due)}, {inDays(n)}.</b>Payday isn't until {dshort(pd.date)}. If you take the {fmt(itemTake)}, the bill will be {fmt(short)} short and you'd need to find it somewhere else {n <= 0 ? 'today' : `before ${wkLong(it.due)}`}.</span>}
         </div>
-        {v.ready_to_assign < left && <div class="coverlast">
-          <Src src="next" have={left} name={`Take from ${nextName}'s money`} sub={`Covers it all now; ${fmt(left)} comes off ${nextName}'s Ready to assign`} />
-        </div>}
+        {box(it.id, it.name, it.available, catTake)}
+        {still(covered)}
+        <div class="btns">
+          <button class="primary" onClick={back}>Choose somewhere else</button>
+          <button class="outline" disabled={busy} onClick={() => takeMany(parts, toastFor())}>Take {fmt(itemTake)} anyway</button>
+        </div>
+      </>);
+    }
+
+    // After payday (or no paydays set): say what it does to the bill, and offer the payday reminder.
+    const canRemind = it.bucket === 'after' && newShort > 0;
+    const doTake = () => takeMany(parts, toastFor(canRemind && remind ? `Put ${fmt(newShort)} back after payday.` : ''),
+      canRemind && remind ? [{ id: uuid(), cat: it.id, amount: newShort, by: it.due, payday: pd.date, created: t0, bill: it.bill, sid: it.sid || null, occ: it.occ || null, to: over.map(r => r.id) }] : []);
+    return sheet(`Take from ${it.name}`, <>
+      {head(`Take ${fmt(catTake)} from ${it.name}?`)}
+      {freePart > 0 && keptPart > 0 && <span class="short">{fmt(freePart)} of it is free and {fmt(keptPart)} comes from the money kept {daily ? 'for day-to-day spending' : <>for its <b>{dshort(it.due)}</b> bill</>}.</span>}
+      {others.length > 0 && <span class="short">With {and(others.map(p => `${p.name} ${fmt(p.amount)}`))}, {freePart > 0 && keptPart > 0 ? 'also free' : `which ${others.length === 1 ? 'is' : 'are'} free`}, that covers {fmt(covered)}.</span>}
+      {box(it.id, it.name, it.available, catTake)}
+      {daily
+        ? <span class="short">{short > 0 ? <>That leaves {fmt(Math.max(0, it.amount - itemTake))} of {it.name}'s {fmt(it.bill)} for the rest of its month.</> : <>{it.name} still has its {fmt(it.bill)}.</>}</span>
+        : <span class="short">{short > 0 ? <>{it.name} will be <b class="money">{fmt(short)} short</b> for its {fmt(it.bill)} bill on <b>{dshort(it.due)}</b>.</> : <>{it.name} still has its {fmt(it.bill)} for the bill on <b>{dshort(it.due)}</b>.</>}</span>}
+      {it.bucket === 'after' && <div class="info" role="note"><span aria-hidden="true">💵</span><span>Payday is <b>{dshort(pd.date)}</b>, {daysFrom(pd.date, it.due)} day{daysFrom(pd.date, it.due) === 1 ? '' : 's'} before the bill. That's time to put it back.</span></div>}
+      {canRemind && <label class="chk"><input type="checkbox" checked={remind} onChange={e => setRemind(e.target.checked)} />Remind me on payday to refill {it.name}</label>}
+      {still(covered)}
+      <div class="btns"><button class="primary" disabled={busy} onClick={doTake}>{others.length ? `Cover ${fmt(covered)} this way` : `Take ${fmt(catTake)} from ${it.name}`}</button></div>
+    </>);
+  }
+
+  // ---- The list ---------------------------------------------------------------------------------
+  const act = (have, risky) => (
+    <span class={'act' + (risky ? ' risk' : '')}>{have >= left ? `Cover ${fmt(left)}` : `Take ${fmt(have)}`}{risky && <small>⚠︎ Risky</small>}</span>
+  );
+  // Rows render through CoverRow (a module-level component), so a re-render (a toast, say) doesn't
+  // remount them and lose TalkBack focus.
+  const rowCtx = { busy, icon, act };
+  const pickItem = it => setConfirm({ item: it });
+  const itemSub = it => (it.kind === 'daytoday' ? `${fmt(it.amount)} kept · used day to day` : `${fmt(it.amount)} ${it.free > 0 || it.keptBefore > 0 ? 'kept ' : ''}for its bill`);
+  const before = src.before, beforeSum = before.reduce((s, x) => s + x.amount, 0);
+  const anyAbove = rta > 0 || src.free.length > 0;
+  const nothing = rta <= 0 && !src.free.length && !src.items.length && !src.goals.length;
+
+  return sheet(`Cover ${what}`, <>
+    <div class="row between"><b class="ttl">Cover {fmt(total)} overspent <Help k="cover" /></b><button class="ghost" onClick={onClose}>Cancel</button></div>
+    <span class="head">{over.length === 1 ? `${over[0].name} is overspent in ${monthLabel(month)}.` : over.map(r => `${r.name} ${fmt(r.available)}`).join(' · ')} Where should the money come from?</span>
+    {cardTotal > 0 && <>
+      <div class="seg" role="group" aria-label="How much to cover">
+        <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All {fmt(total)}</button>
+        <button class={part === 'cash' ? 'on' : ''} aria-pressed={part === 'cash'} onClick={() => setPart('cash')}>{total > cardTotal ? `Cash part ${fmt(total - cardTotal)}` : 'Leave it on the card'}</button>
+      </div>
+      <span class="head">{fmt(cardTotal)} of it was on a credit card. {part === 'cash' ? `That part stays on the card: at the end of the month it moves to ${payoffName}, and your debt plan pays it.` : 'Covering it now sets the money aside to pay that card.'}</span>
+    </>}
+    {left === 0 ? <div class="row"><button class="primary" style="flex:1" onClick={onClose}>OK, leave it</button></div> : <>
+      {pd && <div class="paynote" role="note"><span class="ic" aria-hidden="true">💵</span><span>Next payday: <b>{dshort(pd.date)}</b> <span class="head">· {inDays(pdDays)}</span></span></div>}
+      {src.current && !src.hasPaydays && hint && !rtaCovers && (
+        <div class="payhint" role="note"><span class="t">💵 Set your paydays to see which bills can wait.</span>
+          <a href="#/forecast" onClick={e => { e.preventDefault(); onClose(); setTimeout(() => nav('#/forecast'), 250); }}>Set paydays</a>
+          <button class="x" aria-label="Don't show this again" onClick={() => { try { localStorage.setItem(HINT_KEY, '1'); } catch {} setHint(false); }}>✕</button>
+        </div>
+      )}
+      {showSug && (
+        <div class="suggest-card">
+          <span class="eyebrow">{sug.item ? '↻ Covers it, with one bill to refill after payday' : '✓ Covers it without touching a bill'}</span>
+          <div>
+            {sug.parts.map(p => <div class="ln"><span>{p.src === 'rta' ? '' : icon(p.src)}{p.name}{p.split && <span class="head"> (free part)</span>}{p.item && <span class="head"> (bill {dshort(p.item.due)}, after payday)</span>}</span><span class="money">{fmt(p.amount)}</span></div>)}
+            <div class="ln tot"><span>Total</span><span class="money">{fmt(sug.total)}</span></div>
+          </div>
+          {sug.item && <span class="head">…and {fmt(sug.parts.find(p => p.item).amount)} from {sug.item.name}, bill {md(sug.item.due)}, after payday. You'll be asked first.</span>}
+          <button class="primary" disabled={busy} onClick={() => (sug.item ? setConfirm({ item: sug.item, parts: sug.parts }) : takeMany(sug.parts, coverToast(what, sug.parts.map(p => p.name))))}>Cover {fmt(sug.total)} this way</button>
+        </div>
+      )}
+      {showSug && <span class="eyebrow" style="margin-top:6px">Or take it from one place</span>}
+      <div class="tl">
+        {rta > 0 && <CoverRow ctx={rowCtx} when="Free" name="Ready to assign" sub={`${fmt(rta)} not given a job yet`} have={rta} onClick={() => take('rta', rta, 'Ready to assign')} />}
+        {!rtaCovers && <>
+          {src.free.map(f => <CoverRow ctx={rowCtx} key={'f' + f.id} when="Free" id={f.id} name={f.name} have={f.amount} sub={f.split ? `${fmt(f.amount)} of ${fmt(f.available)} is free` : `${fmt(f.amount)} · nothing planned`} onClick={() => take(f.id, f.amount, f.name)} />)}
+
+          {/* Paydays set: before payday folded away, then the payday line, then what can wait. */}
+          {pd && before.length > 0 && (unfold ? (
+            <section class="soonzone" aria-label="Needed before payday">
+              <div class="zhd"><span class="zt">⚠︎ Needed before payday</span>
+                <span class="zs">Spent or billed in the next {pdDays === 1 ? 'day' : `${pdDays} days`}. Use only if nothing above is enough.</span></div>
+              {before.map(it => {
+                const daily = it.kind === 'daytoday', n = daysFrom(t0, it.due), t = Math.min(it.amount, left);
+                const eff = daily ? `Taking it leaves ${fmt(it.amount - t)} for ${it.name} until payday` : `Taking it leaves the bill ${fmt(shortAfter(it, t))} short`;
+                return (
+                  <button class="srow" key={'b' + it.id + it.due} disabled={busy} onClick={() => pickItem(it)}
+                    aria-label={`${it.name}: ${daily ? `used day to day, ${fmt(it.amount)} kept, ${daysAway(n)} to payday` : `bill ${dlong(it.due)}, ${inDays(n)}, ${fmt(it.amount)} kept`}. ${eff}. ${t >= left ? 'Cover' : 'Take'} ${fmt(t)}, risky.`}>
+                    <span class="cd" aria-hidden="true"><b>{Math.max(0, n)}</b><span>{n === 1 ? 'day' : 'days'}</span></span>
+                    <span class="col" style="min-width:0;gap:2px"><span class="nm">{icon(it.id)}{it.name}</span><span class="sub">{daily ? `Used day to day · ${fmt(it.amount)} kept` : `Bill ${dshort(it.due)} · ${fmt(it.amount)} kept`}</span></span>
+                    <span class="sact"><span>{t >= left ? 'Cover' : 'Take'} {fmt(t)}</span><small>⚠︎ Risky</small></span>
+                    <span class="effect"><span aria-hidden="true">↳</span> {eff}</span>
+                  </button>
+                );
+              })}
+              <button class="unfold" aria-expanded="true" onClick={() => setUnfold(false)}>Hide them <span aria-hidden="true">▴</span></button>
+            </section>
+          ) : (
+            <section class="soonzone folded" aria-label="Needed before payday, hidden">
+              <div class="zhd"><span class="zt">⚠︎ {before.length} {anyAbove ? 'more ' : ''}{before.length === 1 ? 'is' : 'are'} needed before payday · {fmt(beforeSum)}{before.length > 1 ? ' together' : ''}</span>
+                <span class="zs">{and(before.map(it => `${icon(it.id)}${it.name} (${it.kind === 'daytoday' ? 'used day to day' : `bill ${dshort(it.due)}`})`))}. Use only if nothing else is enough.</span></div>
+              <button class="unfold" aria-expanded="false" onClick={() => setUnfold(true)}>Show them anyway <span aria-hidden="true">▾</span></button>
+            </section>
+          ))}
+          {pd && (
+            <div class="paydiv2" role="separator" aria-label={`Payday ${dlong(pd.date)}, ${daysAway(pdDays)}`}>
+              <span class="ln" /><span class="pt">💵 Payday · {dshort(pd.date)} <span class="gap">· {daysAway(pdDays)}</span></span><span class="ln" />
+            </div>
+          )}
+          {pd && src.after.length > 0 && <div class="afterhd">✓ Bills below come after payday, so you can refill them first</div>}
+          {pd && src.after.map(it => <CoverRow ctx={rowCtx} key={'a' + it.id + it.due} when={<When iso={it.due} />} id={it.id} name={it.name} have={it.amount} sub={itemSub(it)}
+            tag={<span class="tag later">↻ Refill after payday</span>} onClick={() => pickItem(it)} />)}
+
+          {/* No paydays: set-aside money by date. */}
+          {!pd && src.items.map(it => <CoverRow ctx={rowCtx} key={'s' + it.id + (it.due || '')} when={it.due ? <When iso={it.due} /> : <>Day to<br />day</>} id={it.id} name={it.name} have={it.amount} sub={itemSub(it)} onClick={() => pickItem(it)} />)}
+
+          {src.goals.map(g => <CoverRow ctx={rowCtx} key={'g' + g.id} when={<>Savings{g.goal_date && <><br />{monYear(g.goal_date)}</>}</>} id={g.id} name={g.name} have={g.amount}
+            sub={`${fmt(g.amount)} toward ${fmt(g.target)}`} onClick={() => setConfirm({ goal: g })} />)}
+          {nothing && <span class="head">No category has money to spare this month.</span>}
         </>}
       </div>
-    </div>
-  ), document.body);
+      {!rtaCovers && <div class="coverlast">
+        <button class="pick coverpick" disabled={busy} onClick={() => take('next', left, `${nextName}'s money`)}>
+          <span class="col" style="min-width:0"><b>Take from {nextName}'s money</b><span class="head">Covers it all now; {fmt(left)} comes off {nextName}'s Ready to assign</span></span>
+          <span class="money" style="font-weight:600;flex:none">Cover {fmt(left)}</span>
+        </button>
+      </div>}
+    </>}
+  </>);
+
+  function sheet(label, body) {
+    return createPortal((
+      <div class="scrim">
+        <div class={'sheet coversheet' + (confirm ? ' confirm' : '')} role="dialog" aria-modal="true" aria-label={label}>
+          <div class="handle" />
+          {body}
+        </div>
+      </div>
+    ), document.body);
+  }
 }

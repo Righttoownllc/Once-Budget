@@ -1,5 +1,181 @@
 [
   {
+    "version": "1.73.3",
+    "date": "2026-11-28",
+    "changes": [
+      "Quick add: the account name sits in the middle of its box, the date is never cut off, and with large text a long account name wraps and the Save button gets its own line",
+      "Settings › Notifications › Cards stays readable with large text",
+      "Dismissing a tap-to-pay purchase from its notification also removes it from the app's banner and your other devices (before, it could come back as \"caught on another phone\")",
+      "When a hidden purchase's details come through later, your other devices and the browser get the amount too",
+      "The navigation bar at the bottom matches the app in dark mode, dims under dialogs, and no longer flashes white when the phone switched to dark while the app was closed",
+      "Updating screens for a budget your server no longer has says so, instead of \"Couldn't reach the server (404)\"",
+      "Examples in the app and its tests use made-up store and card names"
+    ]
+  },
+  {
+    "version": "1.73.2",
+    "date": "2026-11-27",
+    "changes": [
+      "Tap-to-pay remembers which account each card belongs to. The first time a card is used, the notification says \"New card ••1234 · Tap to choose its account\" instead of offering Save as; pick the account once in Quick add and later purchases on that card go to it (\"To Rewards Visa · Save it to Groceries\"). A purchase saved from an older notification for a card Budget doesn't know yet waits for you to choose the account instead of going to your default account",
+      "Settings › Notifications › Cards lists the cards Budget has learned, so you can change a card's account or forget it (with Undo). A card whose last four digits are in an account's name is learned automatically",
+      "When Android hides a purchase's details, the prompt has See in Wallet and Quick add has See this purchase in Google Wallet, which open that purchase in Google Wallet so you can read the amount",
+      "Settings explains why Android hides some purchases (a store number like \"CORNER MART 4821\" looks like a one-time code) and gives an advanced fix for people with a computer: an adb command, with a Copy button, that lets Budget read hidden payment details; Settings shows when it's on",
+      "A purchase Android first hid and then showed in full is one purchase: its prompt is filled in instead of a second one appearing",
+      "Hidden purchases are recognised in any phone language",
+      "A screen update from a server that stops answering no longer holds up other budgets' backups and reminders",
+      "Sync & server says Connected (not \"Not signed in\") when your server no longer has this budget; a server problem shows its error code"
+    ]
+  },
+  {
+    "version": "1.73.1",
+    "date": "2026-11-27",
+    "changes": [
+      "After a screen update, a phone first opened from a pairing QR code no longer asks to pair again with the code it already used (that failed and counted as a wrong code on the server)",
+      "After a screen update, the app no longer jumps back to the budget of a tap-to-pay purchase you already handled, or reopens Quick add for it",
+      "If one budget's server stops answering, switching to another budget no longer makes that budget wait about 30 seconds to sync",
+      "\"Pair this phone again to sync\" goes away once pairing works, even when the server no longer has this budget",
+      "Disconnecting no longer shows an empty What's new, and reconnecting doesn't show it a second time",
+      "Connecting to a server that doesn't use pairing codes no longer flashes a \"Pair again with a code\" button"
+    ]
+  },
+  {
+    "version": "1.73.0",
+    "date": "2026-11-27",
+    "changes": [
+      "Signed screens: your server now signs the screen updates it sends the phone app with its own key, made the first time it starts and kept in its database (so it carries over updates and is in every backup; keep backups private). The app remembers that key when you pair, or the first time it connects, and only installs screens signed with it, so nobody on your network and no fake server can swap in different screens. Needs this app version and a 1.73.0 or later server; older servers' screens aren't installed (\"Update your server to 1.73.0 or later\")",
+      "Your server's key has a short code (Screens key: xxxx xxxx xxxx xxxx xxxx), shown on Pair a phone, in a browser under Settings › Sync & server, on the phone for the key it trusts, and in the server's log when it starts",
+      "If your server's key changes (for example you started it over with an empty data folder), screen updates pause and Settings › Sync & server says so. Tap Trust the new key, compare both codes with your server's log or its https page, and confirm; on a phone paired with a code, pair again afterwards (the pairing form opens). Pairing again is refused until you've done that, and no pairing code is used up",
+      "Budgets on different servers: each budget uses only screens signed with its own server's key; a budget that isn't connected uses the app's own screens. Screens from any server can see every budget on this phone, so the app asks before installing screens from a server no other budget uses, and moving a server link to another budget asks first",
+      "Pairing links: a link for a different server than the one a budget uses, or with a new home or away address, warns first (Cancel is the default)",
+      "Tapping a tap-to-pay purchase that belongs to another budget now switches to it and opens Quick add (before, the purchase could be dropped as \"caught on another phone\")",
+      "After a server reset, a phone paired with a code says \"Pair this phone again to sync\" and opens the pairing form, instead of asking for an away address",
+      "The Update ready banner and What's new are kept per budget, and the banner no longer stays up for a server whose screens can't be installed",
+      "Safety questions have Cancel selected every time; Money check's duplicate buttons ignore an accidental second tap",
+      "Test connection no longer shows \"· null\", and a mistyped server address says how to write it",
+      "The app is about a third smaller (icons only the browser uses and extra-alphabet font files left out; Cyrillic, Greek and Vietnamese text uses Android's own font)"
+    ]
+  },
+  {
+    "version": "1.72.0",
+    "date": "2026-11-27",
+    "changes": [
+      "Money check: two identical purchases in the same account on the same day or the next are now listed as possible duplicates (before, they were missed). If a pair is really two purchases, tap Not a duplicate to hide it on every device; Undo is in the message. Only people who can change everything see that button"
+    ]
+  },
+  {
+    "version": "1.71.0",
+    "date": "2026-11-26",
+    "changes": [
+      "Upgrading: if you open the server by a name of your own (for example budget.example.com, or a Tailscale name ending in .ts.net) and see \"This server doesn't answer to …\", add the setting it names, ALLOWED_HOSTS=<that name>, to docker-compose.yml or the Unraid template and restart. AUTH_MODE=open through a Cloudflare Tunnel needs both CF_ACCESS_TEAM and CF_ACCESS_AUD set, or the tunnel's hostname in ALLOWED_HOSTS: with the team but no audience tag, access through the tunnel is refused",
+      "Screen updates from the server now install on phones paired in AUTH_MODE=password (since 1.34 the download stopped at the sign-in page)",
+      "Server security: changing the server password now signs out every other browser and phone. Pair them again afterwards (Pair a phone shows a new code); the browser you changed it from stays signed in",
+      "Server security: a new pairing code for someone replaces their earlier unused one, so only the newest code works. After many wrong codes in 10 minutes from anywhere, every outstanding code is cancelled and codes are refused for 10 minutes",
+      "Server security: wrong-password and wrong-code limits now count the real address a request comes from. Behind a reverse proxy or Cloudflare Tunnel, set the new TRUST_PROXY setting to the proxy's address so each visitor is counted on their own, and TRUST_PROXY_HEADER=cf-connecting-ip when Cloudflare Tunnel connects straight to the server (see DOCKER.md). After 20 wrong passwords in 10 minutes from the internet, each further try from the internet waits a little longer (up to a minute); signing in from your home network is never held back by that, and checking a password no longer holds up other requests",
+      "Server security: AUTH_MODE=open and AUTH_MODE=local now answer only to IP addresses, localhost, single names such as nas, names ending in .local, .lan, .home.arpa, .internal, .localdomain, .home, .intranet, .corp or .private, the home and away addresses on Pair a phone, and requests through your Cloudflare Access application. A new password-mode server does the same until its password is created",
+      "Server security: changes sent from another website are refused, the server's own pages can't be shown inside another site, and names on Pair a phone can no longer run code",
+      "Sign out of this browser from a link outside the app now asks first",
+      "Sharing a budget with someone by email before they've signed in: they still get a budget of their own as their main one, with the shared budget in their list",
+      "Synced amounts, dates and flags are checked on the server: a row that isn't valid is turned back on its own (the rest of the sync goes through). Purchases added at the Add purchases level are always recorded as the person who added them",
+      "Push reminders: only real push services are accepted, Send test is for owners and members, and turning reminders off removes exactly that browser's subscription",
+      "Sharing: people who aren't the admin see only the people they already share a budget with",
+      "Push reminders: a push address that is an IP address (in any form) is refused, and the server checks the address it actually connects to, so a subscription can't point it at something on your network",
+      "Add purchases level: deleting a purchase only deletes it (nothing else about it changes), shared tap-to-pay purchases waiting to be logged are limited in size and number, and account types and how often a scheduled item repeats must be one of the app's own choices",
+      "A change dated far in the future by a device with a wrong clock is dated at most 5 minutes ahead, and a row an older version left dated that way can be changed and deleted again. A device whose clock runs fast now stays in step: it takes the server's copy of what it sent, so later changes from other devices show on it",
+      "For developers: npm run dev in web/ can save changes again (the dev proxy no longer makes every change look like it came from another website)",
+      "Typing just \"-\" or \".\" as an amount no longer wipes out a category's past assignments. The box keeps what it had, and an amount saved that way by an earlier version counts as $0 for that one entry only",
+      "Restoring a backup into a new budget or a fresh install keeps all your settings: rolled card overspending, covers, borrows, refill reminders, net worth and loan choices, the card payoff order, imported CSV files and the debt plan's roll-over switch. Ready to Assign comes out the same as in the original",
+      "Quick add asks you to add an account first when there isn't one, instead of saving a purchase that then disappears",
+      "Importing a file that isn't a readable backup now says so, and nothing is changed",
+      "Undo no longer fails partway on items an older version saved with a broken amount; that amount comes back as $0",
+      "Debt planner: a negative or garbled interest rate (like \"-5\") is no longer saved as 5%; the box keeps the rate you had",
+      "When your server stores a change differently from how this device sent it (for example, the phone's clock was running fast), the device takes the server's version, so every device shows the same thing",
+      "Faster on budgets with years of history: the Budget screen opens and switches months about 3 to 4 times faster, Reports about 5 times faster, and saving in Quick add closes the sheet about 4 times sooner with no pause afterwards",
+      "With very large text: the Budget header no longer overlaps (the Hold button moves below Ready to assign, and the tabs and status can take two lines); Quick add's tabs no longer overlap Cancel; the month review's Close is no longer cut off"
+    ]
+  },
+  {
+    "version": "1.70.1",
+    "date": "2026-11-26",
+    "changes": [
+      "Large text: on the Reports net worth card, the 12-month change, Cash, Debt and net worth totals no longer run off the right edge with a big font size; an amount that doesn't fit beside its words moves to the next line, in full",
+      "Large text: the same fix for the Income vs spending total, the Dashboard net worth widget and the tiles at the top of the monthly and yearly recaps (a long amount gets a wider tile or a row of its own)",
+      "Hide balances now also blurs the Cash and Debt totals on the net worth card and the in and out totals under Income vs spending"
+    ]
+  },
+  {
+    "version": "1.70.0",
+    "date": "2026-11-26",
+    "changes": [
+      "Scheduled bills: tapping Post before a bill is due (bills often come out a day or two early around holidays) now dates it today, the day the money actually left, instead of the due date. Posting on or after the due date works as before",
+      "Quick add: when a new purchase or income looks like a scheduled bill coming due (same payee, or exactly the same amount, within 3 days of its due date), Quick add asks \"Is this your Power bill due tomorrow?\". \"That's the bill\" saves what you typed and marks the bill paid, so it won't be posted again on its due date. \"No, it's separate\" just saves it",
+      "Quick add: one Undo takes back both the transaction and the bill marked paid. Undone, the bill stays in the Due list to Post or Skip instead of being posted by itself on its due date",
+      "Quick add: for scheduled income it asks \"Is this your Paycheck payment due today?\" and says the payment was marked received",
+      "Quick add: the payee has to match whole words (\"Amazon\" matches \"Amazon Prime\", but a couple of letters don't), so it asks less often by mistake",
+      "Shared budgets: if a bill marked paid in Quick add on one phone is also posted automatically on another that hadn't synced yet, you get one transaction, not two",
+      "Shared budgets: people who can only add purchases no longer see Post and Skip on due bills (Budget tab, Dashboard, Scheduled, Forecast); an owner's device posts them"
+    ]
+  },
+  {
+    "version": "1.69.0",
+    "date": "2026-11-26",
+    "changes": [
+      "Reports: when you've left accounts out of net worth, the Net worth card says so (\"2 accounts hidden from net worth\") with a Change button to pick again, so accounts never drop out of the chart without notice",
+      "Reports: a new \"Include hidden accounts\" switch on the Net worth card shows the chart and totals with every account, just for a look. It doesn't change which accounts count",
+      "Your year and monthly recaps: the same note appears under the Net worth figure, and it's kept when you save the recap as a PDF",
+      "Your year and monthly recaps: \"Debt paid down\" for this month or year only counts what's happened so far, not payments dated later",
+      "Reports: \"Include hidden accounts\" adds only the accounts the note counts, not closed ones",
+      "Reports: the Change sheet stays open after you tick the last hidden account back in, until you tap Done",
+      "Reconcile: tapping \"Add adjustment\" or Finish twice quickly no longer records it twice",
+      "Recaps: \"Biggest purchase\" and the other purchase stats no longer count opening balances or reconciliation adjustments"
+    ]
+  },
+  {
+    "version": "1.68.0",
+    "date": "2026-11-26",
+    "changes": [
+      "Your year and monthly recaps: \"Debt paid down\" now counts payments to every card and loan, including ones you've left out of net worth. Net worth still leaves those accounts out, and a new account's starting balance is never counted as debt paid down",
+      "Reconcile: adding an adjustment to an account with nothing in it yet records it as the account's starting balance instead of a \"Reconciliation adjustment\", so reports show it as where the account started rather than as income"
+    ]
+  },
+  {
+    "version": "1.67.1",
+    "date": "2026-11-26",
+    "changes": [
+      "Your year and monthly recaps: accounts you've left out of net worth, and accounts you've deleted, no longer count toward \"Net worth\" and \"Debt paid down\". Before, adding a loan left out of net worth could show its opening balance as debt paid down"
+    ]
+  },
+  {
+    "version": "1.67.0",
+    "date": "2026-11-23",
+    "changes": [
+      "Cover: every category holding money is listed, including money kept for upcoming bills (through the end of next month), monthly targets and savings goals, so you can see all your options",
+      "Cover: a one-tap suggestion covers it from free money without touching a bill, from several categories at once; one Undo puts it all back",
+      "Cover: with paydays set, money needed before your next payday is folded away behind \"⚠ N more are needed before payday\" with countdowns and what taking it would leave short; bills due after payday are marked \"↻ Refill after payday\"",
+      "Taking money kept for a bill asks first. For a bill after payday you can ask to be reminded: on payday a card on the Budget tab offers to put it back from Ready to assign, and the category shows what's still to put back",
+      "A closed month can't be covered from anywhere, including its review and the new-month prompt",
+      "Dark theme: green buttons use dark text, and the \"Take from next month\" amount is readable",
+      "Large text: names and titles in the Cover sheet wrap instead of being cut off"
+    ]
+  },
+  {
+    "version": "1.66.2",
+    "date": "2026-11-23",
+    "changes": [
+      "Cover: \"Leave it on the card\" only shows when the overspending really came from a credit card. The purchases that pushed a category over decide it, so a debit or cash purchase that tips it over is cash, even if earlier purchases in the category were on a card",
+      "Card overspending rolled to your payoff category at month end, and each card's \"ready to pay / not covered\" figures, use the same rule. Last month's cash overspending is never rolled as card money",
+      "Covering only the cash part keeps counting until you take that money back out; a cover from next month's money keeps counting after next month's income pays it back",
+      "The month-end roll is saved all at once: if the app closes partway through, it either finished or runs again in full, never half-done or twice"
+    ]
+  },
+  {
+    "version": "1.66.1",
+    "date": "2026-11-22",
+    "changes": [
+      "Quick add: one tap on Payee (or memo) now opens the keyboard. The keypad used to fold the moment your finger touched down, moving the box out from under it, so the tap missed and the screen flickered",
+      "Quick add: the tip choices fold into one line (\"+ tip\", or \"Tip 18% $4.50 · Total $29.50\" once chosen); tap it to change, and picking a tip folds it again"
+    ]
+  },
+  {
     "version": "1.66.0",
     "date": "2026-11-22",
     "changes": [

@@ -2,8 +2,8 @@ import { createPortal } from 'preact/compat';
 import { PaydayCheck } from './Forecast.jsx';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Shell, useUI, useModal, nav } from '../main.jsx';
-import { monthView, ym, addMonths, monthLabel, fmt, parseMoney, HOLD, dayLabel, goalNeed, goalProgress, monthsUntil, balances, coverageAll, newestFirst } from '../budget.js';
-import { assign, put, remove, restore, beginBatch, endBatch, haptic } from '../store.js';
+import { monthView, ym, today, addDays, addMonths, monthLabel, fmt, parseMoney, readMoney, HOLD, dayLabel, goalNeed, goalProgress, monthsUntil, balances, coverageAll, newestFirst } from '../budget.js';
+import { assign, put, remove, restore, beginBatch, endBatch, haptic, canChangeAll, setPref } from '../store.js';
 import { SearchResults } from './Search.jsx';
 import { CoverSheet } from './Cover.jsx';
 import { Review } from './Review.jsx';
@@ -16,8 +16,8 @@ import { Glance } from './Fun.jsx';
 import { Icon, IconField, NameField } from './IconField.jsx';
 import { catIcon } from '../icons.jsx';
 import { Dashboard, useWidth, WIDE_MIN } from './Dashboard.jsx';
-import { overPlan, planCheck } from '../features.js';
-import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, cardPartOfOverspend, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat } from '../features.js';
+import { overPlan, planCheck, notDupKey } from '../features.js';
+import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, cardPartOfOverspend, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom } from '../features.js';
 import { Help } from './Info.jsx';
 import { staleTips, TIP_REMIND_DAYS } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
@@ -49,6 +49,15 @@ export function Budget({ data }) {
   const [tipAsk, setTipAsk] = useState(null);
   const [overOpen, setOverOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
+  // Money check duplicates: after a dismiss or delete the next card slides under the finger, so a quick
+  // second tap would act on a pair nobody looked at (and its toast would push out the first one's Undo).
+  // Taps on the list's buttons are ignored for 600 ms after each one.
+  const dupHold = useRef(0);
+  const dupTap = fn => async () => {
+    if (Date.now() < dupHold.current) return;
+    dupHold.current = Infinity;   // and while it runs
+    try { await fn(); } finally { dupHold.current = Date.now() + 600; }   // counted from when the card goes
+  };
   const catName = Object.fromEntries(data.categories.map(c => [c.id, c.name]));
   const acctName = Object.fromEntries(data.accounts.map(a => [a.id, a.name]));
   const [roll, setRoll] = useState(null);
@@ -112,7 +121,7 @@ export function Budget({ data }) {
         <div class="title">{monthLabel(month)}</div>
         <button class="round" aria-label="Next month" onClick={() => setMonth(next)}>›</button>
       </div>
-      <div class="row between" style="align-items:flex-end">
+      <div class="row between rtarow" style="align-items:flex-end">
         <div class="col">
           <span class="eyebrow">Ready to assign <Help k="rta" /></span>
           <button type="button" class="rtabtn" onClick={() => setHoldOpen(true)} aria-label="Ready to assign: money in your budget, and hold for next month">
@@ -147,14 +156,16 @@ export function Budget({ data }) {
           <b class="neg">{monthLabel(roll.month)} ended {fmt(-roll.total)} overspent in {roll.over.length} categor{roll.over.length === 1 ? 'y' : 'ies'}.</b>
           <span class="head">{roll.over.map(r => `${r.name} ${fmt(r.available)}`).join(' · ')}</span>
           <span class="head">Left alone, those categories stay in the red until you cover them. Taking it from {monthLabel(addMonths(roll.month, 1)).split(' ')[0]}'s money starts them at $0 and lowers this month's Ready to assign instead.</span>
+          {isClosedMonth(data, roll.month) && <span class="head">🔒 {monthLabel(roll.month)} is closed, so it can't be covered. Reopen it under Settings › Budget rules if you need to.</span>}
           <div class="row" style="flex-wrap:wrap">
-            <button class="primary" onClick={async () => { const amt = -roll.total, nm = monthLabel(addMonths(roll.month, 1)).split(' ')[0]; await coverFrom(data, roll.month, roll.over.map(r => r.id), 'next', amt, `Covered ${monthLabel(roll.month)} overspending from ${nm}'s money`); setRoll(null); ui.toast(`Covered from ${nm}'s money`); }}>Take from {monthLabel(addMonths(roll.month, 1)).split(' ')[0]}'s money</button>
-            <button onClick={() => setCovering({ month: roll.month, ids: roll.over.map(r => r.id), done: () => setRoll(null) })}>Other ways…</button>
+            <button class="primary" disabled={isClosedMonth(data, roll.month)} onClick={async () => { const amt = -roll.total, nm = monthLabel(addMonths(roll.month, 1)).split(' ')[0]; await coverFrom(data, roll.month, roll.over.map(r => r.id), 'next', amt, `Covered ${monthLabel(roll.month)} overspending from ${nm}'s money`); setRoll(null); ui.toast(`Covered from ${nm}'s money`); }}>Take from {monthLabel(addMonths(roll.month, 1)).split(' ')[0]}'s money</button>
+            <button disabled={isClosedMonth(data, roll.month)} onClick={() => setCovering({ month: roll.month, ids: roll.over.map(r => r.id), done: () => setRoll(null) })}>Other ways…</button>
             <button class="ghost" onClick={() => setRoll(null)}>Later</button>
           </div>
         </div>
       )}
 
+      {isCurrent && <RefillCards data={data} ui={ui} />}
       <Borrows data={data} month={month} ui={ui} />
       {closed && <div class="lock"><span style="font-size:18px">🔒</span><div class="col" style="flex:1"><b>{monthLabel(month)} is closed</b><span>Assignments are locked. Reopen under Settings › Budget rules if you need to change it.</span></div></div>}
 
@@ -257,10 +268,11 @@ export function Budget({ data }) {
                       <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]}{!t.transfer_id ? ` · ${t.category_id ? catName[t.category_id] : 'uncategorized'}` : ''}</div>
                     </div>
                     <span class="money" style="font-weight:600">{fmt(t.amount)}</span>
-                    <button class="ghost" style="min-height:32px;padding:4px 8px" onClick={async () => { const legs = t.transfer_id ? data.txs.filter(x => x.transfer_id === t.transfer_id) : [t]; for (const x of legs) await remove('transactions', x.id); ui.toast('Deleted', { undo: async () => { for (const x of legs) await restore('transactions', x.id); } }); }}>✕</button>
+                    <button class="ghost" style="min-height:32px;padding:4px 8px" onClick={dupTap(async () => { const legs = t.transfer_id ? data.txs.filter(x => x.transfer_id === t.transfer_id) : [t]; for (const x of legs) await remove('transactions', x.id); ui.toast('Deleted', { undo: async () => { for (const x of legs) await restore('transactions', x.id); } }); })}>✕</button>
                   </div>
                 ))}
                 <span class="head">Same account, same amount, same day or next. Keep one; if it's a loan payment, keep the Transfer and give it the category.</span>
+                {canChangeAll() && <div class="row" style="justify-content:flex-end"><button class="ghost" onClick={dupTap(async () => { const k = notDupKey(a.id, b.id); await setPref(k, '1'); ui.toast('Marked not a duplicate', { undo: () => remove('household_prefs', k) }); })}>Not a duplicate</button></div>}
               </div>
             ))}
           </>
@@ -508,8 +520,11 @@ function DueRow({ s, data }) {
         <div class="s">{dayLabel(s.next_date)} · {acct?.name}{cat ? ` · ${cat.name}` : s.transfer_to ? ' · transfer' : ''}</div>
       </div>
       <span class={'money ' + (s.amount > 0 ? 'pos' : '')} style="font-weight:600">{fmt(s.amount)}</span>
-      <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>
-      <button class="ghost" style="min-height:36px;padding:6px 8px" onClick={() => skipScheduled(s)}>Skip</button>
+      {/* "Add purchases" can't change schedules: the row is shown read-only. */}
+      {canChangeAll() && <>
+        <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>
+        <button class="ghost" style="min-height:36px;padding:6px 8px" onClick={() => skipScheduled(s)}>Skip</button>
+      </>}
     </div>
   );
 }
@@ -533,6 +548,8 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   const over = c.available < 0;
   const pc = pace(c, month);
   const avCls = over ? 'neg' : c.available > 0 ? 'pos' : 'muted';
+  // Money taken from this category's bill to cover overspending, to put back after payday.
+  const refill = month === ym() ? liveRefills(data).find(e => e.cat === c.id) : null;
   // Secondary details under a list row: cover hint, daily pace, goal progress.
   const extra = [
     over && (c.id === data.prefs?.payoff_category_id ? `Card debt to fund: ${fmt(-c.available)} · tap to assign` : `Overspent by ${fmt(-c.available)} · tap to cover`),
@@ -548,11 +565,12 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   const [scheduling, setScheduling] = useState(null);   // new scheduled bill from this category's target
   const [add, setAdd] = useState('');
   const doAdd = async () => { const cents = parseMoney(add); if (!cents) return; await assign(c.id, month, c.assigned + cents); ui.toast(`${c.name} now ${fmt(c.available + cents)}`); setAdd(''); };
-  const commit = async () => { if (val !== null) { await assign(c.id, month, parseMoney(val)); setVal(null); } };
+  // Not an amount ("-", "."): left as it was. Cleared: $0.
+  const commit = async () => { if (val !== null) { const v = readMoney(val); setVal(null); if (v !== null && v !== c.assigned) await assign(c.id, month, v); } };
   const saveCat = async patch => { const { group_name, group_sort, assigned, activity, available, ...row } = c; await put('categories', { ...row, ...patch }); };
   const saveMeta = async () => {
     const patch = {};
-    if (target !== null) patch.target = parseMoney(target);
+    if (target !== null && readMoney(target) !== null) patch.target = readMoney(target);
     if (note !== null) patch.note = note.trim();
     if (Object.keys(patch).length) { const { group_name, group_sort, assigned, activity, available, ...row } = c; await put('categories', { ...row, ...patch }); }
     setTarget(null); setNote(null);
@@ -622,6 +640,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
           <div class={'thin ' + (over ? 'over' : '')}><i style={`width:${over ? 100 : pct}%`} /></div>
         </div>
       {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{extra}</div>}
+      {refill && <div class="catnote later" onClick={onToggle}><span aria-hidden="true">↻</span> {fmt(refill.need)} to put back by {shortDay(refill.by)}</div>}
       {c.note && !open && <div class="note" onClick={onToggle}>{c.note}</div>}
       {open && (inline ? details : <CatSheet c={c} data={data} month={month} onClose={onToggle}>{details}</CatSheet>)}
     </div>
@@ -637,9 +656,9 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
   const [tab, setTab] = useState(start || 'check');   // two tabs, so each fits on a phone screen without scrolling
   const [val, setVal] = useState((v.held_for_next / 100).toFixed(2));
   const next = addMonths(month, 1);
-  const cents = parseMoney(val);
+  const cents = readMoney(val);   // null: not an amount, so Hold waits for one
   const max = v.ready_to_assign + v.held_for_next;
-  const save = async () => { await assign(HOLD, next, Math.max(0, cents)); onClose(); };
+  const save = async () => { if (cents === null) return; await assign(HOLD, next, Math.max(0, cents)); onClose(); };
   const rows = v.groups.flatMap(g => g.rows);
   const inCats = rows.reduce((s, r) => s + Math.max(0, r.available), 0);   // overspending not taken off
   const txsTo = data.txs.filter(t => t.date.slice(0, 7) <= month);
@@ -713,7 +732,7 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
           <button class="chip" onClick={() => setVal('0.00')}>Release all</button>
         </div>
         {cents > max && <div class="neg head">That's {fmt(cents - max)} more than you have available.</div>}
-        <div class="row"><button class="primary" style="flex:1" disabled={closed || cents === v.held_for_next} onClick={save}>{cents ? `Hold ${fmt(cents)}` : v.held_for_next ? 'Release the hold' : 'Hold'}</button></div>
+        <div class="row"><button class="primary" style="flex:1" disabled={closed || cents === null || cents === v.held_for_next} onClick={save}>{cents ? `Hold ${fmt(cents)}` : v.held_for_next ? 'Release the hold' : 'Hold'}</button></div>
         </>}
       </div>
     </div>
@@ -722,6 +741,51 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
 
 const shortMonth = m => monthLabel(m).split(' ')[0];
 const dayOf = d => (d ? new Date(d + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
+
+const shortDay = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const weekDay = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).replace(',', '');
+// "Later" on a refill card hides it until tomorrow, on this device: { entryId: 'YYYY-MM-DD' shown again from }.
+const LATER_KEY = perBudget('budget.refillLater');
+const readLater = () => { try { return JSON.parse(localStorage.getItem(LATER_KEY) || '{}') || {}; } catch { return {}; } };
+
+/**
+ * From payday on: put back money that covered overspending from a bill due after payday (the Cover
+ * sheet's "Remind me on payday"). Refill assigns it from Ready to Assign, as much as there is.
+ */
+function RefillCards({ data, ui }) {
+  const [later, setLater] = useState(readLater);
+  const [busy, setBusy] = useState(false);
+  const t0 = today();
+  const list = liveRefills(data, t0).filter(e => e.payday && e.payday <= t0 && !(later[e.id] > t0));
+  if (!list.length) return null;
+  const nameOf = id => data.categories.find(c => c.id === id)?.name;
+  const hide = e => {
+    const next = Object.fromEntries(Object.entries({ ...later, [e.id]: addDays(t0, 1) }).filter(([, d]) => d > t0));
+    setLater(next); try { localStorage.setItem(LATER_KEY, JSON.stringify(next)); } catch {}
+  };
+  const refill = async e => {
+    setBusy(true);
+    try {
+      const r = await refillFrom(data, e, t0);
+      if (!r.gave) ui.toast(`Ready to assign is empty, so there's nothing to refill ${e.name} with yet.`, { plain: true });
+      else if (r.missing > 0) ui.toast(`Put ${fmt(r.gave)} back in ${e.name}. ${fmt(r.missing)} is still missing: Ready to assign ran out.`);
+      else ui.toast(`${e.name} is back to ${fmt(e.available + r.gave)}`);
+    } finally { setBusy(false); }
+  };
+  return list.map(e => {
+    const to = (e.to || []).map(nameOf).filter(Boolean);
+    return (
+      <div class="nudge" role="region" aria-label={`Refill ${e.name}`} key={e.id}>
+        <span class="t"><span aria-hidden="true">💵</span> Payday's here: put {fmt(e.need)} back in {e.name} before {shortDay(e.by)}</span>
+        <span class="s">{e.created ? `On ${shortDay(e.created)} you` : 'You'} covered {to.length ? to.join(' and ') : 'overspending'} with {fmt(e.covered ?? e.amount)} of {e.name}.{e.bill ? ` ${e.name}'s ${fmt(e.bill)} bill is on ${weekDay(e.by)}.` : ''}</span>
+        <div class="row">
+          <button class="primary" disabled={busy} onClick={() => refill(e)}>Refill {e.name} · {fmt(e.need)}</button>
+          <button class="later" onClick={() => hide(e)}>Later</button>
+        </div>
+      </div>
+    );
+  });
+}
 
 /**
  * Money moved between months to cover overspending, shown like a category until it's repaid:
@@ -780,14 +844,28 @@ function BorrowSheet({ data, month, ui, onClose }) {
  * Emergency Fund ›", "Gave $6.28 to Dining Out ›"), and money covered from next month.
  */
 function BorrowNote({ data, month, c }) {
-  const mine = borrowItems(data, month).items.filter(x => x.cat === c.id && x.owed > 0);
-  const { got, gave } = coverNotes(data, month, c.id);
-  if (!mine.length && !got.length && !gave.length) return null;
-  const Link = ({ x }) => (x.other === 'rta' ? <b>Ready to assign</b>
+  const items = borrowItems(data, month).items.filter(x => x.cat === c.id);
+  const notes = coverNotes(data, month, c.id), gave = notes.gave;
+  const nextM = shortMonth(addMonths(month, 1));
+  // A cover from next month's money says how much of it is still next month's: money that came in this
+  // month pays a borrow back, oldest first, and then it was really covered from this month's income.
+  const owedFor = x => items.find(b => b.date === x.date)?.owed ?? null;
+  const fromNext = notes.got.filter(x => x.other === 'next');
+  const logged = new Set(fromNext.map(x => x.date));
+  const older = items.filter(b => b.owed > 0 && !logged.has(b.date));   // borrows from before covers were logged
+  const got = notes.got.filter(x => x.other !== 'next');
+  if (!older.length && !fromNext.length && !got.length && !gave.length) return null;
+  const Link = ({ x }) => (x.other === 'rta' || x.other === 'next' ? <b>{x.otherName}</b>
     : <button type="button" class="link catlink" onClick={e => { e.stopPropagation(); goCat(x.other, month); }}>{x.otherName} ›</button>);
   return (
     <div class="covernotes">
-      {mine.length > 0 && <div class="head borrownote">↪ Covered {mine.map(x => `${fmt(x.owed)} on ${dayOf(x.date)}`).join(' and ')} with {shortMonth(addMonths(month, 1))}'s money.</div>}
+      {older.length > 0 && <div class="head borrownote">↪ Covered {older.map(x => `${fmt(x.owed)} on ${dayOf(x.date)}`).join(' and ')} with {nextM}'s money.</div>}
+      {fromNext.map(x => {
+        const owed = owedFor(x);
+        if (owed === null || owed <= 0) return <div class="head">Covered {fmt(x.amount)} from this month's income on {dayOf(x.date)} (first taken from {nextM}'s money, now paid back)</div>;
+        if (owed < x.amount) return <div class="head borrownote">↪ Covered {fmt(x.amount)} on {dayOf(x.date)}: {fmt(owed)} is still from {nextM}'s money, the rest is paid back from this month's income.</div>;
+        return <div class="head borrownote">↪ Covered {fmt(x.amount)} on {dayOf(x.date)} with {nextM}'s money.</div>;
+      })}
       {got.map(x => <div class="head">Covered {fmt(x.amount)} from <Link x={x} /> on {dayOf(x.date)}</div>)}
       {gave.map(x => <div class="head">Gave {fmt(x.amount)} to <Link x={x} /> on {dayOf(x.date)}</div>)}
     </div>

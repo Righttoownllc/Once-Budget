@@ -58,6 +58,7 @@ input.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* ---- cards & budget --------------------------------------------------- */
 .card { background: var(--card); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .card.hold { background: var(--chip); border: 1px dashed #b9c3d3; cursor: pointer; }
+.card.noacct { background: var(--chip); border: 1px solid var(--line); }
 .cat { display: flex; flex-direction: column; gap: 5px; padding: 8px 0; border-top: 1px solid var(--line); cursor: pointer; }
 .cat:first-of-type { border-top: 0; }
 .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
@@ -155,10 +156,11 @@ body { overflow-x: clip; }
 .row > * { min-width: 0; }
 .hdr .rta { font-size: clamp(22px, 9vw, 34px); }
 .hdr .title { font-size: clamp(14px, 4.5vw, 17px); }
-.tabs { overflow-x: auto; scrollbar-width: none; gap: clamp(10px, 5vw, 22px); }
-.tabs::-webkit-scrollbar { display: none; }
-.tabs a { flex: 0 0 auto; }
-.status { flex: 0 0 auto; }
+/* The tabs, the hide-balances eye and the sync status wrap onto a second line with large text,
+   instead of scrolling sideways out of sight (Reports cut to "Report", the eye off screen). */
+.tabs { flex-wrap: wrap; align-items: center; column-gap: clamp(10px, 4vw, 22px); row-gap: 0; }
+.tabs a { flex: 0 1 auto; }
+.tabs .status { flex: 0 1 auto; white-space: normal; text-align: left; padding: 4px 0 4px 4px; }
 .field { flex-wrap: wrap; }
 .money { white-space: nowrap; }
 .toast { white-space: normal; }
@@ -557,8 +559,11 @@ i.bill { background: var(--neg); } i.inc { background: var(--pos); } i.xfer { ba
 .rhero .eyebrow { color: rgba(255,255,255,.75); }
 .rhero h1 { font-size: 24px !important; line-height: 1.25; margin: 6px 0 !important; color: #fff; }
 .rhero p { margin: 0; opacity: .9; }
-.rtiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
-.rtile { background: var(--chip, #eef1f5); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 2px; }
+/* Tiles wrap like a grid of equal 140px-and-up columns, but a tile is never narrower than its amount
+   (the amount is nowrap, so it sets the tile's minimum): with large text a long amount takes a wider
+   tile or its own row instead of spilling out of the tile. */
+.rtiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.rtile { flex: 1 1 140px; background: var(--chip, #eef1f5); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 2px; }
 .rtile span { font-size: 12px; color: var(--muted, #8a94a6); }
 .rtile b { font-size: 20px; }
 .rtile.in b { color: var(--pos); } .rtile.out b { color: var(--neg); }
@@ -851,8 +856,22 @@ body.modal-open .fab { display: none; }   /* never on top of a pop-up */
   .sheet.addsheet .amt { font-size: 24px; }
   .sheet.addsheet .seg button { min-height: 28px; padding: 4px; }
 }
-.acctdate .field.datef input[type=date] { min-width: 0; width: 118px; font-size: 13.5px; }
+/* Account and date share a line only while both fit at their natural (content) size; otherwise each
+   gets a full-width line of its own. Sizes come from the text itself, not em: in Android's WebView the
+   phone's font size enlarges the text but not em/rem lengths, so em widths and breakpoints never
+   followed it. The account's basis is its full content (label, whole name, ▾); on its own line a long
+   name wraps instead of being cut. The date input keeps its natural width (min-width: max-content),
+   so "11/27/2026" and the calendar icon always show whole. Huge grow on the account, tiny on the
+   date: sharing a line the account takes the spare room; alone, the date box spans the line.
+   The account picker sits beside its label (centred in the box): .pickbtn is width:100%, and in a
+   .field (flex-wrap: wrap) that used to push it onto a second flex line under the label, low in the box. */
+.acctdate .field.acctf { flex: 1000 1 auto; min-width: 0; max-width: 100%; }
+.acctdate .field.datef { flex: 1 0 auto; max-width: 100%; }
+.acctdate .field.datef input[type=date] { flex: 1 0 auto; width: auto; min-width: max-content; font-size: 13.5px; }
+.acctdate .field.acctf .pickbtn .pv { white-space: normal; overflow-wrap: anywhere; }
 .acctdate .field .lbl { font-size: 11.5px; }
+.field .pickbtn { flex: 1 1 0; min-width: 0; }
+.pickbtn .pv { min-width: 0; }
 
 /* ---- pop-ups that fit the screen: header and buttons stay put; only a .grow part scrolls, and only if it must */
 .sheet.fitbody { overflow: hidden; max-height: 94vh; max-height: 94dvh; }
@@ -944,7 +963,7 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .coverpick:hover { background: var(--chip); filter: brightness(.97); }
 .coverpick .money { white-space: nowrap; }
 .coversheet .coverlast { border-top: 1px solid var(--line, rgba(127,127,127,.2)); padding-top: 8px; }
-.coversheet .coverlast .coverpick .money { color: var(--head); }
+.coversheet .coverlast .coverpick .money { color: var(--ink); }
 
 /* Category: paid by card versus cash */
 .paidwith { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
@@ -1024,7 +1043,12 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .catdetail-nums b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Quick add with the keypad folded away: the amount is tappable, and Save sits on its own row */
 .amt.tapamt { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 6px; text-decoration-thickness: 2px; }
-.padclosed { gap: 8px; align-items: stretch; }
+/* Large text: Save keeps at least its word's width (.row > * would let it shrink to nothing and run
+   off the edge); when the buttons don't all fit on one line, Save drops to a full-width line below. */
+.padclosed { gap: 8px; align-items: stretch; flex-wrap: wrap; }
+.padclosed > * { min-width: auto; max-width: 100%; }
+.padclosed > button.ghost { flex: 0 1 auto; overflow-wrap: break-word; }
+.padclosed > .save { flex: 1 0 auto; }
 .padclosed .save { background: var(--pos); color: #fff; border: 0; min-height: 52px; font-size: 17px; font-weight: 700; border-radius: 14px; }
 /* The category pill after your change moves a category's money (see CatPill in main.jsx) */
 .pillstack { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: calc(100vw - 32px); pointer-events: none; }
@@ -1072,3 +1096,172 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .remember input:checked::after { left: 19px; }
 .remember input:focus-visible { outline: 2px solid var(--rule); outline-offset: 2px; }
 .remember b { font-size: 14px; } .remember .head { font-size: 12px; }
+/* Quick add: the tip folded into one line */
+.tipline { align-self: center; display: inline-flex; align-items: center; gap: 8px; margin-top: -6px; background: var(--chip); color: var(--ink); border: 0; border-radius: 999px; padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.tipline .pc { color: var(--muted); font-size: 11px; }
+.tiphide { padding: 2px 6px; min-height: 0; font-size: 13px; }
+
+/* Cover sheet, payday-aware (free money, a suggested mix, money needed before payday folded away, the
+   payday line, bills that can be refilled after it, and the confirm step). Contrast checked in both themes. */
+:root {
+  --soon-zone: #fef3dc; --soon-head: #92400e; --soon-edge: #b45309; --soon-ink: #9a3412;
+  --soon-cd-ink: #78350f; --soon-cd-bg: #fde68a; --safe: #276749; --sub: #4b5563;
+  --later-ink: #2a4365; --later-bg: #bee3f8; --info-bg: #e6f0fb; --info-ink: #1e3a5f;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --soon-zone: #2d2410; --soon-head: #fcd34d; --soon-edge: #f59e0b; --soon-ink: #fdba74;
+    --soon-cd-ink: #fcd34d; --soon-cd-bg: #4a3a10; --safe: #86efac; --sub: #a3b1c4;
+    --later-ink: #bfdbfe; --later-bg: #1e3a5f; --info-bg: #172a45; --info-ink: #bfdbfe; }
+  /* Dark text on the light green: white on #4ade80 fails contrast. */
+  button.primary { color: #052e16; }
+}
+.coversheet button { min-height: 48px; }
+.coversheet .ttl { font-size: 17px; }
+.coversheet .backbtn { padding: 0 8px 0 0; flex: none; }
+/* Big text / narrow screens: the title wraps, Cancel keeps its size; "Take from next month" puts its
+   amount under the words when they don't fit side by side. */
+.coversheet > .row.between > .ttl { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.coversheet > .row.between > button { flex: none; }
+/* Main title: it never gets narrower than its longest word; when that and Cancel don't fit side by
+   side, Cancel drops to its own line (right-aligned) instead of the title breaking mid-word. */
+.coversheet > .row.between:not(.cfhead) { flex-wrap: wrap; }
+.coversheet > .row.between:not(.cfhead) > .ttl { flex: 1 1 0; min-width: min-content; }
+.coversheet > .row.between:not(.cfhead) > button { margin-left: auto; }
+/* The sheet scrolls; nothing in it shrinks (a squashed row's text would spill over its neighbours). */
+.coversheet > * { flex-shrink: 0; }
+/* Confirm step: Back and Cancel on one row, the title on its own full-width line under them, so big
+   text on a narrow screen never squeezes it into a sliver between the two buttons. */
+.coversheet > .row.cfhead { flex-wrap: wrap; gap: 0 4px; }
+.coversheet > .row.cfhead > .ttl { flex: 1 1 100%; }
+.coversheet .coverlast .coverpick { flex-wrap: wrap; }
+.coversheet .coverlast .coverpick > .col { flex: 1 1 12em; }
+.coversheet .coverlast .coverpick > .money { margin-left: auto; }
+.paynote { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; background: var(--chip); font-size: 14px; }
+.paynote .ic { font-size: 16px; }
+.payhint { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sub); padding: 0 0 0 10px; background: var(--chip); border-radius: 12px; }
+.payhint a { color: var(--safe); font-weight: 700; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 48px; }
+.payhint .t { flex: 1; }
+.payhint button.x { background: none; min-height: 48px; min-width: 48px; padding: 0; color: var(--sub); font-size: 18px; }
+.suggest-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 14px; background: var(--pos-bg); }
+.suggest-card .eyebrow { color: var(--safe); text-transform: none; letter-spacing: 0; font-size: 14px; font-weight: 700; }
+.suggest-card .ln { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; padding: 2px 0; }
+.suggest-card .ln.tot { border-top: 1px solid color-mix(in srgb, var(--safe) 35%, transparent); margin-top: 2px; padding-top: 6px; font-weight: 700; }
+.suggest-card .head { color: var(--sub); }
+.coversheet .tl { display: flex; flex-direction: column; gap: 6px; }
+/* List rows wrap instead of cutting names off (200% text, 320px screens): the date/kind column, the
+   name and the action sit on one line while they fit; when space is tight the name drops under the date
+   and the action under the name, right-aligned. Sizes in em so they grow with the text. */
+.tlrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; width: 100%; text-align: left;
+  background: var(--chip); border-radius: 12px; padding: 10px 12px; min-height: 56px; color: var(--ink); }
+.tlrow .when { flex: 0 0 auto; min-width: 5.3em; max-width: 100%; overflow-wrap: break-word; margin-right: 2px; font-size: 12px; font-weight: 700; color: var(--sub); line-height: 1.25; }
+.tlrow > .col, .srow > .col { flex: 1 1 7em; min-width: 0; }
+.tlrow .nm, .srow .nm { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.tlrow .sub, .srow .sub { font-size: 12.5px; color: var(--sub); }
+.tlrow .act { flex: none; max-width: 100%; margin-left: auto; font-weight: 700; color: var(--safe); white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
+.tlrow .act small { display: block; font-size: 11.5px; }
+.tlrow .tag { margin-top: 2px; }
+.coversheet .tag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 999px; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.coversheet .tag.later { background: var(--later-bg); color: var(--later-ink); }
+.soonzone { display: flex; flex-direction: column; gap: 6px; background: var(--soon-zone); border-radius: 14px; padding: 10px 10px 10px 14px; box-shadow: inset 4px 0 0 var(--soon-edge); margin-top: 6px; }
+.soonzone .zt { font-size: 14px; font-weight: 800; color: var(--soon-head); }
+.soonzone .zs { font-size: 12.5px; color: var(--soon-head); }
+.soonzone .zhd { display: flex; flex-direction: column; gap: 2px; padding: 0 2px 2px; }
+.soonzone .unfold { background: var(--card); color: var(--soon-head); font-weight: 700; border: 1.5px solid var(--soon-edge); border-radius: 10px; min-height: 48px; }
+.srow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: 100%; text-align: left;
+  background: var(--card); border-radius: 12px; padding: 10px 12px 10px 10px; min-height: 64px; color: var(--ink); }
+.srow .nm { font-weight: 700; }
+.srow .cd { flex: none; min-width: 52px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--soon-cd-bg); color: var(--soon-cd-ink); border-radius: 10px; padding: 4px 6px; line-height: 1.05; min-height: 44px; }
+.srow .cd b { font-size: 20px; font-weight: 800; }
+.srow .cd span { font-size: 11px; font-weight: 700; }
+.srow .sact { flex: none; max-width: 100%; margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; color: var(--soon-ink); font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.srow .sact small { font-size: 11.5px; font-weight: 700; }
+.srow .effect { flex: 1 1 100%; font-size: 12.5px; font-weight: 600; color: var(--soon-ink); border-top: 1px dashed color-mix(in srgb, var(--soon-edge) 45%, transparent); padding-top: 6px; }
+.paydiv2 { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }
+.paydiv2 .ln { flex: 1; border-top: 2px dashed var(--muted); }
+.paydiv2 .pt { font-size: 13.5px; font-weight: 800; text-align: center; }
+.paydiv2 .pt .gap { font-weight: 600; color: var(--sub); }
+.afterhd { font-size: 12.5px; font-weight: 600; color: var(--later-ink); text-align: center; margin: 0 0 4px; }
+.coversheet.confirm .sum { display: flex; flex-direction: column; background: var(--chip); border-radius: 12px; padding: 8px 12px; }
+.coversheet.confirm .sum .ln { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; font-size: 14.5px; }
+.coversheet.confirm .sum .ln.tot { border-top: 1px solid var(--line); font-weight: 700; margin-top: 2px; padding-top: 8px; }
+.coversheet.confirm .short { font-size: 14px; color: var(--ink); }
+.coversheet.confirm .info { display: flex; gap: 10px; background: var(--info-bg); color: var(--info-ink); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+.coversheet.confirm .amberwarn { display: flex; gap: 10px; background: var(--soon-zone); color: var(--soon-head); border-radius: 12px; padding: 10px 12px; font-size: 14px; box-shadow: inset 4px 0 0 var(--soon-edge); }
+.coversheet.confirm .amberwarn b { display: block; }
+.coversheet.confirm .chk { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; font-size: 14.5px; cursor: pointer; }
+.coversheet.confirm .chk input { width: 24px; height: 24px; accent-color: var(--pos); flex: none; margin: 0; }
+.coversheet.confirm .btns { display: flex; flex-direction: column; gap: 8px; }
+.coversheet.confirm button.outline { background: none; border: 1.5px solid var(--soon-edge); color: var(--soon-ink); font-weight: 700; }
+
+/* Refill reminders on the Budget screen: the payday card, and the note under the category. */
+.nudge { background: var(--later-bg); color: var(--later-ink); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; }
+.nudge .t { font-weight: 700; font-size: 15px; }
+.nudge .s { font-size: 13px; }
+.nudge .row button { min-height: 48px; }
+.nudge button.primary { flex: 1; }
+.nudge button.later { background: none; color: var(--later-ink); font-weight: 600; border: 1.5px solid currentColor; }
+.catnote.later { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; width: fit-content; background: var(--later-bg); color: var(--later-ink); margin: 2px 0 4px; }
+/* "N accounts hidden from net worth · Change" (Reports Net worth card, monthly and year recaps) and the Reports switch. */
+.nwnote { margin: 0; }
+.nwnote button.link { min-height: 40px; padding: 4px 6px; font-size: inherit; vertical-align: middle; }
+.nwhidden { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.nwhidden .toggle { min-height: 40px; font-size: 14px; }
+.nwhidden.none { display: contents; }
+
+/* Large text (Android's font size reaches the app as bigger text): a row of words and amounts
+   (.amtrow) wraps instead of pushing an amount off the card. Words wrap first; an amount (.rowamt)
+   keeps its full width and drops to its own line, right-aligned, when it doesn't fit beside them.
+   Only an amount wider than the whole card breaks, and then onto a second line rather than being cut
+   off. Amounts inside a label stay in a nowrap .money span so a sign never parts from its number. */
+.row.amtrow { flex-wrap: wrap; row-gap: 2px; }
+.row.amtrow > * { flex: 0 1 auto; overflow-wrap: anywhere; }
+.row.amtrow > .rowamt { flex: 0 0 auto; max-width: 100%; margin-left: auto; text-align: right; }
+.row.amtrow > .rowamt:first-child { margin-left: 0; text-align: left; }
+.row.amtrow > .money.rowamt { white-space: normal; line-break: anywhere; }
+
+/* Large text, Budget header: Ready to Assign and the Hold / Review button share a row while both fit;
+   otherwise the button drops below, right-aligned, instead of covering the amount. The column's
+   minimum width is its longest word (the amount, with its ›), up to the whole row; an amount wider
+   than the whole header breaks onto a second line rather than being cut off. */
+.hdr .rtarow { flex-wrap: wrap; row-gap: 8px; }
+.hdr .rtarow > .col { flex: 1 1 0; min-width: auto; max-width: 100%; }
+.hdr .rtarow > button.white { flex: 0 1 auto; max-width: 100%; margin-left: auto; overflow-wrap: break-word; }
+.hdr .rtabtn { max-width: 100%; flex-wrap: wrap; }
+.hdr .rtabtn .rta { white-space: normal; overflow-wrap: break-word; min-width: auto; max-width: 100%; }
+.hdr .rtabtn .rtainfo { flex: none; }
+
+/* A sheet's top row (Quick add's Spent/Received/Transfer and Cancel, the month review's title,
+   Recap and Close): with large text its parts keep their natural width (no word squeezed under the
+   next one) and the buttons drop to their own line, right-aligned, instead of overlapping or being
+   cut off at the edge. At normal sizes it is one row as before. */
+.row.sheethead { flex-wrap: wrap; row-gap: 6px; }
+.row.sheethead > * { min-width: auto; max-width: 100%; }
+.row.sheethead > .seg { flex: 1 0 auto; min-width: 0; }
+.row.sheethead > :last-child { flex: 0 0 auto; margin-left: auto; }
+.row.sheethead .seg button { overflow-wrap: break-word; }
+/* Hidden-details tip (Settings → Tap-to-pay): a copyable adb command that wraps at any width or text size. */
+code.cmd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .92em; background: var(--card); color: var(--ink); border-radius: 6px; padding: 1px 4px; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.cmdrow { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.cmdrow > code.cmd { flex: 1 1 14em; min-width: 0; display: block; padding: 8px 10px; font-size: 13px; line-height: 1.35; }
+.cmdrow > button { flex: 0 0 auto; }
+.cmdrow.small > code.cmd { font-size: 11.5px; padding: 6px 8px; }
+code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
+/* Learned cards: Quick add's note for a tap-to-pay card Budget hasn't learned, and Settings' card list. */
+.newcard { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--info-bg); color: var(--info-ink); font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.newcard > span:last-child { flex: 1; min-width: 0; }
+/* A row is "••1234 →  [account ▾]  Forget", wrapping by content size (em breakpoints and container
+   queries in em never fire in Android's WebView, whose font size enlarges text but not em lengths).
+   The account keeps its whole name's width, up to the full row: when that doesn't fit beside the card
+   number it takes a full-width line of its own, and a name longer than the row wraps at its spaces
+   rather than letter by letter. Forget stays right-aligned, beside the account or under it. */
+.cardrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.cardrow > .num { flex: 0 0 auto; font-weight: 700; white-space: nowrap; }
+.cardrow > .selectbtn { flex: 1 1 auto; width: auto; min-width: 0; max-width: 100%; }
+.cardrow > .selectbtn .pv { white-space: normal; overflow-wrap: break-word; }
+.cardrow > button.ghost { flex: 0 0 auto; margin-left: auto; min-height: 48px; white-space: nowrap; }
+/* Large text: a key's words ("Save +1", "Delete") wrap inside a taller key instead of spilling out
+   of it. The key heights set above become minimums (same values, same screen-size steps). */
+.sheet .pad button { height: auto; min-height: 42px; line-height: 1.1; overflow-wrap: anywhere; padding: 2px; }
+@media (max-width: 360px) { .sheet .pad button { min-height: 46px; } }
+@media (max-height: 700px) { .sheet .pad button { min-height: 38px; } }
+@media (max-height: 640px) { .sheet.addsheet .pad button { height: auto; min-height: 34px; } }

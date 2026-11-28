@@ -114,6 +114,14 @@ To go back to Cloudflare only, set `AUTH_MODE=cloudflare` again.
 
 Data lives in the folder mounted at `/data`: `budget.db` plus nightly backups in `data/backups/`.
 
+The server makes its own screens signing key the first time it starts and keeps it inside
+`budget.db`, so it carries over container updates and is in every backup. Keep your backups
+private. The key's short code is printed in the server log as `Screens key: xxxx xxxx xxxx xxxx xxxx`
+(`docker logs` with your container's name, or the container's log on Unraid) and on the **Pair a phone** page.
+If you start over with an empty data folder, the server makes a new key and phones show
+"screens key changed": confirm the new key on each phone (compare it with the code in the log),
+or pair them again.
+
 ## Several budgets
 
 One server can hold several completely separate budgets (a household, a business, a shared trip).
@@ -149,11 +157,48 @@ existing budget (the first of them is the admin), and newcomers start with only 
 **`AUTH_MODE=password` (recommended, the default in the example compose file):** the server's own
 password, set on the first visit. Browsers sign in with it; phones pair with a one-time code and
 keep their own key. Wrong passwords and codes are slowed down (5 password tries, 10 code tries per
-10 minutes). Remove a lost phone under **Pair a phone › Devices with access**.
+10 minutes from one address; after 20 wrong passwords in 10 minutes from internet addresses, each
+further try from the internet waits for the one before, 1 second doubling up to a minute; after 30
+wrong codes in 10 minutes from anywhere, every outstanding code is cancelled and codes are refused
+for 10 minutes). The password cap counts and holds back only internet (public) addresses: someone
+guessing from the internet can't lock you out at home, where only the 5-tries-per-address limit
+applies. Behind a proxy or tunnel, that works only with `TRUST_PROXY` set (below); otherwise
+everyone shares the proxy's one address and its 5 tries. The code cap
+means anyone who can reach the server can pause pairing for 10 minutes by sending wrong codes; that's
+the accepted price of stopping code guessing. Paired phones and browsers already signed in are never
+affected by either cap. Until the password is created, the server answers only to the same names as
+open mode (below), so a web page can't create it for you. Only the newest code shown for a person works.
+Remove a lost phone under **Pair a phone › Devices with access**. Changing the server password signs
+out every other browser and phone: pair them again afterwards.
+
+The limits count the address each request comes from. Behind a reverse proxy or Cloudflare Tunnel,
+every request seems to come from the proxy, so everyone would share one limit: set `TRUST_PROXY`
+(below) to the proxy's address so the visitor's own address is used.
 
 `AUTH_MODE=open` means the server has no login of its own: **anything that can reach port 8085
 can read and change the budget.** That's fine on a home network. Never forward port 8085 on your
-router. To reach it from outside, pick one:
+router. So that a web page can't reach it by pointing a name of its own at your server (DNS
+rebinding), open mode (and `local`) answers only to IP addresses, `localhost`, single names (`nas`),
+names under suffixes nobody can register in public DNS (`.local`, `.lan`, `.home.arpa`, `.internal`,
+`.localdomain`, `.home`, `.intranet`, `.corp`, `.private`), any home and away addresses saved on Pair
+a phone while the server ran in password mode (open mode has no Pair a phone page, so it can't set
+them), and requests that arrive through your Cloudflare Access application (when `CF_ACCESS_TEAM`
+and `CF_ACCESS_AUD` are set). If you reach it by another name of your own, such as
+`budget.home.example.com` or a Tailscale `*.ts.net` name (anyone can get a `ts.net` name, so it isn't
+allowed by itself), add it to `ALLOWED_HOSTS`. Other names get *This server doesn't answer to "…"*,
+and the page and the log say exactly what to add.
+
+**Upgrading to 1.71.0 with `AUTH_MODE=open`:** if the app or browser now shows *This server doesn't
+answer to "budget.example.com"*, add `ALLOWED_HOSTS=budget.example.com` (the name it shows) to the
+server's environment in docker-compose.yml or the Unraid template and restart; several names are
+separated by commas. Open mode through Cloudflare Tunnel with `CF_ACCESS_TEAM` set but no
+`CF_ACCESS_AUD` is refused through the tunnel too: set `CF_ACCESS_AUD` (the Application Audience tag
+from Zero Trust) or add the tunnel's hostname to `ALLOWED_HOSTS`.
+
+In every mode, changes another website tries to make through your browser are refused (the browser
+says where a request came from), and the server's pages can't be shown inside another site.
+
+To reach it from outside, pick one:
 
 - **VPN (simplest):** Tailscale or WireGuard. Use the server's VPN address as the away address;
   nothing is exposed to the internet.
@@ -165,7 +210,30 @@ router. To reach it from outside, pick one:
   - **Sign in with browser:** works with every login type, including Google.
   - **Service token:** create one in Zero Trust, allow it in the policy (Service Auth) and enter
     it under *Cloudflare service token*. Never expires; changes are recorded as "local".
-- **Your own reverse proxy** (Caddy, nginx, Traefik) with authentication in front.
+- **Your own reverse proxy** (Caddy, nginx, Traefik) with authentication in front. Add its
+  public name to `ALLOWED_HOSTS` in open mode, and set `TRUST_PROXY` to the proxy's address.
+
+**Behind Cloudflare Tunnel or a reverse proxy, set `TRUST_PROXY`.** Without it the server believes
+no forwarded header (`X-Forwarded-For`, `CF-Connecting-IP`, `X-Forwarded-Host`, `X-Forwarded-Proto`),
+because anyone on your network could send them. Set it to the address the proxy connects from, as
+the server sees it: for `cloudflared` running in Docker on the same machine, usually the Docker
+network gateway or the cloudflared container's address (for example `172.17.0.1` or a range like
+`172.16.0.0/12`); for cloudflared or a proxy on another computer, that computer's IP. Use `private`
+to trust any private address, or `true` only if nothing but the proxy can reach the server's port.
+Hostnames that pass through a proxy that rewrites the Host header also need `ALLOWED_HOSTS`.
+
+Keep `TRUST_PROXY` as narrow as you can: the proxy's own address, not `private` or `true`, when
+anything else on your network can reach the server's port. Everything it covers is believed about the
+visitor's address, so a broad value lets any computer on the LAN pick a new address for each password
+try (the server-wide cap above still applies). A forwarded `X-Forwarded-Host` is never used instead of
+the Host the connection carried: both must be names the server answers to, so even a broad value
+can't be used to get past the open-mode name check.
+
+`TRUST_PROXY_HEADER` says which header names the visitor, and only that one is read:
+`x-forwarded-for` (the default; its last entry, the one your proxy added) for nginx, Caddy, Traefik
+and most proxies, or `cf-connecting-ip` when `cloudflared` connects straight to the server. Don't use
+`cf-connecting-ip` behind another proxy: nginx, Caddy and Traefik pass a `CF-Connecting-IP` header the
+visitor sent straight through.
 
 Sessions through Cloudflare last as long as your Access application's session duration (up to a
 month). When it runs out the app shows **Sign in again to sync** and keeps changes on the phone
@@ -187,4 +255,7 @@ Native parts of the app (tap-to-pay capture, notifications) still update through
 | `KEEP_DAYS` | 14 | Days of backups kept in `data/backups/`: one nightly copy per day (`budget-daily-YYYY-MM-DD.db`, overwritten if taken again that day), and manual/safety copies are removed after this many days (the newest 3 always stay) |
 | `REMIND_HOUR` | 8 | Hour for "bill due today" push to *browsers* (the app schedules its own) |
 | `AUTH_MODE` | open | `password` (recommended: server password + phone pairing; with the two Cloudflare settings below, Cloudflare sign-ins work too); `open`; `cloudflare` (require an Access token on every request, which blocks the home address); `local` (LAN testing) |
-| `CF_ACCESS_TEAM`, `CF_ACCESS_AUD` | — | Verify Cloudflare Access tokens. With `AUTH_MODE=password`: also accept Cloudflare sign-ins (home and away together) |
+| `CF_ACCESS_TEAM`, `CF_ACCESS_AUD` | — | Verify Cloudflare Access tokens. With `AUTH_MODE=password`: also accept Cloudflare sign-ins (home and away together). With `AUTH_MODE=open`: requests through your Access application are answered whatever their hostname |
+| `TRUST_PROXY` | — (trust nothing) | The reverse proxy or Cloudflare Tunnel (`cloudflared`) in front of the server, so its forwarded headers are believed: the visitor's address for the sign-in limits, and the address the browser used. Comma-separated IP addresses and IPv4 ranges (`172.17.0.1`, `10.0.0.0/8`), `private` (any private or loopback address), or `true` (anyone: only when nothing but the proxy can reach the port) |
+| `TRUST_PROXY_HEADER` | x-forwarded-for | Which header a `TRUST_PROXY` proxy names the visitor in: `x-forwarded-for` (last entry) or `cf-connecting-ip` (`cloudflared` straight to the server, no other proxy) |
+| `ALLOWED_HOSTS` | — | `AUTH_MODE=open` and `local` (and password mode before its password exists): extra names the server answers to besides IP addresses, `localhost`, single names and names ending in `.local`, `.lan`, `.home.arpa`, `.internal`, `.localdomain`, `.home`, `.intranet`, `.corp` or `.private`, comma-separated (`budget.example.com`, `*.example.com`; `*` turns the check off). Also accepted as where the server's own pages were opened from |

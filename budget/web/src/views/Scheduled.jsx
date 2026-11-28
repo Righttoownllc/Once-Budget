@@ -3,7 +3,7 @@ import { useRef, useState } from 'preact/hooks';
 import { ask } from '../dialog.js';
 import { Shell, useUI, useModal } from '../main.jsx';
 import { fmt, parseMoney, today, dayLabel } from '../budget.js';
-import { put, remove } from '../store.js';
+import { put, remove, canChangeAll } from '../store.js';
 import { postScheduled, skipScheduled, loanIcon } from '../features.js';
 import { CatInput } from './CatInput.jsx';
 import { Help } from './Info.jsx';
@@ -42,7 +42,7 @@ export function Scheduled({ data }) {
                 <div class="s">{FREQ[s.frequency]} · next {dayLabel(s.next_date)}{s.transfer_to ? '' : ` · ${acctName[s.account_id]}`}{s.category_id ? ` · ${catName[s.category_id]}` : s.transfer_to && !data.accounts.find(a => a.id === s.transfer_to)?.on_budget ? ' · ⚠ no category' : ''}</div>
               </div>
               <span class={'money ' + (s.amount > 0 ? 'pos' : '')} style="font-weight:600">{fmt(s.amount)}</span>
-              {s.next_date <= today() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>}
+              {s.next_date <= today() && canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>}
             </div>
           ))}
         </div>

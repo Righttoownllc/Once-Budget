@@ -1,6 +1,6 @@
 {
   "name": "budget-web",
-  "version": "1.66.0",
+  "version": "1.73.3",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.9.0",
+    "fake-indexeddb": "^6.2.8",
     "vite": "^5.4.0",
     "vite-plugin-pwa": "^0.20.5"
   },

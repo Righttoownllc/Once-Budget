@@ -56,5 +56,13 @@ export default defineConfig({
   ],
   // Relative URLs so the same build runs from the Docker server and from the Android app's assets.
   base: './',
-  server: { proxy: { '/api': 'http://localhost:8085', '/healthz': 'http://localhost:8085' } },
+  // changeOrigin: false keeps the browser's Host (localhost:5173), so it agrees with the Origin the
+  // browser sends and the server's cross-site check lets dev writes through. (Vite's string
+  // shorthand rewrites Host to the target, which made every write a 403 cross_site.)
+  server: {
+    proxy: {
+      '/api': { target: 'http://localhost:8085', changeOrigin: false },
+      '/healthz': { target: 'http://localhost:8085', changeOrigin: false },
+    },
+  },
 });

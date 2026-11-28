@@ -26,5 +26,17 @@ services:
       # each person is their Access email and sees only their own and shared budgets) or open (no
       # login of its own and no separation: everyone who reaches it sees every budget).
       # - KEEP_DAYS=14             # days of backups to keep
+      # Behind Cloudflare Tunnel or a reverse proxy: the proxy's address as the server sees it, so the
+      # visitor's own address counts for the sign-in limits (forwarded headers are ignored otherwise).
+      # For cloudflared in Docker on this machine that's usually the Docker gateway, e.g. 172.17.0.1.
+      # - TRUST_PROXY=172.17.0.1
+      # Keep it to the proxy's own address (not "private" or "true") if other machines can reach this port.
+      # Which header names the visitor: x-forwarded-for (default, for nginx/Caddy/Traefik) or
+      # cf-connecting-ip (cloudflared connecting straight to this server, no other proxy).
+      # - TRUST_PROXY_HEADER=cf-connecting-ip
+      # AUTH_MODE=open/local: names of your own the server answers to, besides its IP addresses, single
+      # names (nas), .local/.lan/.home.arpa/.internal names and your Cloudflare Access hostname. If the
+      # app says "This server doesn't answer to ...", add the name it shows here.
+      # - ALLOWED_HOSTS=budget.home.example.com
 
 # Build from source instead of using the published image: replace "image:" with  build: ./

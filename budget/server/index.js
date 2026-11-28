@@ -6,11 +6,12 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db as sqlite, listHouseholds, renameHousehold, deleteHousehold } from './db.js';
-import { personFor, userById, adminUser, makeAdmin, ROLES, setRole, canChangeAll, mayWrite, authorsOf, setColor, COLORS, ensureHome, roleIn, newHousehold, budgetsOf, membersOf, addMember, removeMember, dropHousehold, people, addPerson, removePerson, label } from './access.js';
+import { personFor, userById, adminUser, makeAdmin, ROLES, setRole, canChangeAll, mayWrite, authorsOf, setColor, COLORS, ensureHome, roleIn, newHousehold, budgetsOf, membersOf, addMember, removeMember, dropHousehold, people, peopleFor, addPerson, removePerson, label } from './access.js';
 import { epochOf, newEpoch } from './db.js';
-import { db, SYNC_TABLES, upsert, softDelete, list, changesSince, transaction, backupNow, now, listBackups, restoreFrom, integrityCheck, lastIntegrity, hasDailyBackup } from './db.js';
-import { auth, authMode, ownerOnly, adminOnly, cfEmail, HYBRID } from './auth.js';
-import { hasPassword, setPassword, checkPassword, newDevice, deviceFor, removeDevice, newPairCode, takePairCode, awayAddress, setAwayAddress, homeAddress, setHomeAddress, isPrivate, pairOpenPage, allowed, failed, cookieFrom, sessionCookie, setupPage, loginPage, pairPage } from './pairing.js';
+import { db, SYNC_TABLES, checkRow, upsert, softDelete, writeTime, list, changesSince, transaction, backupNow, now, listBackups, restoreFrom, integrityCheck, lastIntegrity, hasDailyBackup } from './db.js';
+import { auth, authMode, ownerOnly, adminOnly, cfEmail, cfVerified, HYBRID } from './auth.js';
+import { keyFingerprint, hasPassword, setPassword, createPassword, tryPassword, newDevice, deviceFor, removeDevice, removeOtherDevices, newPairCode, takePairCode, awayAddress, setAwayAddress, homeAddress, setHomeAddress, isPrivate, pairOpenPage, allowed, failed, cookieFrom, sessionCookie, setupPage, loginPage, pairPage, logoutPage, PAGE_SCRIPT, serverKeyId, serverPublicKey, signBytes } from './pairing.js';
+import { clientIp, isPrivateIp, requestOrigin, csrfGuard, hostGuard, securityHeaders, PAGE_CSP, trustProxySetting, trustProxyHeader } from './security.js';
 import { publicKey, subscribe as pushSubscribe, unsubscribe as pushUnsubscribe, subCount, remindDue, sendToHousehold } from './push.js';
 import { accountBalances, monthView, spendingReport } from './budget.js';
 
@@ -22,14 +23,32 @@ const PORT = Number(process.env.PORT || 8080);
 
 const app = new Hono();
 
+// Every response: nosniff, no framing, a content policy on HTML (security.js).
+app.use('*', securityHeaders);
+// AUTH_MODE=open and local have no sign-in, so a web page whose own name was pointed at this
+// server (DNS rebinding) could read it: only names that can't happen to are answered (security.js).
+// Password mode is guarded the same way until its password exists, so such a page can't create it.
+if (authMode === 'open' || authMode === 'local') app.use('*', hostGuard(cfVerified));
+else if (authMode === 'password') app.use('*', hostGuard(cfVerified, () => !hasPassword()));
+// No mode accepts a change another website made the browser send.
+app.use('*', csrfGuard);
+
 app.get('/healthz', c => c.json({ ok: true, auth: authMode, version: VERSION }));
-app.get('/api/version', c => c.json({ version: VERSION, changelog: CHANGELOG }));
+app.get('/api/version', c => c.json({ version: VERSION, changelog: CHANGELOG, keyId: serverKeyId }));
+// The server pages' one script (they allow no inline code): confirm before removing someone, etc.
+app.get('/server-page.js', c => { c.header('Content-Type', 'text/javascript; charset=utf-8'); c.header('Cache-Control', 'no-cache'); return c.body(PAGE_SCRIPT); });
 
 // ---- AUTH_MODE=password: first-run password, browser sign-in, phone pairing (pairing.js) ----
 if (authMode === 'password') {
-  const ip = c => c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0].trim() || c.env?.incoming?.socket?.remoteAddress || '?';
+  // The client's address for rate limits, and this server's address as the browser reached it:
+  // forwarded headers count only from a proxy named in TRUST_PROXY (security.js).
+  const ip = clientIp;
+  const origin = requestOrigin;
+  // A Secure cookie when the browser is on https (a spoofed X-Forwarded-Proto only stops the
+  // spoofer's own cookie from working over http, so it's believed from anyone).
   const secure = c => (c.req.header('x-forwarded-proto') || new URL(c.req.url).protocol.replace(':', '')) === 'https';
-  const origin = c => `${c.req.header('x-forwarded-proto') || new URL(c.req.url).protocol.replace(':', '')}://${c.req.header('x-forwarded-host') || c.req.header('host')}`;
+  // Server pages: a strict content policy (their only script is /server-page.js).
+  const html = (c, body, status = 200) => { c.header('Content-Security-Policy', PAGE_CSP); return c.html(body, status); };
   const signedIn = c => deviceFor(cookieFrom(c.req.header('cookie')));
   const admin = () => adminUser() || personFor(process.env.LOCAL_USER_EMAIL || 'local@home');
   // The person a signed-in browser belongs to (devices from before people existed are the admin's).
@@ -59,16 +78,16 @@ if (authMode === 'password') {
     if (roleIn(first.id, u.id) !== 'owner') return `You're signed in to Cloudflare as ${e}, which isn't an owner of this server's main budget. Sign in as the person who set the server up.`;
     return u;
   };
-  app.get('/setup', async c => { if (hasPassword()) return c.redirect('/login'); const g = await setupGate(c); return c.html(setupPage(typeof g === 'string' ? g : ''), typeof g === 'string' ? 403 : 200); });
+  app.get('/setup', async c => { if (hasPassword()) return c.redirect('/login'); const g = await setupGate(c); return html(c, setupPage(typeof g === 'string' ? g : ''), typeof g === 'string' ? 403 : 200); });
   app.post('/setup', async c => {
     if (hasPassword()) return c.redirect('/login');
-    const g = await setupGate(c); if (typeof g === 'string') return c.html(setupPage(g), 403);
+    const g = await setupGate(c); if (typeof g === 'string') return html(c, setupPage(g), 403);
     const f = await c.req.parseBody();
     const pw = String(f.password || '');
-    if (pw.length < 8) return c.html(setupPage('Use at least 8 characters.'), 400);
-    if (pw !== String(f.again || '')) return c.html(setupPage("The two passwords don't match."), 400);
+    if (pw.length < 8) return html(c, setupPage('Use at least 8 characters.'), 400);
+    if (pw !== String(f.again || '')) return html(c, setupPage("The two passwords don't match."), 400);
+    if (!(await createPassword(pw))) return c.redirect('/login');   // another first visit just created it
     if (g) makeAdmin(g.id);   // whoever creates it through Cloudflare is the admin
-    setPassword(pw);
     const d = newDevice('First browser', 'browser', admin().id);
     c.header('Set-Cookie', sessionCookie(d.token, secure(c)));
     // Next: the app's setup tutorial (accounts, paycheck, bills, everyday amounts), which ends with
@@ -77,42 +96,54 @@ if (authMode === 'password') {
     const has = sqlite.prepare('SELECT COUNT(*) AS n FROM accounts a JOIN members m ON m.household_id = a.household_id WHERE m.user_id = ? AND a.deleted = 0').get(admin().id).n;
     return c.redirect(has ? '/#/budget' : '/#/setup');
   });
-  app.get('/login', c => (!hasPassword() ? c.redirect('/setup') : c.html(loginPage())));
+  app.get('/login', c => (!hasPassword() ? c.redirect('/setup') : html(c, loginPage())));
   app.post('/login', async c => {
-    if (!allowed(ip(c), 'login')) return c.html(loginPage('Too many tries. Wait 10 minutes and try again.'), 429);
     const f = await c.req.parseBody();
-    if (!checkPassword(String(f.password || ''))) { failed(ip(c), 'login'); return c.html(loginPage('That password is not right.'), 401); }
+    const r = await tryPassword(ip(c), String(f.password || ''), isPrivateIp(ip(c)));
+    if (r === 'limited') return html(c, loginPage('Too many tries. Wait a few minutes and try again.'), 429);
+    if (r !== 'ok') return html(c, loginPage('That password is not right.'), 401);
     const d = newDevice(String(f.name || '').trim() || (c.req.header('user-agent') || 'Browser').replace(/^.*\((?:[^;)]*;\s*)?([^;)]+).*$/, '$1').slice(0, 40), 'browser', admin().id);
     c.header('Set-Cookie', sessionCookie(d.token, secure(c)));
     return c.redirect('/');
   });
   // Someone the admin added signs a browser in with the code shown for them under Pair a phone.
   app.post('/login/code', async c => {
-    if (!allowed(ip(c), 'pair')) return c.html(loginPage('Too many tries. Wait 10 minutes and try again.'), 429);
+    if (!allowed(ip(c), 'pair')) return html(c, loginPage('Too many tries. Wait 10 minutes and try again.'), 429);
     const f = await c.req.parseBody();
     const got = takePairCode(f.code);
-    if (!got) { failed(ip(c), 'pair'); return c.html(loginPage("That code isn't valid. Codes work once, for 10 minutes: ask for a new one."), 401); }
+    if (!got) { failed(ip(c), 'pair'); return html(c, loginPage("That code isn't valid. Codes work once, for 10 minutes: ask for a new one."), 401); }
     const uid = got.user_id || admin().id;
-    if (!userById(uid)) return c.html(loginPage('That person was removed from this server.'), 401);
+    if (!userById(uid)) return html(c, loginPage('That person was removed from this server.'), 401);
     const d = newDevice(String(f.name || '').trim() || 'Browser', 'browser', uid);
     c.header('Set-Cookie', sessionCookie(d.token, secure(c)));
     return c.redirect('/');
   });
-  app.get('/logout', c => { const d = signedIn(c); if (d) removeDevice(d.id); c.header('Set-Cookie', sessionCookie('', secure(c)).replace(/Max-Age=\d+/, 'Max-Age=0')); return c.redirect('/login'); });
+  const signOut = c => { const d = signedIn(c); if (d) removeDevice(d.id); c.header('Set-Cookie', sessionCookie('', secure(c)).replace(/Max-Age=\d+/, 'Max-Age=0')); return c.redirect('/login'); };
+  // The app's own "Sign out" link signs out at once; a link from anywhere else (another website,
+  // an email) asks first, so nobody can sign you out from their page.
+  app.get('/logout', c => ((c.req.header('sec-fetch-site') || '').toLowerCase() === 'same-origin' ? signOut(c) : html(c, logoutPage())));
+  app.post('/logout', signOut);
   app.get('/pair', async c => {
     if (!hasPassword()) return c.redirect('/setup');
-    const v = await viewer(c); if (!v) return c.redirect(signedIn(c) ? '/logout' : '/login');
+    const v = await viewer(c); if (!v) return signedIn(c) ? signOut(c) : c.redirect('/login');   // signed in as someone since removed
     const forId = v.admin && userById(c.req.query('for') || '') ? c.req.query('for') : v.id;   // only the admin pairs for others
     const mine = v.admin ? budgetsOf(v.id).map(b => ({ id: b.id, name: b.name })) : [];
-    return c.html(await pairPage(origin(c), newPairCode(forId), c.req.query('ok') || '', v, v.admin ? people() : [], mine, forId));
+    // The admin opening this page from the home network: that's the home address (nobody else sets it).
+    const o = origin(c);
+    if (v.admin && isPrivate(o) && o !== homeAddress()) setHomeAddress(o);
+    return html(c, await pairPage(o, newPairCode(forId), c.req.query('ok') || '', v, v.admin ? people() : [], mine, forId));
   });
   // The QR code's link: no sign-in needed (the code in it is the secret, and it works once).
+  // Only this server's own addresses are offered (home, away, or the one this link was opened on),
+  // so a link can't send a phone to pair with someone else's server.
   app.get('/pair/open', c => {
     const code = String(c.req.query('c') || '').replace(/\D/g, '').slice(0, 6);
-    const u = String(c.req.query('u') || '');
+    const trim = x => String(x || '').trim().replace(/\/+$/, '');
+    const u = trim(c.req.query('u')), a = trim(c.req.query('a'));
     if (code.length !== 6 || !/^https?:\/\//.test(u)) return c.text('This pairing link is incomplete. Show a new code on Pair a phone.', 400);
-    const a = String(c.req.query('a') || '');
-    return c.html(pairOpenPage(u, /^https?:\/\//.test(a) ? a : '', code));
+    const own = [homeAddress(), awayAddress(), origin(c)].map(trim).filter(Boolean);
+    if (!own.includes(u)) return c.text("This pairing link isn't for this server. Show a new code on its Pair a phone page.", 400);
+    return html(c, pairOpenPage(u, a && a !== u && own.includes(a) ? a : '', code));
   });
   app.post('/pair/home', async c => { const v = await viewer(c); if (!v?.admin) return c.redirect('/login'); const f = await c.req.parseBody(); const u = String(f.home || '').trim().replace(/\/+$/, ''); if (u && !/^https?:\/\//.test(u)) return c.redirect(back('The home address must start with http:// or https://')); setHomeAddress(u); return c.redirect(back(u ? 'Home address saved' : 'Home address removed')); });
   app.post('/pair/away', async c => { const v = await viewer(c); if (!v) return c.redirect('/login'); if (!v.admin) return c.redirect(back('Only the admin can change the server address')); const f = await c.req.parseBody(); const u = String(f.away || '').trim().replace(/\/+$/, ''); if (u && !/^https?:\/\//.test(u)) return c.redirect(back('The away address must start with http:// or https://')); setAwayAddress(u); return c.redirect(back(u ? 'Away address saved' : 'Away address removed')); });
@@ -134,17 +165,26 @@ if (authMode === 'password') {
     if (!hasPassword()) return c.json({ error: 'This server has no password yet. Open it in a browser first.' }, 409);
     if (!allowed(ip(c), 'pair')) return c.json({ error: 'Too many tries. Wait 10 minutes.' }, 429);
     const b = await c.req.json().catch(() => ({}));
+    // k: the keyId the phone expects (from the QR link or /api/pair-code). Another server's: refuse
+    // before the code is used up or a device made, and don't count it as a wrong code. keyId (public)
+    // lets a phone that trusts an old key show this server's current one for comparison.
+    if (b && b.k != null && String(b.k).toLowerCase() !== serverKeyId) return c.json({ error: 'This pairing code is for a different server.', keyId: serverKeyId }, 409);
     const got = takePairCode(b.code);
     if (!got) { failed(ip(c), 'pair'); return c.json({ error: "That code isn't valid. Codes work once, for 10 minutes: show a new one under Pair a phone." }, 401); }
-    if (isPrivate(origin(c)) && !homeAddress()) setHomeAddress(origin(c));   // paired at home: that's the home address
+    // The admin's phone paired at home: that's the home address (nobody else's pairing sets it).
+    const byAdmin = !got.user_id || got.user_id === admin()?.id;
+    if (byAdmin && isPrivate(origin(c)) && !homeAddress()) setHomeAddress(origin(c));
     const d = newDevice(String(b.name || 'Phone').slice(0, 60), 'phone', got.user_id && userById(got.user_id) ? got.user_id : admin().id);
-    return c.json({ token: d.token, away: awayAddress() || null, version: VERSION });
+    return c.json({ token: d.token, away: awayAddress() || null, version: VERSION, keyId: serverKeyId });
   });
-  // HTML pages need a signed-in browser (assets and the API decide for themselves).
+  // HTML pages need a signed-in browser (assets and the API decide for themselves). A paired
+  // phone's key (Authorization: Bearer, as on /api) opens them too: the app downloads index.html
+  // with it when it updates its screens (UiBundles.kt), and doesn't follow redirects.
+  const bearerDevice = c => { const b = (c.req.header('authorization') || '').replace(/^Bearer\s+/i, '').trim(); return b ? deviceFor(b) : null; };
   app.use('*', async (c, next) => {
     const p = c.req.path;
     const isPage = c.req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/assets/') && !/\.[a-z0-9]+$/i.test(p) || p === '/index.html';
-    if (isPage && !signedIn(c) && !(HYBRID && await cfEmail(c))) return c.redirect(hasPassword() ? '/login' : '/setup');
+    if (isPage && !signedIn(c) && !bearerDevice(c) && !(HYBRID && await cfEmail(c))) return c.redirect(hasPassword() ? '/login' : '/setup');
     await next();
   });
 }
@@ -188,11 +228,13 @@ api.delete('/budgets/:id', async c => {
 // Who can open a budget. Everyone in it can see the list; owners add and remove people.
 // Cloudflare (and open mode with Cloudflare sign-in): people are added by email; they see the budget
 // when they first sign in. Password mode: people the admin added on the server's Pair a phone page.
+// An ordinary address: letters, digits and the usual punctuation before the @, a real domain after.
+const EMAIL = /^(?!\.)(?!.*\.\.)[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}(?<!\.)@(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const memberOk = (c, id) => ownerOf(c, id) || !!roleIn(id, c.get('user').id);
 api.get('/budgets/:id/members', c => {
   if (!memberOk(c, c.req.param('id'))) return c.json({ error: 'no such budget' }, 404);
   const u = c.get('user');
-  return c.json({ colors: COLORS, members: membersOf(c.req.param('id')).map(m => ({ ...m, you: m.id === u.id })), people: authMode === 'password' ? people().map(p => ({ id: p.id, name: p.name })) : null });
+  return c.json({ colors: COLORS, members: membersOf(c.req.param('id')).map(m => ({ ...m, you: m.id === u.id })), people: authMode === 'password' ? peopleFor(u).map(p => ({ id: p.id, name: p.name })) : null });
 });
 api.post('/budgets/:id/members', async c => {
   const id = c.req.param('id');
@@ -202,7 +244,7 @@ api.post('/budgets/:id/members', async c => {
   if (b.person) person = authMode === 'password' ? userById(b.person) : null;
   else if (authMode === 'cloudflare' || authMode === 'open' || HYBRID) {
     const email = String(b.email || '').trim().toLowerCase();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return c.json({ error: 'Type their email address, the one they sign in to Cloudflare with.' }, 400);
+    if (!EMAIL.test(email) || email.length > 254) return c.json({ error: 'Type their email address, the one they sign in to Cloudflare with.' }, 400);
     person = personFor(email, { invitedTo: id });
   }
   if (!person) return c.json({ error: authMode === 'local' ? 'This server uses AUTH_MODE=local: everyone already shares every budget.' : 'Choose someone to share with.' }, 400);
@@ -230,24 +272,27 @@ api.post('/server-password', async c => {
   if (pw.length < 8) return c.json({ error: 'Use at least 8 characters.' }, 400);
   if (!hasPassword()) {
     if (!mayCreatePassword(u)) return c.json({ error: "Only an owner of this server's main budget can create its password." }, 403);
-    makeAdmin(u.id); setPassword(pw);
+    if (!(await createPassword(pw))) return c.json({ error: 'The server password was just created by someone else. Sign in with it.' }, 409);
+    makeAdmin(u.id);
     return c.json({ ok: true, created: true });
   }
   if (!u.is_admin) return c.json({ error: "Only the server's admin can change its password." }, 403);
   // Signed in through Cloudflare as the admin: Cloudflare already vouched for them, so a forgotten
   // password can be replaced without the old one.
-  if (HYBRID && (await cfEmail(c)) === u.email) { setPassword(pw); return c.json({ ok: true, changed: true }); }
-  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0].trim() || '?';
-  if (!allowed(ip, 'login')) return c.json({ error: 'Too many tries. Wait 10 minutes and try again.' }, 429);
-  if (!checkPassword(String(current || ''))) { failed(ip, 'login'); return c.json({ error: 'The current password is not right.' }, 403); }
-  setPassword(pw);
-  return c.json({ ok: true, changed: true });
+  // A new password signs out every other browser and phone (theirs pair again): whoever knew the
+  // old one keeps nothing. The device making the change stays signed in.
+  const changed = async () => { await setPassword(pw); return c.json({ ok: true, changed: true, signedOut: removeOtherDevices(c.get('device')?.id ?? null) }); };
+  if (HYBRID && (await cfEmail(c)) === u.email) return changed();
+  const r = await tryPassword(clientIp(c), String(current || ''), isPrivateIp(clientIp(c)));
+  if (r === 'limited') return c.json({ error: 'Too many tries. Wait a few minutes and try again.' }, 429);
+  if (r !== 'ok') return c.json({ error: 'The current password is not right.' }, 403);
+  return changed();
 });
 
 // Password mode: a one-time pairing code for the person asking (it signs a device in as them).
 // The app uses it when it's connected through Cloudflare and the home address refuses it for want
 // of this phone's key: it fetches a code through Cloudflare and pairs at home by itself.
-api.post('/pair-code', c => (authMode === 'password' && hasPassword() ? c.json({ code: newPairCode(c.get('user').id) }) : c.json({ error: authMode === 'password' ? 'Create the server password first (Settings › Sync & server › Server password).' : 'This server does not pair phones.' }, 400)));
+api.post('/pair-code', c => (authMode === 'password' && hasPassword() ? c.json({ code: newPairCode(c.get('user').id), keyId: serverKeyId }) : c.json({ error: authMode === 'password' ? 'Create the server password first (Settings › Sync & server › Server password).' : 'This server does not pair phones.' }, 400)));
 
 // Who entered this budget's transactions (names and colours for the initials on each one).
 api.get('/authors', c => c.json({ authors: authorsOf(c.get('hh')) }));
@@ -261,8 +306,9 @@ api.post('/budgets/:id/members/:uid/color', async c => {
   return setColor(id, uid, color || null) ? c.json({ ok: true }) : c.json({ error: 'Not in this budget' }, 404);
 });
 
-// Password mode: the admin's list of people, for sharing. Names only.
-api.get('/people', c => c.json(authMode === 'password' ? people().map(p => ({ id: p.id, name: p.name })) : []));
+// Password mode: the list of people, for sharing. Names only.
+// Someone other than the admin sees only the people they already share a budget with.
+api.get('/people', c => c.json(authMode === 'password' ? peopleFor(c.get('user')).map(p => ({ id: p.id, name: p.name })) : []));
 
 // Full snapshot for first load / new device.
 api.get('/bootstrap', c => {
@@ -276,7 +322,8 @@ api.get('/bootstrap', c => {
 // Push local changes, pull everything newer than cursor.
 api.post('/sync', async c => {
   const hh = c.get('hh');
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') return c.json({ error: 'Send the changes as JSON.', code: 'bad_json' }, 400);
   const cursor = Number(body.cursor || 0);
   const incoming = body.changes || {};
   const applied = {};
@@ -284,43 +331,101 @@ api.post('/sync', async c => {
   const role = c.get('role'), actor = c.get('user').email;
   // Changes this person's level doesn't allow are refused; the server's own version of each such
   // row goes back (current), or none if it never existed here, so the device puts it back.
-  const refused = {}, current = {};
+  // A row that isn't valid (money that isn't a number, a date that isn't one...) is refused the
+  // same way, on its own; invalid says which and why. The rest of the batch goes through.
+  const refused = {}, current = {}, invalid = {};
+  // adjusted: rows this device sent that the server stored differently from how they were sent
+  // (dated by the server's clock instead of a fast device clock, not taken because the server's
+  // copy is newer, or a value normalised): the server's stored row, so the device takes it as is.
+  // Not refusals (those are refused/current). Older apps ignore the field.
+  const adjusted = {}, adj = Object.fromEntries(SYNC_TABLES.map(t => [t, new Map()]));
   transaction(() => {
     for (const t of SYNC_TABLES) {
       applied[t] = 0;
-      for (const row of incoming[t] || []) {
-        if (!row || !row.id) continue;
-        const prev = db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(row.id, hh);
-        if (!mayWrite(role, actor, t, prev, row, hh)) { (refused[t] ||= []).push(row.id); if (prev) (current[t] ||= []).push(prev); continue; }
-        const r = upsert(t, row, hh, actor); if (r.conflict) conflicts++; else applied[t]++;
+      for (const sent of Array.isArray(incoming[t]) ? incoming[t] : []) {
+        if (!sent || !sent.id || (typeof sent.id !== 'string' && typeof sent.id !== 'number')) continue;
+        const prev = db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(String(sent.id), hh);
+        const refuse = why => { (refused[t] ||= []).push(sent.id); if (prev) (current[t] ||= []).push(prev); if (why) (invalid[t] ||= []).push({ id: String(sent.id), error: why }); };
+        const chk = checkRow(t, sent, !prev, prev);
+        if (chk.error) { refuse(chk.error); continue; }
+        const row = spenderRow(role, actor, t, prev, chk.row);
+        if (!mayWrite(role, actor, t, prev, row, hh)) { refuse(); continue; }
+        const r = upsert(t, row, hh, actor);
+        if (r.invalid) { refuse(r.invalid); continue; }
+        if (r.conflict) { conflicts++; continue; }
+        applied[t]++;
+        const stored = storedRow(t, r.id, hh);
+        if (stored && differs(sent, stored)) adj[t].set(stored.id, stored); else adj[t].delete(String(r.id));
       }
+      if (adj[t].size) adjusted[t] = [...adj[t].values()];
     }
   });
-  return c.json({ applied, conflicts, refused, current, role, actor, epoch: epochOf(hh), version: VERSION, ...changesSince(hh, cursor) });
+  return c.json({ applied, conflicts, refused, current, invalid, adjusted, role, actor, epoch: epochOf(hh), version: VERSION, ...changesSince(hh, cursor) });
 });
+
+const storedRow = (t, id, hh) => (id == null ? null : db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(String(id), hh) || null);
+/** Whether the server stored a row differently from how a device sent it (any column it sent; household_id is the server's). */
+function differs(sent, stored) {
+  for (const k of Object.keys(sent)) {
+    if (k === 'household_id' || !(k in stored)) continue;
+    if (sent[k] !== stored[k] && !(sent[k] == null && stored[k] == null)) return true;
+  }
+  return false;
+}
+
+// "Add purchases" people: their new purchases are always recorded as theirs, and deleting one of
+// their rows deletes it and changes nothing else (the rest of what they send is ignored).
+function spenderRow(role, actor, t, prev, row) {
+  if (role !== 'spender') return row;
+  if (prev && row.deleted) return { id: row.id, deleted: 1, ...(row.updated_at != null ? { updated_at: row.updated_at } : {}) };
+  return t === 'transactions' && !prev ? { ...row, created_by: actor } : row;
+}
 
 // Simple REST for scripting / curl testing.
 const rowOk = (c, t, id, row = null) => mayWrite(c.get('role'), c.get('user').email, t, id ? db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(id, c.get('hh')) : undefined, row, c.get('hh'));
 const notAllowed = c => c.json({ error: c.get('role') === 'viewer' ? 'You can view this budget but not change it.' : 'You can add purchases in this budget, and change the ones you added. Ask an owner for anything else.' }, 403);
 /** Route guard: people who can change everything in the budget (owners and members). */
 const editorsOnly = async (c, next) => (canChangeAll(c.get('role')) ? next() : notAllowed(c));
+const isObj = b => !!b && typeof b === 'object' && !Array.isArray(b);
+/** One row through the REST routes: validated, the person's level checked, then written. */
+function writeRow(c, t, b) {
+  const hh = c.get('hh'), role = c.get('role'), actor = c.get('user').email;
+  const prev = b.id != null ? db.prepare(`SELECT * FROM ${t} WHERE id = ? AND household_id = ?`).get(String(b.id), hh) : undefined;
+  const chk = checkRow(t, b, !prev, prev);
+  if (chk.error) return c.json({ error: chk.error, code: 'invalid_row' }, 400);
+  const row = spenderRow(role, actor, t, prev, chk.row);
+  if (!mayWrite(role, actor, t, prev, row, hh)) return notAllowed(c);
+  const r = upsert(t, row, hh, actor);
+  if (r.invalid) return c.json({ error: r.invalid, code: 'invalid_row' }, 400);
+  if (r.conflict) return c.json(r);
+  // row: the row as the server now stores it (a clamped date, a newer copy it kept, normalised
+  // values), adjusted: true when that isn't what was sent.
+  const stored = storedRow(t, r.id, hh);
+  return c.json(stored ? { ...r, row: stored, adjusted: differs(b, stored) } : r);
+}
+const badBody = c => c.json({ error: 'Send the row as a JSON object.', code: 'bad_json' }, 400);
 for (const t of SYNC_TABLES) {
   api.get(`/${t}`, c => c.json(list(t, c.get('hh'))));
-  api.post(`/${t}`, async c => { const b = await c.req.json(); return rowOk(c, t, b.id, b) ? c.json(upsert(t, b, c.get('hh'), c.get('user').email)) : notAllowed(c); });
-  api.put(`/${t}/:id`, async c => { const b = await c.req.json(); return rowOk(c, t, c.req.param('id'), b) ? c.json(upsert(t, { ...b, id: c.req.param('id'), updated_at: now() }, c.get('hh'), c.get('user').email)) : notAllowed(c); });
+  api.post(`/${t}`, async c => { const b = await c.req.json().catch(() => null); return isObj(b) ? writeRow(c, t, b) : badBody(c); });
+  api.put(`/${t}/:id`, async c => { const b = await c.req.json().catch(() => null); return isObj(b) ? writeRow(c, t, { ...b, id: c.req.param('id'), updated_at: writeTime(t, c.req.param('id'), c.get('hh')) }) : badBody(c); });
   api.delete(`/${t}/:id`, c => (rowOk(c, t, c.req.param('id'), { deleted: 1 }) ? c.json(softDelete(t, c.req.param('id'), c.get('hh'))) : notAllowed(c)));
 }
 
 // Convenience: create both legs of a transfer in one call.
 api.post('/transfer', editorsOnly, async c => {   // transfers (and card payments) aren't purchases
   const hh = c.get('hh');
-  const { from_account_id, to_account_id, amount, date, memo = '' } = await c.req.json();
+  const { from_account_id, to_account_id, amount, date, memo = '' } = (await c.req.json().catch(() => null)) || {};
   const transfer_id = crypto.randomUUID();
   const ts = now();
-  transaction(() => {
-    upsert('transactions', { account_id: from_account_id, date, amount: -Math.abs(amount), memo, transfer_id, payee: 'Transfer', updated_at: ts }, hh);
-    upsert('transactions', { account_id: to_account_id, date, amount: Math.abs(amount), memo, transfer_id, payee: 'Transfer', updated_at: ts }, hh);
-  });
+  const cents = checkRow('transactions', { amount }).row?.amount;
+  if (cents == null) return c.json({ error: 'amount must be a whole number of cents', code: 'invalid_row' }, 400);
+  const legs = [
+    { account_id: from_account_id, date, amount: -Math.abs(cents), memo, transfer_id, payee: 'Transfer', updated_at: ts },
+    { account_id: to_account_id, date, amount: Math.abs(cents), memo, transfer_id, payee: 'Transfer', updated_at: ts },
+  ];
+  const bad = legs.map(l => checkRow('transactions', l, true).error).find(Boolean);
+  if (bad) return c.json({ error: bad, code: 'invalid_row' }, 400);
+  transaction(() => { for (const l of legs) upsert('transactions', l, hh); });
   return c.json({ transfer_id });
 });
 
@@ -332,22 +437,27 @@ api.get('/reports/spending', c => c.json(spendingReport(c.get('hh'), c.req.query
 api.post('/accounts/:id/reconcile', editorsOnly, async c => {
   const hh = c.get('hh');
   const id = c.req.param('id');
-  const { balance } = await c.req.json();   // statement balance in cents
+  const { balance } = (await c.req.json().catch(() => null)) || {};   // statement balance in cents
+  const chk = checkRow('accounts', { reconciled_balance: balance });
+  if (chk.error) return c.json({ error: 'balance must be a whole number of cents', code: 'invalid_row' }, 400);
   const ts = now();
   transaction(() => {
     db.prepare(`UPDATE transactions SET cleared = 2, updated_at = ? WHERE household_id = ? AND account_id = ? AND cleared = 1 AND deleted = 0`).run(ts, hh, id);
     for (const r of db.prepare('SELECT id FROM transactions WHERE account_id = ? AND updated_at = ?').all(id, ts))
       db.prepare('INSERT INTO change_log (household_id, tbl, row_id, at) VALUES (?,?,?,?)').run(hh, 'transactions', r.id, ts);
-    upsert('accounts', { id, reconciled_balance: balance, reconciled_at: ts, updated_at: ts }, hh);
+    upsert('accounts', { id, reconciled_balance: chk.row.reconciled_balance, reconciled_at: ts, updated_at: ts }, hh);
   });
   return c.json({ ok: true });
 });
 
 // Push reminders
 api.get('/push/key', c => c.json({ key: publicKey(), subscribed: subCount(c.get('hh')) }));
-api.post('/push/subscribe', async c => { const sub = await c.req.json(); return c.json({ id: pushSubscribe(c.get('hh'), c.get('user').email, sub) }); });
-api.post('/push/unsubscribe', async c => { const { endpoint } = await c.req.json(); pushUnsubscribe(c.get('hh'), endpoint); return c.json({ ok: true }); });
-api.post('/push/test', async c => c.json({ sent: await sendToHousehold(c.get('hh'), { title: 'Budget reminders are on', body: 'You\'ll get a note the morning a scheduled bill is due.', url: '/#/budget', tag: 'test' }) }));
+api.post('/push/subscribe', async c => {
+  const r = pushSubscribe(c.get('hh'), c.get('user').email, await c.req.json().catch(() => null));
+  return r.error ? c.json({ error: r.error, code: 'bad_endpoint' }, 400) : c.json({ id: r.id });
+});
+api.post('/push/unsubscribe', async c => { const { endpoint } = (await c.req.json().catch(() => null)) || {}; pushUnsubscribe(c.get('hh'), endpoint); return c.json({ ok: true }); });
+api.post('/push/test', editorsOnly, async c => c.json({ sent: await sendToHousehold(c.get('hh'), { title: 'Budget reminders are on', body: 'You\'ll get a note the morning a scheduled bill is due.', url: '/#/budget', tag: 'test' }) }));
 
 // Backups: list, restore, integrity
 api.get('/backups', ownerOnly, c => c.json(listBackups(c.get('hh'))));
@@ -385,12 +495,15 @@ api.get('/export', c => {
 });
 api.post('/import', editorsOnly, async c => {
   const hh = c.get('hh');
-  const { data } = await c.req.json();
-  let n = 0;
+  const { data } = (await c.req.json().catch(() => null)) || {};
+  let n = 0, skipped = 0;
   transaction(() => {
-    for (const t of SYNC_TABLES) for (const row of data?.[t] || []) { upsert(t, { ...row, updated_at: now() }, hh); n++; }
+    for (const t of SYNC_TABLES) for (const row of Array.isArray(data?.[t]) ? data[t] : []) {
+      if (!isObj(row)) { skipped++; continue; }
+      if (upsert(t, { ...row, updated_at: now() }, hh).invalid) skipped++; else n++;
+    }
   });
-  return c.json({ imported: n });
+  return c.json({ imported: n, skipped });
 });
 
 // The UI files the Android app downloads to update its screens without a new APK. Only the app's
@@ -411,7 +524,11 @@ function buildUiManifest() {
     }
   };
   walk(WEB_DIR);
-  return { version: VERSION, minBridge: Number(WEB_PKG.minBridge || 1), files };
+  const version = VERSION, minBridge = Number(WEB_PKG.minBridge || 1), keyId = serverKeyId;
+  // Signed once here (the manifest is cached): "signed" holds the exact bytes the signature covers,
+  // and the phone reads version, minBridge and files only from them. Key order is part of the contract.
+  const bytes = Buffer.from(JSON.stringify({ version, minBridge, keyId, files: files.map(f => ({ path: f.path, size: f.size, sha256: f.sha256 })) }), 'utf8');
+  return { version, minBridge, files, signed: bytes.toString('base64'), sig: signBytes(bytes), key: serverPublicKey, keyId };
 }
 api.get('/app/manifest', c => c.json(uiManifest ||= buildUiManifest() || { version: VERSION, minBridge: 1, files: [] }));
 
@@ -454,4 +571,8 @@ setInterval(() => {
   }
 }, 60_000);
 
-serve({ fetch: app.fetch, port: PORT }, () => console.log(`budget v${VERSION} on :${PORT} (auth=${authMode}, data=${process.env.DATA_DIR || 'default'})`));
+// The screens key's short code, so the owner can compare it from the Docker/Unraid log (a channel the
+// network can't tamper with). Public key id only: the private key is never logged.
+console.log(`Screens key: ${keyFingerprint(serverKeyId)}`);
+// PORT=0 takes any free port (the tests do this); the line below names the port actually used.
+serve({ fetch: app.fetch, port: PORT }, info => console.log(`budget v${VERSION} on :${info?.port ?? PORT} (auth=${authMode}, data=${process.env.DATA_DIR || 'default'}${trustProxySetting ? `, trust proxy=${trustProxySetting} via ${trustProxyHeader}` : ''})`));

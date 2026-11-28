@@ -7,7 +7,8 @@
 let show = null;
 export const setDialogHost = fn => { show = fn; };
 
-/** Yes/no question. Resolves true for the confirm button, false for Cancel, Back or a tap outside. */
+/** Yes/no question. Resolves true for the confirm button, false for Cancel, Back or a tap outside.
+ * opts.safe: Cancel is focused instead of the confirm button (security questions). */
 export const ask = (message, opts = {}) =>
   new Promise(resolve => (show ? show({ message, cancel: 'Cancel', ok: 'OK', ...opts, resolve }) : resolve(window.confirm(message))));
 

@@ -39,6 +39,13 @@ export async function cfEmail(c) {
     return payload.email ? String(payload.email).toLowerCase() : null;
   } catch { return null; }
 }
+/** Whether this request carries a valid Cloudflare Access token (a person's or a service token's). */
+export async function cfVerified(c) {
+  if (!jwks || !AUD) return false;
+  const token = c.req.header('cf-access-jwt-assertion') || getCookie(c.req.header('cookie'), 'CF_Authorization');
+  if (!token) return false;
+  try { await jwtVerify(token, jwks, { issuer: `https://${TEAM}.cloudflareaccess.com`, audience: AUD }); return true; } catch { return false; }
+}
 // Read the aud claim without verifying — only used to help the admin discover it.
 const peekAud = token => { try { const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()); return Array.isArray(p.aud) ? p.aud[0] : p.aud; } catch { return null; } };
 
@@ -100,7 +107,7 @@ export async function auth(c, next) {
   if (email === LOCAL_EMAIL && (MODE === 'local' || MODE === 'open')) {
     const known = db.prepare('SELECT 1 FROM users WHERE email = ?').get(email);
     const first = db.prepare('SELECT id FROM households ORDER BY created_at LIMIT 1').get();
-    return pick(c, known || !first ? personFor(email) : personFor(email, { invitedTo: first.id }), next, true);
+    return pick(c, known || !first ? personFor(email) : personFor(email, { mainBudget: first.id }), next, true);
   }
   return pick(c, personFor(email.toLowerCase()), next);
 }

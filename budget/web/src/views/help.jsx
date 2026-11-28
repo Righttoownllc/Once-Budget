@@ -48,6 +48,7 @@ export const HELP = {
   networth: { title: 'Net worth', body: <>
     <p>Everything you have (bank, cash and savings accounts) minus everything you owe (cards and loans).</p>
     <p>Off-budget accounts, like a mortgage or an investment, count too. Keep their balances up to date for a true picture.</p>
+    <p>Tap the figure to leave an account out of net worth. Reports and recaps then say how many accounts are hidden, so nothing goes missing quietly.</p>
   </> },
 
   readytopay: { title: 'Ready to pay', body: <>
@@ -70,6 +71,7 @@ export const HELP = {
   networthtrend: { title: 'Net worth over time', body: <>
     <p>What you have minus what you owe, at the end of each month. Starting balances count from the month you added each account.</p>
     <p>Use <b>Accounts</b> above to choose which accounts are included.</p>
+    <p>If you've left accounts out of net worth (tap the net worth figure on Accounts), a note under the chart says how many, with <b>Change</b> to pick again. <b>Include hidden accounts</b> shows them here for a moment without changing that setting. The monthly and year recaps show the same note.</p>
   </> },
 
   forecast: { title: 'Forecast', body: <>
@@ -88,7 +90,7 @@ export const HELP = {
 
   scheduled: { title: 'Scheduled', body: <>
     <p>Transactions that repeat: paycheck, rent, bills, subscriptions, loan payments.</p>
-    <p>When one is due it shows under <b>Due</b> on the Budget screen: <b>Post</b> it (change the amount first if the bill was different) or <b>Skip</b> it. Ones set to <b>post automatically</b> are added for you on the day.</p>
+    <p>When one is due it shows under <b>Due</b> on the Budget screen: <b>Post</b> it (change the amount first if the bill was different) or <b>Skip</b> it. Ones set to <b>post automatically</b> are added for you on the day. Posted before its due date (bills often come out a day or two early), it's dated today. If you add the bill yourself in Quick add, it asks whether that's the scheduled bill, so it isn't added twice.</p>
     <p>They also feed the <b>forecast</b> and the payday check.</p>
     <p>Tap one to change its amount, date or how often it repeats.</p>
   </> },
@@ -124,6 +126,15 @@ export const HELP = {
     <p>With this on, at the end of the month what's left moves into your <b>payoff category</b> as debt to pay down, instead of staying red in the category. That keeps next month clean and shows plainly what you owe.</p>
     <p>The payoff category shows the card debt it still holds. Paying a card first uses its Ready to pay (money its purchases' categories set aside); anything more pays this debt down, and comes out of Ready to Assign by itself. You don't assign money to record a payment.</p>
     <p>Money you do assign to the payoff category is set aside for your next payment, and goes to the cards in your <b>debt plan's order</b>: each card's minimum first, then the next card by snowball or avalanche. Switch that off and each card gets back what was rolled from it.</p>
+  </> },
+
+  cover: { title: 'Covering overspending', body: <>
+    <p>A red category needs money from somewhere else. Pick where it comes from: <b>Ready to assign</b>, another category, or <b>next month's money</b> (last, because it makes next month start shorter).</p>
+    <p><b>Free</b> money is what a category has above what it keeps. A category <b>keeps</b> money for its scheduled bills from today to the end of next month, and for its monthly target (used day to day). Free money is safe to take: it's listed first, and the green card covers it all from free money in one tap when there's enough.</p>
+    <p><b>Set-aside</b> money is what's kept. Taking it leaves a bill or target short, so you're always asked first and told what it does to the bill.</p>
+    <p>With your <b>paydays</b> set (Payday forecast), the sheet shows when your next pay comes. Money needed <b>before payday</b> is folded away, because you'd have to find it again before the pay arrives. Bills due <b>after payday</b> can lend money now: you refill them from the pay before the bill is due. Savings goals come last.</p>
+    <p>When you take from a bill due after payday, tick <b>Remind me on payday</b>. From payday on, the Budget screen shows a card to put the money back from Ready to assign in one tap, and the category shows what's still to put back. It goes away once the category has enough for the bill again, the bill is paid, or its date has passed.</p>
+    <p>Every cover is one change: Undo puts it all back, reminder included.</p>
   </> },
 
   closemonths: { title: 'Close months', body: <>

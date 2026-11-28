@@ -1,12 +1,12 @@
 import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ask } from '../dialog.js';
-import { fmt, today, payeeMemory, frequentCategories, monthView, ym, addDays, parseMoney, stampLabel } from '../budget.js';
+import { fmt, today, payeeMemory, frequentCategories, monthView, ym, addDays, parseMoney, stampLabel, dayLabel } from '../budget.js';
 import { put, remove, transfer, restore, haptic, beginBatch, endBatch, uuid, setPref, canChangeAll } from '../store.js';
-import { finishCapture, canOpenWallet, openWallet } from '../platform.js';
-import { cardKey, cardLabel, refreshCaptures, doneCapture, captureTxId, canLogCapture } from '../captures.js';
-import { useUI, useModal } from '../main.jsx';
-import { applyRules, learnRule, getDefaultAccount, isClosedDate, perBudget, loanIcon } from '../features.js';
+import { finishCapture, canOpenWallet, openWalletPurchase, walletOpenedNote, WALLET_PURCHASE_LABEL } from '../platform.js';
+import { cardKey, cardLabel, refreshCaptures, doneCapture, captureTxId, canLogCapture, newCardHint } from '../captures.js';
+import { useUI, useModal, nav } from '../main.jsx';
+import { applyRules, learnRule, getDefaultAccount, isClosedDate, perBudget, loanIcon, matchScheduled, saveAsBill, advance } from '../features.js';
 import { CatInput, CatPicker } from './CatInput.jsx';
 import { Pick } from './Pick.jsx';
 import { catIcon } from '../icons.jsx';
@@ -68,15 +68,21 @@ export function QuickAdd({ data, opts, onClose }) {
     return TIP_PCTS.find(p => Math.round((base * p) / 100) === startTip) || 'custom';
   });   // 'none' | 15 | 18 | 20 | 'custom'
   const [tipText, setTipText] = useState(startTip ? (startTip / 100).toFixed(2) : '');
-  const [tipOpen, setTipOpen] = useState(!!startTip || !!opts.capture || !!opts.tip);
+  const [tipOpen, setTipOpen] = useState(false);   // the tip choices fold into one line; tap it to open
   const [guard, setGuard] = useState(null);   // { card } when a Spent entry looks like a card payment  // cents as a string
   const [payee, setPayee] = useState(editing?.payee && !otherLeg ? editing.payee : opts.payee || '');
-  const [category, setCategory] = useState(editing?.category_id || (otherLeg && otherLeg.category_id) || '');
+  // A tap-to-pay purchase whose "Save as <category>" waited for its card's account comes with that category.
+  const capCat = !editing && opts.capture && opts.category_id || '';
+  const [category, setCategory] = useState(editing?.category_id || (otherLeg && otherLeg.category_id) || capCat);
   const defAcct = getDefaultAccount();
   const [account, setAccount] = useState((loanEdit ? payLeg.account_id : null) || editing?.account_id || opts.account_id || (openAccts.some(a => a.id === defAcct) ? defAcct : null) || openAccts.find(a => !acctIsLiability(a.type))?.id || openAccts[0]?.id || '');
   const [other, setOther] = useState(otherLeg?.account_id || opts.pay_to || openAccts.find(a => a.id !== (opts.account_id || openAccts[0]?.id))?.id || '');
   const [date, setDate] = useState(editing?.date || opts.date || today());
   const cap = opts.capture || null;
+  // Every transaction belongs to an account: with none yet (a fresh offline budget), the sheet asks
+  // for one instead of saving a purchase no account shows.
+  const hasAcct = !!account && data.accounts.some(a => a.id === account && !a.deleted);
+  const needAcct = !hasAcct && !locked;
   const author = useAuthors();
   const multiAuthor = new Set(data.txs.map(t => t.created_by).filter(Boolean)).size > 1;
   // Saving a capture remembers which account the card belongs to (before the transaction is written,
@@ -84,12 +90,14 @@ export function QuickAdd({ data, opts, onClose }) {
   const rememberCard = async () => {
     if (cap?.last4 && account && data.prefs?.[cardKey(cap.last4)] !== account) await setPref(cardKey(cap.last4), account);
   };
+  // A card Budget hasn't learned: a note under the account asks for its account (Save remembers it).
+  const newCardText = editing ? null : newCardHint(data, cap, kind);
   const finishCap = async () => { if (cap) await doneCapture(cap); };
   const dismissCap = async () => { if (!canLogCapture(cap)) return; await doneCapture(cap); ui.toast('Dismissed tap-to-pay purchase', { plain: true }); onClose(); };
   const closedNew = !editing && isClosedDate(data, date);
   const [cleared, setCleared] = useState(editing ? editing.cleared > 0 : false);
   const [memo, setMemo] = useState(editing?.memo || '');
-  const [touchedCat, setTouchedCat] = useState(!!editing);
+  const [touchedCat, setTouchedCat] = useState(!!editing || !!capCat);
   const [more, setMore] = useState(false);
   const [showMemo, setShowMemo] = useState(!!editing?.memo);
   const [splits, setSplits] = useState(null);   // null = not split; [{category_id, amount(cents)}]
@@ -249,8 +257,15 @@ export function QuickAdd({ data, opts, onClose }) {
 
   // A payment to a card or loan moves real money: say exactly what will happen before doing it.
   const confirmPay = (to, from) => ask(`Pay ${fmt(cents)} to ${to.name} from ${from?.name || 'this account'}?${to.on_budget ? '' : `\n\nIt comes out of ${catById[category]?.name || 'Ready to Assign'} and lowers what you owe on ${to.name}.`}`, { title: 'Make this payment?', ok: `Pay ${fmt(cents)}` });
-  const save = async (another = false, force = false) => {
+  // "due today / tomorrow / Tue, Nov 25" for the bill question.
+  const dueWhen = iso => (iso === today() ? 'today' : iso === addDays(today(), 1) ? 'tomorrow' : iso === addDays(today(), -1) ? 'yesterday' : dayLabel(iso));
+  // force: true skips both questions (the bill question and the card/loan payment one: a matched
+  // scheduled bill isn't a card payment); 'payment' skips only the payment one (already answered), so
+  // the bill question can still follow it.
+  // bill: the scheduled item this transaction pays ("That's the bill"), moved past this occurrence in the same change.
+  const save = async (another = false, force = false, bill = null) => {
     if (!cents) return;
+    if (!hasAcct) { ui.toast('Add an account first, so this has somewhere to come out of.', { plain: true }); return; }
     if (cap && !canLogCapture(cap)) { ui.toast('Someone else caught this purchase. They, or an owner, can log it.', { plain: true }); return; }
     if (kind === 'out' && loanOn && loan && !(editing && (editing.split_id || (otherLeg && !loanEdit)))) {
       if (!(await confirmPay(loan, selectedAcct))) return;
@@ -266,6 +281,14 @@ export function QuickAdd({ data, opts, onClose }) {
     if (!force) {
       const card = looksLikePayment();
       if (card) { setGuard({ card, another }); return; }
+    }
+    // A bill entered by hand that's also scheduled: ask, so the automatic post doesn't make a second one.
+    // Only for people who can change schedules (owners, members, offline): for "Add purchases" the
+    // schedule write would be refused, so they save as before and an owner's device posts the bill.
+    if (force !== true && canChangeAll() && !editing && (kind === 'out' || kind === 'in') && !splits?.length && !(kind === 'out' && loanOn && loan)) {
+      const amount = kind === 'out' ? -(cents + tip) : cents;
+      const s = matchScheduled(data, { date, amount, payee: rule.rule ? rule.payee : payee.trim() });
+      if (s) { setGuard({ bill: s, another }); return; }
     }
     if (kind === 'transfer') {
       if (!other || other === account) return;
@@ -312,19 +335,21 @@ export function QuickAdd({ data, opts, onClose }) {
         ...(!editing && cap ? { id: captureTxId(cap) } : {}),
       };
       let saved;
-      if (editing && otherLeg) {
+      if (bill && !editing) saved = await saveAsBill(row, bill);
+      else if (editing && otherLeg) {
         beginBatch(`Changed transfer to ${finalPayee || 'a transaction'}`);
         try { await remove('transactions', editing.id); await remove('transactions', otherLeg.id); saved = await put('transactions', row); } finally { endBatch(); }
       } else saved = await put('transactions', row);
       // 15. confirmation with the category's new available
+      const billNote = bill && !editing && canChangeAll() ? ` · ${bill.payee || 'Scheduled'} ${bill.amount > 0 ? 'payment marked received' : 'bill marked paid'}` : '';
       if (row.category_id) {
         const txs = data.txs.filter(t => t.id !== saved.id).concat([saved]);
         const v = monthView({ ...data, txs }, ym());
         let avail = null; for (const g of v.groups) for (const r of g.rows) if (r.id === row.category_id) avail = r.available;
         const catName = catById[row.category_id].name;
         if (remember && finalPayee) await learnRule(data.rules, finalPayee, row.category_id, finalPayee);
-        ui.toast(`${editing ? 'Updated' : 'Saved'} · ${catName} now ${fmt(avail)}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}${remember && finalPayee ? ` · ${finalPayee} will always go to ${catName}` : ''}`);
-      } else ui.toast(`${editing ? 'Updated' : 'Saved'}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}`);
+        ui.toast(`${editing ? 'Updated' : 'Saved'}${billNote} · ${catName} now ${fmt(avail)}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}${remember && finalPayee ? ` · ${finalPayee} will always go to ${catName}` : ''}`);
+      } else ui.toast(`${editing ? 'Updated' : 'Saved'}${billNote}${row.tip_pending ? ` · ${fmt(row.tip_pending)} tip waiting for the bank` : ''}`);
       await finishCap();
     }
     haptic('success');
@@ -333,6 +358,20 @@ export function QuickAdd({ data, opts, onClose }) {
   };
 
   saveRef.current = () => save();
+  // Moving on to anything but the amount (payee, category, account, date, memo…) folds the keypad
+  // away; tapping the amount brings it back. It folds only once the tap has landed: a text box once it
+  // has focus (so the phone's keyboard opens), anything else on click. Folding on touch-down moved the
+  // box out from under the finger before the tap finished, so it never got focus.
+  const sheetRef = useRef(null);
+  const padRef = useRef(padOpen); padRef.current = padOpen;
+  useEffect(() => {
+    const el = sheetRef.current; if (!el) return;
+    const keep = t => !t?.closest || t.closest('.amt, .pad, .padclosed, .seg, .handle');
+    const onFocus = e => { const t = e.target; if (padRef.current && /^(INPUT|TEXTAREA)$/.test(t.tagName) && !keep(t)) setPadOpen(false); };
+    const onClick = e => { if (padRef.current && !keep(e.target)) setPadOpen(false); };
+    el.addEventListener('focusin', onFocus); el.addEventListener('click', onClick);
+    return () => { el.removeEventListener('focusin', onFocus); el.removeEventListener('click', onClick); };
+  }, []);
   const del = async () => {
     if (!editing) return;
     await remove('transactions', editing.id);
@@ -347,13 +386,10 @@ export function QuickAdd({ data, opts, onClose }) {
 
   return createPortal((
     <div class="scrim">
-      <div class="sheet addsheet" role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'}
-        // Touching anything but the amount (payee, category, account, date, memo…) folds the keypad away;
-        // tapping the amount brings it back.
-        onPointerDown={e => { if (padOpen && !e.target.closest('.amt, .pad, .padclosed, .seg, .handle')) setPadOpen(false); }}>
+      <div class="sheet addsheet" role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'} ref={sheetRef}>
         <div class="handle" />
-        <div class="row between">
-          <div class="seg" style="flex:1">
+        <div class="row between sheethead">
+          <div class="seg">
             {[['out', 'Spent'], ['in', 'Received'], ['transfer', 'Transfer']].filter(([k]) => !onlySpent || k === 'out' || k === kind).map(([k, l]) => (
               <button class={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{l}</button>
             ))}
@@ -375,17 +411,19 @@ export function QuickAdd({ data, opts, onClose }) {
             <button class="ghost" onClick={dismissCap}>Dismiss</button>
           </div>
         )}
-        {cap?.hidden && canOpenWallet() && <button class="ghost" style="align-self:center" onClick={() => openWallet().catch(e => ui.toast(e.message))}>See amount in Google Wallet ›</button>}
+        {cap?.hidden && canOpenWallet() && <button class="ghost" style="align-self:center;text-align:center" onClick={() => openWalletPurchase(cap.id).then(r => { const note = walletOpenedNote(r); if (note) ui.toast(note, { plain: true }); }).catch(e => ui.toast(e.message))}>{WALLET_PURCHASE_LABEL} ›</button>}
         <div class={'amt money ' + (kind === 'in' ? 'pos' : '') + (padOpen ? '' : ' tapamt')} role="button" tabIndex={0} aria-label={padOpen ? 'Amount' : 'Amount: tap to change'} onClick={() => setPadOpen(true)}>
           {kind === 'in' ? '+' : kind === 'out' ? '−' : ''}${whole}.<span class="cents">{frac}</span>
         </div>
-        {tipOn && !tipOpen && <button class="memo-link" style="align-self:center;margin-top:-6px" onClick={() => setTipOpen(true)}>+ tip</button>}
+        {tipOn && !tipOpen && (tip > 0
+          ? <button type="button" class="tipline" aria-expanded="false" onClick={() => setTipOpen(true)}><span>Tip {typeof tipMode === 'number' ? tipMode + '% ' : ''}<b class="money">{fmt(tip)}</b> · Total <b class="money">{fmt(cents + tip)}</b></span><span class="pc" aria-hidden="true">▾</span></button>
+          : <button type="button" class="memo-link" style="align-self:center;margin-top:-6px" aria-expanded="false" onClick={() => setTipOpen(true)}>+ tip</button>)}
         {tipOn && tipOpen && (
           <div class="tiprow">
-            <div class="row between" style="gap:6px"><span class="lbl">Tip <Help k="tips" /></span>{tip > 0 && <span class="tiptotal">Total <b class="money">{fmt(cents + tip)}</b></span>}</div>
+            <div class="row between" style="gap:6px"><span class="lbl">Tip <Help k="tips" /></span><span class="row" style="gap:10px">{tip > 0 && <span class="tiptotal">Total <b class="money">{fmt(cents + tip)}</b></span>}<button type="button" class="ghost tiphide" aria-expanded="true" onClick={() => setTipOpen(false)}>Hide ▴</button></span></div>
             <div class="chips tipchips">
-              <button class={'chip' + (tipMode === 'none' ? ' on' : '')} onClick={() => setTipMode('none')}>No tip</button>
-              {TIP_PCTS.map(p => <button class={'chip' + (tipMode === p ? ' on' : '')} onClick={() => setTipMode(p)}>{p}%{cents ? <span class="tipamt"> {fmt(Math.round((cents * p) / 100))}</span> : ''}</button>)}
+              <button class={'chip' + (tipMode === 'none' ? ' on' : '')} onClick={() => { setTipMode('none'); setTipOpen(false); }}>No tip</button>
+              {TIP_PCTS.map(p => <button class={'chip' + (tipMode === p ? ' on' : '')} onClick={() => { setTipMode(p); setTipOpen(false); }}>{p}%{cents ? <span class="tipamt"> {fmt(Math.round((cents * p) / 100))}</span> : ''}</button>)}
               <button class={'chip' + (tipMode === 'custom' ? ' on' : '')} onClick={() => setTipMode('custom')}>Other</button>
             </div>
             {tipMode === 'custom' && <input class="num tipinput" inputMode="decimal" placeholder="Tip amount, e.g. 8.00" value={tipText} onInput={e => setTipText(e.target.value)} aria-label="Tip amount" />}
@@ -469,20 +507,21 @@ export function QuickAdd({ data, opts, onClose }) {
           </label>
         )}
         <div class="row acctdate">
-          <div class="field" style="flex:1 1 130px">
+          <div class="field acctf">
             <span class="lbl">{kind === 'transfer' ? 'From' : 'Account'}</span>
             <Pick title={kind === 'transfer' ? 'From account' : 'Account'} value={account} onChange={setAccount} options={acctOptions(openAccts)} />
           </div>
           {kind === 'transfer' && (
-            <div class="field" style="flex:1 1 130px">
+            <div class="field acctf">
               <span class="lbl">To</span>
               <Pick title="To account" value={other} onChange={setOther} options={acctOptions(openAccts.filter(a => a.id !== account))} />
             </div>
           )}
-          <div class="field datef" style="flex:0 1 auto" aria-label="Date">
+          <div class="field datef" aria-label="Date">
             <input type="date" aria-label="Date" value={date} onInput={e => setDate(e.target.value)} />
           </div>
         </div>
+        {newCardText && <p class="newcard" role="note"><span aria-hidden="true">💳</span><span>{newCardText}</span></p>}
         {kind === 'out' && !(editing && (editing.split_id || (otherLeg && !loanEdit))) && loans.length > 0 && canChangeAll() && (
           <div class="loanpay">
             <label class="toggle"><input type="checkbox" checked={loanOn} onChange={e => setLoanOn(e.target.checked)} /> <span>{loan ? loanIcon(data, loan) : '🏦'} This is a loan payment</span></label>
@@ -504,7 +543,22 @@ export function QuickAdd({ data, opts, onClose }) {
         {closedNew && <div class="head neg" style="text-align:center">🔒 {date.slice(0, 7)} is closed. Pick a later date or reopen the month under Settings › Budget rules.</div>}
         {selectedAcct && acctIsLiability(selectedAcct.type) && kind === 'out' && <div class="head" style="text-align:center">Comes out of the category now · paying {selectedAcct.name} later won't touch the budget</div>}
         </div>
-        {locked ? <button class="ghost" onClick={onClose}>Close</button> : guard ? (
+        {locked ? <button class="ghost" onClick={onClose}>Close</button> : needAcct ? (
+          <div class="card noacct" role="status">
+            <b>Add an account first</b>
+            <span class="head">{openAccts.length ? 'Choose the account this comes out of.' : 'Every purchase comes out of an account, like your checking account or a card. Add one, then come back with +.'}</span>
+            {!openAccts.length && <button class="primary" onClick={() => { onClose(); setTimeout(() => nav('#/accounts?add=1'), 250); }}>Add an account</button>}
+          </div>
+        ) : guard?.bill ? (
+          <div class="card" style="background:var(--chip);border:1px solid var(--line)">
+            <b>Is this your {guard.bill.payee || 'scheduled'} {guard.bill.amount > 0 ? 'payment' : 'bill'} due {dueWhen(guard.bill.next_date)}?</b>
+            <span class="head">It's scheduled for {fmt(Math.abs(guard.bill.amount))}{acctOf(guard.bill.account_id) ? ` ${guard.bill.amount > 0 ? 'into' : 'from'} ${acctOf(guard.bill.account_id).name}` : ''}. If this is it, it's saved as you entered it and the schedule moves on to {dayLabel(advance(guard.bill.next_date, guard.bill.frequency))}, so it isn't posted a second time.</span>
+            <div class="row" style="flex-wrap:wrap">
+              <button class="primary" onClick={() => { const g = guard; setGuard(null); save(g.another, true, g.bill); }}>{guard.bill.amount > 0 ? "That's the payment" : "That's the bill"}</button>
+              <button onClick={() => { const g = guard; setGuard(null); save(g.another, true); }}>No, it's separate</button>
+            </div>
+          </div>
+        ) : guard ? (
           <div class="card" style="background:var(--chip);border:1px solid var(--line)">
             <b>Is this a payment to {guard.card.name}?</b>
             <span class="head">{guard.card.on_budget
@@ -512,14 +566,14 @@ export function QuickAdd({ data, opts, onClose }) {
               : <>Loan payments should also lower the {guard.card.name} balance. Saved as a payment, it still comes out of {catById[category]?.name || 'the category you pick'} — and the loan goes down too.</>}</span>
             <div class="row" style="flex-wrap:wrap">
               <button class="primary" onClick={async () => { setGuard(null); const toLoan = !guard.card.on_budget; await transfer({ from_account_id: account, to_account_id: guard.card.id, amount: cents, date, memo, category_id: toLoan ? category || null : null, label: `Paid ${guard.card.name} ${fmt(cents)}` }); ui.toast(toLoan ? `Paid ${guard.card.name}${category ? ' from ' + catById[category].name : ''}` : `Paid ${guard.card.name}`); onClose(); }}>Yes, make it a payment</button>
-              <button onClick={() => { const g = guard; setGuard(null); if (!g.card.on_budget && category) rememberNotPayment(category); save(g.another, true); }}>No, it's spending</button>
+              <button onClick={() => { const g = guard; setGuard(null); if (!g.card.on_budget && category) rememberNotPayment(category); save(g.another, 'payment'); }}>No, it's spending</button>
             </div>
           </div>
         ) : !padOpen ? (
         <div class="row padclosed">
           <button class="ghost" onClick={() => setPadOpen(true)}>✎ Change amount</button>
           {editing ? <button class="ghost neg" onClick={del}>Delete</button> : null}
-          <button class="save" style="flex:1" onClick={() => save(false)} disabled={closedNew || !cents || (kind === 'transfer' && (!other || other === account)) || (splits && splitRest !== 0)}>
+          <button class="save" onClick={() => save(false)} disabled={closedNew || !cents || !hasAcct || (kind === 'transfer' && (!other || other === account)) || (splits && splitRest !== 0)}>
             {editing ? 'Update' : kind === 'transfer' && acctIsLiability(openAccts.find(a => a.id === other)?.type) ? 'Pay' : 'Save'}
           </button>
         </div>
@@ -531,9 +585,9 @@ export function QuickAdd({ data, opts, onClose }) {
           <button class="fn" onClick={() => press('clear')}>C</button>
           {['7', '8', '9'].map(k => <button onClick={() => press(k)}>{k}</button>)}
           <button class="fn" onClick={() => setKind(k => k === 'out' ? 'in' : 'out')}>±</button>
-          {editing ? <button class="fn neg" onClick={del}>Delete</button> : <button class="fn" style="font-size:13px" onClick={() => save(true)} disabled={!cents}>Save +1</button>}
+          {editing ? <button class="fn neg" onClick={del}>Delete</button> : <button class="fn" style="font-size:13px" onClick={() => save(true)} disabled={!cents || !hasAcct}>Save +1</button>}
           <button onClick={() => press('0')}>0</button>
-          <button class="save" onClick={() => save(false)} disabled={closedNew || !cents || (kind === 'transfer' && (!other || other === account)) || (splits && splitRest !== 0)}>
+          <button class="save" onClick={() => save(false)} disabled={closedNew || !cents || !hasAcct || (kind === 'transfer' && (!other || other === account)) || (splits && splitRest !== 0)}>
             {editing ? 'Update' : kind === 'transfer' && acctIsLiability(openAccts.find(a => a.id === other)?.type) ? 'Pay' : 'Save'}
           </button>
         </div>)}

@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { Shell, useUI } from '../main.jsx';
 import { fmt, today, addDays, dayLabel } from '../budget.js';
 import { cashForecast, scheduleOccurrences, postScheduled, skipScheduled } from '../features.js';
-import { put } from '../store.js';
+import { put, canChangeAll } from '../store.js';
 import { Editor } from './Scheduled.jsx';
 import { Help } from './Info.jsx';
 import { PayCard } from './PaySchedule.jsx';
@@ -135,8 +135,8 @@ function Calendar({ data }) {
             {o.next && (moving === o.s.id
               ? <div class="row"><input type="date" value={o.s.next_date} min={t0} onChange={async e => { if (!e.target.value) return; await put('scheduled', { ...o.s, next_date: e.target.value }); setMoving(null); setSel(e.target.value); ui.toast(`Moved to ${dayLabel(e.target.value)}`); }} /><button class="ghost" onClick={() => setMoving(null)}>Cancel</button></div>
               : <div class="row">
-                {o.date <= t0 && <button class="primary" onClick={() => act(() => postScheduled(o.s), `Posted ${o.s.payee || 'transfer'}`)}>Post</button>}
-                <button class="ghost" onClick={() => act(() => skipScheduled(o.s), `Skipped this ${o.s.payee || 'transfer'}`)}>Skip</button>
+                {o.date <= t0 && canChangeAll() && <button class="primary" onClick={() => act(() => postScheduled(o.s), `Posted ${o.s.payee || 'transfer'}`)}>Post</button>}
+                {canChangeAll() && <button class="ghost" onClick={() => act(() => skipScheduled(o.s), `Skipped this ${o.s.payee || 'transfer'}`)}>Skip</button>}
                 <button class="ghost" onClick={() => setMoving(o.s.id)}>Move to…</button>
               </div>)}
           </div>

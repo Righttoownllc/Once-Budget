@@ -19,6 +19,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS members (
 addCol('users', 'name', "TEXT NOT NULL DEFAULT ''");
 addCol('users', 'is_admin', 'INTEGER NOT NULL DEFAULT 0');
 addCol('members', 'color', 'TEXT');   // the person's colour in this budget (their initials on transactions)
+// v1.71: 1 = added to a shared budget by email and not signed in yet. Their first sign-in gives
+// them a budget of their own as their main one (the shared budget stays in their list).
+addCol('users', 'invited', 'INTEGER NOT NULL DEFAULT 0');
 
 // One-time: before v1.40 everyone on a server could open every budget. Keep exactly that for the
 // people who already exist (each owns every existing budget), and make the first of them the admin.
@@ -55,14 +58,23 @@ export function newHousehold(name, ownerId) {
  * The person for an identity (email, or 'person:<id>' for password-mode people), created on first use.
  * The very first person on a server is its admin and owns any budgets nobody belongs to yet.
  * Anyone else with no budget gets an empty one of their own. invitedTo: the budget someone is
- * being added to before they've signed in (the caller adds the membership).
+ * being added to before they've signed in (the caller adds the membership); they still get a
+ * budget of their own when they first sign in. mainBudget: the shared person of open/local mode,
+ * whose main budget is the server's first.
  */
-export function personFor(email, { name = '', invitedTo = null } = {}) {
+export function personFor(email, { name = '', invitedTo = null, mainBudget = null } = {}) {
   let u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-  if (!u && invitedTo) {   // shared with before they ever signed in: that budget is their first
+  if (!u && (invitedTo || mainBudget)) {
     const id = randomUUID();
-    db.prepare('INSERT INTO users (id, email, household_id, created_at, name, is_admin) VALUES (?,?,?,?,?,0)').run(id, email, invitedTo, now(), name);
+    db.prepare('INSERT INTO users (id, email, household_id, created_at, name, is_admin, invited) VALUES (?,?,?,?,?,0,?)').run(id, email, invitedTo || mainBudget, now(), name, invitedTo ? 1 : 0);
     return userById(id);
+  }
+  if (u && u.invited && !invitedTo) {   // first sign-in after being shared with: their own budget is their main one
+    transaction(() => {
+      const home = newHousehold(budgetName(email, u.name), u.id).id;
+      db.prepare('UPDATE users SET household_id = ?, invited = 0 WHERE id = ?').run(home, u.id);
+    });
+    u = userById(u.id);
   }
   if (!u) {
     const first = !hasAnyone();
@@ -119,13 +131,21 @@ export const canChangeAll = role => role === 'owner' || role === 'member';
  * change their own purchases only: money going out, not a transfer (so no card or loan payments, no
  * moving money between accounts) and no income. Deleting their own purchase is allowed.
  */
+const CAPTURE_MAX = 16 * 1024, CAPTURE_CAP = 500;
 export function mayWrite(role, actor, tbl, prev, row = null, hh = null) {
   if (canChangeAll(role)) return true;
   // "Add purchases": they share the tap-to-pay purchases they catch (capture:<id>), their own only.
+  // Each is small (16 KB at most) and someone has at most CAPTURE_CAP of them waiting.
   if (role === 'spender' && tbl === 'household_prefs' && row && String(row.id || '').startsWith('capture:')) {
     const by = v => { try { return JSON.parse(v || '{}').by || null; } catch { return null; } };
     if (prev && by(prev.value) !== actor) return false;
-    return row.deleted ? true : by(row.value) === actor;
+    if (row.deleted) return true;
+    if (by(row.value) !== actor || String(row.value ?? '').length > CAPTURE_MAX) return false;
+    if (hh && (!prev || prev.deleted)) {
+      const waiting = db.prepare("SELECT value FROM household_prefs WHERE household_id = ? AND id LIKE 'capture:%' AND deleted = 0").all(hh).filter(r => by(r.value) === actor).length;
+      if (waiting >= CAPTURE_CAP) return false;
+    }
+    return true;
   }
   if (role !== 'spender' || tbl !== 'transactions') return false;
   if (prev && prev.created_by !== actor) return false;
@@ -134,7 +154,7 @@ export function mayWrite(role, actor, tbl, prev, row = null, hh = null) {
     const cap = db.prepare('SELECT value FROM household_prefs WHERE household_id = ? AND id = ? AND deleted = 0').get(hh, 'capture:' + row.id.slice(4));
     try { const by = cap && JSON.parse(cap.value).by; if (by && by !== actor) return false; } catch {}
   }
-  if (row && !row.deleted && (row.transfer_id || Number(row.amount) > 0)) return false;
+  if (row && (!row.deleted || !prev) && (row.transfer_id || Number(row.amount) > 0)) return false;   // a new row is checked even when it arrives deleted
   if (prev && (prev.transfer_id || Number(prev.amount) > 0)) return false;
   return true;
 }
@@ -192,6 +212,12 @@ export function dropHousehold(id) {
 const canSignIn = u => u.is_admin || u.email.startsWith('person:') || /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(u.email);
 export const people = () => db.prepare('SELECT id, email, name, is_admin FROM users ORDER BY is_admin DESC, created_at').all().filter(canSignIn)
   .map(u => ({ id: u.id, name: u.is_admin ? `${u.email.includes('@') && u.email !== LOCAL ? u.email : u.name || 'You'} (admin)` : label(u), admin: !!u.is_admin }));
+/** people(), for someone who isn't the admin: only those who share at least one budget with them. */
+export const peopleFor = viewer => {
+  if (viewer.is_admin) return people();
+  const near = new Set(db.prepare('SELECT DISTINCT o.user_id FROM members m JOIN members o ON o.household_id = m.household_id WHERE m.user_id = ?').all(viewer.id).map(r => r.user_id));
+  return people().filter(p => near.has(p.id));
+};
 /** Adds a person. budget: 'new' (an empty budget of their own) or the id of a budget to share with them. */
 export function addPerson(name, budget, byAdminId, role = 'spender') {
   name = String(name || '').trim().slice(0, 40);

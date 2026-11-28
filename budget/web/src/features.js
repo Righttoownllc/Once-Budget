@@ -1,8 +1,8 @@
 // Helpers for the v0.4.0 features. Pure functions over the loaded data.
-import { paydaysBetween } from './paydays.js';
-import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst } from './budget.js';
-import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db } from './store.js';
-import { fmt } from './budget.js';
+import { paydaysBetween, paySchedules } from './paydays.js';
+import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, dataMemo } from './budget.js';
+import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db, atomically } from './store.js';
+import { fmt, monthLabel } from './budget.js';
 import { budgetId } from './platform.js';
 /** localStorage key for something that belongs to one budget (account ids, months seen). */
 export const perBudget = k => (budgetId() === 'main' ? k : `${k}.${budgetId()}`);
@@ -30,13 +30,19 @@ export function moneyCheck(data, month) {
   const cardDebt = data.accounts.filter(a => a.on_budget && a.type === 'credit' && !a.closed)
     .map(a => ({ a, uncovered: data.txs.filter(t => t.account_id === a.id && !t.transfer_id && !t.category_id && t.amount < 0 && isStart(t)).reduce((s, t) => s + t.amount, 0) }))
     .filter(x => x.uncovered < 0);
-  // Possible duplicates: same account, same amount, within a day, newest 60 days.
-  const recent = data.txs.filter(t => t.date >= addDays(today(), -60) && t.payee !== 'Starting balance').sort((a, b) => a.date.localeCompare(b.date));
+  // Possible duplicates: same account, same amount, same day or the next, newest 60 days. Not the two
+  // legs of one transfer, and not a pair marked "Not a duplicate" (household_prefs notdup:<id>:<id>).
+  const since = addDays(today(), -60);
+  const prefs = data.prefs || {};
+  const recent = data.txs.filter(t => t.date >= since && !t.deleted && t.payee !== 'Starting balance').sort((a, b) => a.date.localeCompare(b.date));
   const dups = [];
-  for (let i = 0; i < recent.length; i++) for (let j = i + 1; j < recent.length; j++) {
-    const a = recent[i], b = recent[j];
-    if (b.date > addDays(a.date, 1)) break;
-    if (a.account_id === b.account_id && a.amount === b.amount && a.transfer_id !== b.transfer_id) dups.push([a, b]);
+  for (let i = 0; i < recent.length; i++) {
+    const a = recent[i], dayAfter = addDays(a.date, 1);
+    for (let j = i + 1; j < recent.length; j++) {
+      const b = recent[j];
+      if (b.date > dayAfter) break;
+      if (a.account_id === b.account_id && a.amount === b.amount && !(a.transfer_id && a.transfer_id === b.transfer_id) && !prefs[notDupKey(a.id, b.id)]) dups.push([a, b]);
+    }
   }
   // Leftovers that no longer count: a "take from next month" bigger than what it still covers (its
   // overspending was deleted or covered another way). Ignored by the math; listed so it can be cleared.
@@ -45,6 +51,9 @@ export function moneyCheck(data, month) {
   const staleBorrow = recordedBorrow > v.borrowed_from_next ? { month: next, recorded: recordedBorrow, used: v.borrowed_from_next, extra: recordedBorrow - v.borrowed_from_next } : null;
   return { cash: v.cash, inCats, held, rta: v.ready_to_assign, unaccounted, overspent, payoffDebt, uncategorized, cardDebt, dups, staleBorrow, view: v };
 }
+
+/** household_prefs key marking two transactions as "Not a duplicate" (smaller id first). */
+export const notDupKey = (a, b) => 'notdup:' + (a < b ? a + ':' + b : b + ':' + a);
 
 // ---- 6. Spending pace ------------------------------------------------------
 export function pace(row, month) {
@@ -83,7 +92,34 @@ export function assignLikeLastMonth(data, month) {
 }
 
 // ---- 7. Net worth by month -------------------------------------------------
-export function netWorthSeries(data, monthsBack = 12) {
+/**
+ * The accounts net worth counts: those in it (household_prefs networth:<id> != '0'), and with
+ * `all`, also the open ones left out (hiddenFromNetWorth, exactly what the note counts; closed
+ * hidden accounts stay out). netWorthSeries and the recaps' starting-balance correction both use
+ * this, so the series and what's taken out of it always agree.
+ */
+export const netWorthAccounts = (data, { all = false } = {}) => new Set(data.accounts.filter(a => inNetWorth(data, a.id) || (all && !a.closed && !a.deleted)).map(a => a.id));
+/** Open accounts left out of net worth (the "N accounts hidden from net worth" note). */
+export const hiddenFromNetWorth = data => data.accounts.filter(a => !a.closed && !a.deleted && !inNetWorth(data, a.id));
+
+/** Payees that are bookkeeping, not purchases: opening balances and reconcile adjustments (recap purchase stats skip them). */
+export const NOT_PURCHASE = new Set(['Starting balance', 'Reconciliation adjustment']);
+
+/**
+ * Debt paid down in a period: what went onto every card and loan account (payments in, minus new
+ * spending on them), whether or not the account counts in net worth. Debts are negative, so a
+ * positive sum means less owed. Opening balances aren't payments; transactions left behind by a
+ * deleted account aren't counted; nothing dated after today counts ("so far" means so far).
+ * Used by the monthly and year recaps.
+ */
+export function debtPaidDown(data, inPeriod) {
+  const debt = new Set(data.accounts.filter(x => x.type === 'credit' || x.type === 'loan').map(x => x.id));
+  const now = today();
+  return data.txs.reduce((s, t) => (debt.has(t.account_id) && t.payee !== 'Starting balance' && t.date <= now && inPeriod(t) ? s + t.amount : s), 0);
+}
+
+/** Net worth at the end of each month. `all` also counts the open accounts left out of net worth. */
+export function netWorthSeries(data, monthsBack = 12, { all = false } = {}) {
   const end = ym();
   const months = [];
   for (let i = monthsBack - 1; i >= 0; i--) months.push(addMonths(end, -i));
@@ -91,7 +127,7 @@ export function netWorthSeries(data, monthsBack = 12) {
   const sorted = [...data.txs].sort((a, b) => a.date.localeCompare(b.date));
   let i = 0; let cash = 0, debt = 0;
   const isDebt = Object.fromEntries(data.accounts.map(a => [a.id, a.type === 'credit' || a.type === 'loan']));
-  const counted = new Set(data.accounts.filter(a => inNetWorth(data, a.id)).map(a => a.id));   // accounts left out of net worth don't count
+  const counted = netWorthAccounts(data, { all });   // accounts left out of net worth don't count (unless `all`)
   return months.map(m => {
     while (i < sorted.length && sorted[i].date.slice(0, 7) <= m) {
       const t = sorted[i++];
@@ -135,12 +171,21 @@ export const dueScheduled = (data, within = 3) => {
  * it twice is still one transaction, and an automatic post you undid isn't posted again by itself.
  */
 export const occurrenceId = (s, date = s.next_date) => `sch-${s.id}-${date}`;
-export async function postScheduled(s, date = s.next_date, auto = false) {
+/**
+ * Posted early (bills often come out a day or two before a holiday), it's dated today: that's when
+ * the money moved. On or after the due date it keeps the due date. Either way the occurrence id is
+ * the due date's, so Undo, "taken back" and "never the same occurrence twice" still hold.
+ */
+export const postDate = s => (s.next_date > today() ? today() : s.next_date);
+export async function postScheduled(s, date = postDate(s), auto = false) {
+  // "Add purchases" can't change schedules: refuse up front rather than write the transaction and
+  // then have the schedule write refused (half applied). autoPostDue already skips them.
+  if (!auto && !canChangeAll()) return null;
   const oid = occurrenceId(s, s.next_date);
   const own = beginBatch(`${auto ? 'Auto-posted' : 'Posted'} ${s.payee && s.payee !== 'Transfer' ? s.payee : 'scheduled transfer'} ${fmt(Math.abs(s.amount))}`);
   try {
     if (s.transfer_to) {
-      const transfer_id = uuid(); const a = Math.abs(s.amount);
+      const transfer_id = uuid(); const a = Math.round(Math.abs(s.amount));   // rounded once, so both legs match (an old 0.5 cent would round -1000 / +1001)
       // category_id on a transfer = loan payment from a category (outflow leg carries it)
       await put('transactions', { id: oid + '-a', account_id: s.account_id, date, amount: -a, memo: s.memo, transfer_id, payee: 'Transfer', category_id: s.category_id || null, cleared: 0, deleted: 0 });
       await put('transactions', { id: oid + '-b', account_id: s.transfer_to, date, amount: a, memo: s.memo, transfer_id, payee: 'Transfer', category_id: null, cleared: 0, deleted: 0 });
@@ -152,6 +197,59 @@ export async function postScheduled(s, date = s.next_date, auto = false) {
   return own;
 }
 export const skipScheduled = s => put('scheduled', { ...s, next_date: advance(s.next_date, s.frequency) });
+/**
+ * A bill entered by hand (Quick add) that looks like a scheduled one coming due: same sign, its due
+ * date within 3 days either side of the transaction's date, and the payee matches (ruleKey equal, or
+ * the shorter one, at least 3 letters, is whole words of the longer, in order: "Amazon" matches
+ * "Amazon Prime", "Amaz" or "co" don't) or the amount is exactly the same. Transfers aren't bills.
+ * Closest due date wins.
+ */
+const keyWords = k => k.split(/[^a-z0-9]+/).filter(Boolean);
+function payeeMatch(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length < 3) return false;
+  const sw = keyWords(short), lw = keyWords(long);
+  if (!sw.length) return false;
+  let i = 0;
+  for (const w of lw) if (w === sw[i]) i++;
+  return i === sw.length;
+}
+export function matchScheduled(data, tx, within = 3) {
+  if (!tx || !tx.amount || !tx.date) return null;
+  const key = ruleKey(tx.payee);
+  let best = null, bestGap = Infinity;
+  for (const s of data.scheduled || []) {
+    if (s.deleted || s.transfer_to || !s.amount || !s.next_date) continue;
+    if (Math.sign(s.amount) !== Math.sign(tx.amount)) continue;
+    const gap = Math.abs(daysFrom(s.next_date, tx.date));
+    if (gap > within) continue;
+    const sk = ruleKey(s.payee);
+    const payeeHit = payeeMatch(key, sk);
+    if (!payeeHit && s.amount !== tx.amount) continue;
+    if (gap < bestGap || (gap === bestGap && s.next_date < best.next_date)) { best = s; bestGap = gap; }
+  }
+  return best;
+}
+/**
+ * "That's the bill": save the transaction as entered and move the schedule past this occurrence, as
+ * one change (one Undo). It's saved with the occurrence id postScheduled uses (unless it already has
+ * one, e.g. a tap-to-pay capture's), so another device that hasn't synced yet and auto-posts the same
+ * occurrence makes the same row, not a second one. Undo then counts as "taken back": it stays in the
+ * Due list on its due date instead of being posted by itself (as Undo of an early Post does).
+ * Someone with a limited level in a shared budget ("Add purchases") can't change schedules, and a refused write inside a batch would leave the transaction saved without the schedule
+ * moved: for them this only saves the transaction (Quick add doesn't ask them the question at all).
+ */
+export async function saveAsBill(row, s) {
+  if (!canChangeAll()) return put('transactions', row);
+  beginBatch(`Paid ${s.payee || 'bill'} ${fmt(Math.abs(row.amount))} (scheduled bill)`);
+  try {
+    const saved = await put('transactions', { ...row, id: row.id || occurrenceId(s) });
+    await skipScheduled(s);
+    return saved;
+  } finally { endBatch(); }
+}
 /** True when this occurrence was posted and then taken back (Undo or delete): don't post it by itself again. */
 async function takenBack(s) {
   const oid = occurrenceId(s);
@@ -190,7 +288,18 @@ export function applyRules(rules, rawPayee) {
   return { payee: p, category_id: null, rule: null };
 }
 
-// ---- 11. Reconcile age -----------------------------------------------------
+// ---- 11. Reconcile ----------------------------------------------------------
+/**
+ * The transaction "Add adjustment" writes when reconciling. On an account with nothing in it yet the
+ * difference is where the account started, so it's recorded as its Starting balance (reports treat
+ * that as an opening balance, not income). Both are uncategorized, so the budget is the same either way.
+ * `txs` are the account's live (not deleted) transactions.
+ */
+export function reconcileAdjustment(account, txs, amount, date) {
+  const payee = txs.some(t => t.account_id === account.id && !t.deleted) ? 'Reconciliation adjustment' : 'Starting balance';
+  return { account_id: account.id, date, payee, category_id: null, memo: '', amount, cleared: 1 };
+}
+
 export function reconcileAge(acct) {
   if (!acct.reconciled_at) return null;
   return Math.floor((Date.now() - acct.reconciled_at) / 86400000);
@@ -388,26 +497,38 @@ export const setDefaultAccount = id => { try { id ? localStorage.setItem(DEF_KEY
  * FIFO: every on-budget outflow spends the oldest unspent inflow dollars. The age of a
  * purchase is how long those dollars sat in your accounts. We report the average age of
  * the last 10 purchases (YNAB's definition). Returns null until there's enough history.
+ * Cached per (transactions, accounts, as-of date): Budget, Reports, the recaps, milestones and badges
+ * all ask for it as the data changes, and share one result (see dataMemo). Treat it as read-only.
  */
+const aomMemo = new WeakMap();
 export function ageOfMoney(data, asOf = today()) {
+  const memo = dataMemo(aomMemo, [data.txs, data.accounts]);
+  if (!memo.has(asOf)) memo.set(asOf, computeAgeOfMoney(data, asOf));
+  return memo.get(asOf);
+}
+function computeAgeOfMoney(data, asOf) {
   const onBudget = new Set(data.accounts.filter(a => a.on_budget).map(a => a.id));
   // A starting balance that's a debt (what a card already owed when you added it) isn't spending:
   // counting it would use up your oldest money on paper and make real purchases look brand new.
   const txs = data.txs.filter(t => onBudget.has(t.account_id) && !t.transfer_id && t.date <= asOf && !(t.amount < 0 && t.payee === 'Starting balance'))
     .sort((a, b) => a.date.localeCompare(b.date) || a.updated_at - b.updated_at);
-  // Transfers to off-budget accounts (loan payments) are real outflows from the budget's view.
+  // Transfers to off-budget accounts (loan payments) are real outflows from the budget's view: an
+  // on-budget leg whose transfer has another leg off budget (legs looked up once, not per transfer).
+  const offLegs = transferLegsOffBudget(data.txs, onBudget);
   const loanPays = data.txs.filter(t => onBudget.has(t.account_id) && t.transfer_id && t.amount < 0 && t.date <= asOf &&
-    data.txs.some(x => x.transfer_id === t.transfer_id && x.id !== t.id && !onBudget.has(x.account_id)));
+    (offLegs.get(t.transfer_id) || []).some(id => id !== t.id));
   const all = txs.concat(loanPays).sort((a, b) => a.date.localeCompare(b.date));
   const inflows = [];   // queue of { date, left }
   const ages = [];      // age in days of each outflow, in order
+  const day = dayStamps();
   let qi = 0;
   for (const t of all) {
     if (t.amount > 0) { inflows.push({ date: t.date, left: t.amount }); continue; }
     let need = -t.amount, weighted = 0, used = 0;
+    const spent = day(t.date);
     while (need > 0 && qi < inflows.length) {
       const inf = inflows[qi]; const take = Math.min(need, inf.left);
-      weighted += take * daysBetween(inf.date, t.date); used += take; need -= take; inf.left -= take;
+      weighted += take * daysApart(day(inf.date), spent); used += take; need -= take; inf.left -= take;
       if (inf.left === 0) qi++;
     }
     if (used > 0) ages.push(weighted / used);
@@ -416,7 +537,25 @@ export function ageOfMoney(data, asOf = today()) {
   const last = ages.slice(-10);
   return { days: Math.round(last.reduce((s, a) => s + a, 0) / last.length), samples: last.length };
 }
-const daysBetween = (a, b) => Math.max(0, Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000));
+// transfer_id -> ids of its legs in off-budget accounts, built once per transactions array and set of
+// on-budget accounts (a Reports visit asks for six as-of dates).
+const offLegMemo = new WeakMap();
+function transferLegsOffBudget(txs, onBudget) {
+  const key = [...onBudget].sort().join(',');
+  let byKey = offLegMemo.get(txs);
+  if (!byKey) offLegMemo.set(txs, byKey = new Map());
+  let legs = byKey.get(key);
+  if (!legs) {
+    legs = new Map();
+    for (const x of txs) if (x.transfer_id && !onBudget.has(x.account_id)) { let l = legs.get(x.transfer_id); if (!l) legs.set(x.transfer_id, l = []); l.push(x.id); }
+    byKey.set(key, legs);
+  }
+  return legs;
+}
+// Local midnight of each date as a timestamp, worked out once per date (not twice per slice of money
+// spent). daysApart is the old daysBetween on those: whole days, rounded across a clock change.
+const dayStamps = () => { const seen = new Map(); return d => { let v = seen.get(d); if (v === undefined) seen.set(d, v = new Date(d + 'T00:00:00').getTime()); return v; }; };
+const daysApart = (a, b) => Math.max(0, Math.round((b - a) / 86400000));
 /** Age of money at the end of each of the last n months, for a trend. */
 export function ageOfMoneySeries(data, n = 6) {
   const out = [];
@@ -434,31 +573,97 @@ export const closedThrough = data => data.prefs?.closed_through || null;
 export const isClosedMonth = (data, month) => { const c = closedThrough(data); return !!c && month <= c; };
 export const isClosedDate = (data, date) => isClosedMonth(data, (date || '').slice(0, 7));
 
+// ---- Settings that hold ids -----------------------------------------------------------------
+// Every household_prefs key the app uses, and where account, category and scheduled ids sit in it, so
+// a copied budget (freshIds) re-points every one. A setting not listed here is copied unchanged, so a
+// new one that holds ids must be added (test/freshids.test.mjs checks every key used in src/ is here).
+//   key: the part after the prefix is an id ('id'), an account id then ':' and more ('id:rest'), or
+//        two ids joined by ':' ('pair', kept smaller first).
+//   value: 'id' (an id), 'ids' (JSON list of ids), 'catMap' (JSON object keyed by category id),
+//          or { fields: [...] } (JSON list of objects with ids in those fields; a field ending in [] is
+//          a list of ids). None of these: the setting holds no ids.
+const LIST = f => ({ fields: f });
+export const PREF_IDS = [
+  // Fixed keys.
+  { id: 'payoff_category_id', value: 'id' },
+  { id: 'debt:exclude', value: 'ids' },          // accounts left out of the debt plan
+  { id: 'reports:hide', value: 'ids' },          // accounts left out of Reports
+  { id: 'reports:piehide', value: 'ids' },       // categories left out of the spending chart
+  { id: 'roll_fund_order', value: 'ids' },       // cards, in the order the payoff money covers them
+  { id: 'refills', value: LIST(['cat', 'sid', 'to[]']) },   // refill reminders: category, scheduled bill, covered categories
+  { id: 'debt:extra' }, { id: 'debt:strategy' }, { id: 'debt:rollover' },
+  { id: 'setup:done' }, { id: 'closed_through' }, { id: 'rolled_through' }, { id: 'roll_card_overspending' },
+  { id: 'roll_fund_by_plan' }, { id: 'pay:schedule' }, { id: 'badges:init' },
+  { id: 'cards:seeded' },   // learned cards: the first-run pass from account names is done (captures.js)
+  // Prefixes (after the fixed keys: 'debt:extra' and the like are matched above).
+  { prefix: 'debt:', key: 'id' },               // a card or loan's rate and minimum
+  { prefix: 'networth:', key: 'id' },
+  { prefix: 'loanpay:', key: 'id' },
+  { prefix: 'loankind:', key: 'id' },
+  { prefix: 'icon:', key: 'id' },               // a category's icon
+  { prefix: 'csv:', key: 'id:rest' },           // csv:<account>:<file fingerprint>, a file already imported
+  { prefix: 'card:', value: 'id' },             // card:<last 4 digits> -> its account
+  { prefix: 'rolled:', value: 'catMap' },       // rolled:<month>, what the month-end roll moved per category
+  { prefix: 'covers:', value: LIST(['to', 'from']) },   // covers:<month>; from may also be 'rta' or 'next'
+  { prefix: 'borrow:', value: LIST(['cat']) },  // borrow:<month>
+  { prefix: 'notdup:', key: 'pair' },           // notdup:<tx id>:<tx id>, two transactions marked "Not a duplicate"
+  { prefix: 'capture:' },                       // a tap-to-pay purchase waiting to be logged (no ids)
+  { prefix: 'badge:' },                         // badges earned
+];
+/** The PREF_IDS entry for a key, or undefined if the key isn't known. */
+export const prefRule = k => PREF_IDS.find(r => r.id === k) || PREF_IDS.find(r => r.prefix && k.startsWith(r.prefix));
+
+/** A household_prefs row with every id in its key and value passed through `map` (see PREF_IDS). */
+export function remapPref(row, map) {
+  const rule = prefRule(row.id);
+  if (!rule) return { ...row };
+  let id = row.id, value = row.value;
+  if (rule.key) {
+    const rest = id.slice(rule.prefix.length);
+    if (rule.key === 'id') id = rule.prefix + map(rest);
+    else if (rule.key === 'pair') { const i = rest.indexOf(':'); id = i < 0 ? row.id : notDupKey(map(rest.slice(0, i)), map(rest.slice(i + 1))); }
+    else { const i = rest.indexOf(':'); id = i < 0 ? rule.prefix + map(rest) : rule.prefix + map(rest.slice(0, i)) + rest.slice(i); }
+  }
+  const json = fn => { try { const v = JSON.parse(value || 'null'); return v == null ? value : JSON.stringify(fn(v)); } catch { return value; } };
+  if (rule.value === 'id') value = value && map(value);
+  else if (rule.value === 'ids') value = json(v => (Array.isArray(v) ? v.map(map) : v));
+  else if (rule.value === 'catMap') value = json(v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [map(k), x])) : v));
+  else if (rule.value?.fields) value = json(v => (Array.isArray(v) ? v.map(x => {
+    if (!x || typeof x !== 'object') return x;
+    const o = { ...x };
+    for (const f of rule.value.fields) {
+      const list = f.endsWith('[]'), k = list ? f.slice(0, -2) : f;
+      if (o[k] == null) continue;
+      o[k] = list ? (Array.isArray(o[k]) ? o[k].map(map) : o[k]) : map(o[k]);
+    }
+    return o;
+  }) : v));
+  return { ...row, id, value };
+}
+
 /**
  * A copy of exported data with every id replaced and every reference re-pointed: groups,
- * categories, accounts, transfers and splits, scheduled items, rules, card memory, the payoff category
- * and debt-plan settings. Used when
- * importing a backup into a different budget, so the copy is independent of the original.
+ * categories, accounts, transfers and splits, scheduled items, rules, and every setting that names an
+ * account, category or scheduled item (PREF_IDS). Used when importing a backup into a different
+ * budget, so the copy is independent of the original.
  */
 export function freshIds(data) {
   const map = {};
   const nid = old => (old && old !== HOLD && old !== BORROW ? (map[old] ||= uuid()) : old);
+  // Settings re-point only ids of rows in the backup (so 'rta', 'next' and the like stay as they are).
+  const rowIds = new Set();
+  for (const [t, rows] of Object.entries(data || {})) if (t !== 'household_prefs') for (const r of rows || []) if (r.id) rowIds.add(r.id);
+  const pid = old => (typeof old === 'string' && rowIds.has(old) ? nid(old) : old);
   const out = {};
   for (const [t, rows] of Object.entries(data || {})) {
+    if (t === 'household_prefs') continue;
     out[t] = (rows || []).map(r => {
-      if (t === 'household_prefs') {
-        // Settings that point at an account or category follow it to its new id.
-        if (r.id.startsWith('card:') || r.id === 'payoff_category_id') return { ...r, value: nid(r.value) };
-        if (r.id === 'debt:exclude' || r.id === 'reports:hide' || r.id === 'reports:piehide') { let ids = []; try { ids = JSON.parse(r.value || '[]'); } catch {} return { ...r, value: JSON.stringify(ids.map(nid)) }; }
-        if (r.id.startsWith('icon:')) return { ...r, id: 'icon:' + nid(r.id.slice(5)) };
-        if (/^debt:/.test(r.id) && !['debt:extra', 'debt:strategy', 'debt:exclude'].includes(r.id)) return { ...r, id: 'debt:' + nid(r.id.slice(5)) };
-        return { ...r };
-      }
       const c = { ...r, id: nid(r.id) };
       for (const k of ['group_id', 'category_id', 'account_id', 'transfer_id', 'split_id', 'transfer_to']) if (c[k]) c[k] = nid(c[k]);
       return c;
     });
   }
+  if (data && 'household_prefs' in data) out.household_prefs = (data.household_prefs || []).map(r => remapPref(r, pid));
   return out;
 }
 
@@ -477,14 +682,10 @@ export const rollSettings = data => ({
 /** What would roll for one month: [{ id, name, amount, assigned }] (amount = card share of the shortfall). */
 export function rollMoves(data, month, payoffId) {
   const v = monthView(data, month);
-  const cards = new Set(data.accounts.filter(a => a.type === 'credit' && a.on_budget).map(a => a.id));
-  const cardOut = {};
-  for (const t of data.txs) if (t.date.slice(0, 7) === month && cards.has(t.account_id) && t.category_id && t.amount < 0 && !t.transfer_id)
-    cardOut[t.category_id] = (cardOut[t.category_id] || 0) - t.amount;
   const moves = [];
   for (const g of v.groups) for (const r of g.rows) {
     if (r.id === payoffId || r.id === HOLD || r.available >= 0) continue;   // income categories aren't in v.groups
-    const amount = Math.min(-r.available, cardOut[r.id] || 0);
+    const amount = overspendByAccount(data, month, r.id, r.available).card;   // card debt left in its ledger
     if (amount > 0) moves.push({ id: r.id, name: r.name, amount, assigned: r.assigned });
   }
   return moves;
@@ -492,7 +693,7 @@ export function rollMoves(data, month, payoffId) {
 
 /** Months from..through, each computed on the result of the previous ones: [{ month, moves, total, payoffAssigned }]. */
 export function planRoll(data, from, through, payoffId) {
-  const d = { ...data, months: [...data.months] };
+  const d = { ...data };
   const plan = [];
   for (let m = from; m && m <= through; m = addMonths(m, 1)) {
     const moves = rollMoves(d, m, payoffId);
@@ -500,24 +701,45 @@ export function planRoll(data, from, through, payoffId) {
     const total = moves.reduce((s, x) => s + x.amount, 0);
     const pay = monthView(d, m).groups.flatMap(g => g.rows).find(r => r.id === payoffId);
     plan.push({ month: m, moves, total, payoffAssigned: (pay?.assigned || 0) - total });
-    for (const x of moves) d.months.push({ category_id: x.id, month: m, assigned: x.amount, deleted: 0 });
-    d.months.push({ category_id: payoffId, month: m, assigned: -total, deleted: 0 });
+    // New arrays and objects each month, never changed in place: overspendLedger caches by identity.
+    d.months = [...d.months, ...moves.map(x => ({ category_id: x.id, month: m, assigned: x.amount, deleted: 0 })), { category_id: payoffId, month: m, assigned: -total, deleted: 0 }];
+    d.prefs = { ...d.prefs, [rollKey(m)]: mergeRolled(d.prefs?.[rollKey(m)], moves) };   // as applyRoll records it
   }
   return { plan, after: d };
 }
 
 export const rollLabel = (total, payoffName, month) => `Rolled ${fmt(total)} overspending → ${payoffName} (${month})`;
 
-/** Applies a plan: one history batch per month. Allowed in closed months (it's a system adjustment). */
+/** household_prefs 'rolled:<month>': { categoryId: cents } that month's roll moved out of each category. */
+export const rollKey = month => 'rolled:' + month;
+/** A month's roll record with more moves added to it (a second roll of the same month adds, never replaces). */
+export function mergeRolled(prev, moves) {
+  let rec = {}; try { rec = JSON.parse(prev || '{}') || {}; } catch {}
+  for (const x of moves) rec[x.id] = (rec[x.id] || 0) + x.amount;
+  return JSON.stringify(rec);
+}
+
+/**
+ * Applies a plan: one history batch per month. Allowed in closed months (it's a system adjustment).
+ * Each month is all or nothing: one database transaction (atomically) holds rolled_through, the roll
+ * record and every assignment, with their history and outbox rows, so a reload or app kill part way
+ * leaves that month either fully rolled or not rolled at all. rolled_through is outside the batch
+ * (undoing a roll doesn't make it run again); the roll record (merged with any earlier one for that
+ * month, read fresh from the database) is in it, so Undo removes it with the assignments.
+ */
 export async function applyRoll(plan, payoffId, payoffName) {
   for (const p of plan) {
-    beginBatch(rollLabel(p.total, payoffName, p.month));
-    try {
-      for (const x of p.moves) await assign(x.id, p.month, x.assigned + x.amount);
-      await assign(payoffId, p.month, p.payoffAssigned);
-      // What left each category, for card coverage. In the batch, so Undo removes it with the roll.
-      await setPref('rolled:' + p.month, JSON.stringify(Object.fromEntries(p.moves.map(x => [x.id, x.amount]))));
-    } finally { endBatch(); }
+    await atomically(async () => {
+      await setPref('rolled_through', p.month);
+      beginBatch(rollLabel(p.total, payoffName, p.month));
+      try {
+        const prev = await db.household_prefs.get(rollKey(p.month));
+        // What left each category, for the ledger and card coverage.
+        await setPref(rollKey(p.month), mergeRolled(prev && !prev.deleted ? prev.value : null, p.moves));
+        for (const x of p.moves) await assign(x.id, p.month, x.assigned + x.amount);
+        await assign(payoffId, p.month, p.payoffAssigned);
+      } finally { endBatch(); }
+    });
   }
 }
 
@@ -531,7 +753,14 @@ export function firstCardMonth(data) {
  * Runs any rolls that are due: every ended month after rolled_through (or up to a closed month).
  * Returns { rolled, notice, after } where after is the data as it will be once the writes land.
  */
-export async function autoRoll(data) {
+// One roll at a time on this page, and never again for months a roll here already did (the data a
+// later caller passes may not show the new rolled_through yet).
+let rolling = null, rolledHere = null;
+export function autoRoll(data) {
+  if (!rolling) rolling = runAutoRoll(data).finally(() => { rolling = null; });
+  return rolling;
+}
+async function runAutoRoll(data) {
   if (!canChangeAll()) return { rolled: 0, after: data };
   const s = rollSettings(data);
   if (!s.on) return { rolled: 0, after: data };
@@ -543,11 +772,13 @@ export async function autoRoll(data) {
   const closed = data.prefs?.closed_through || null;
   let through = addMonths(ym(), -1);
   if (closed && closed > through && closed <= ym()) through = closed;
-  if (s.through && s.through >= through) return { rolled: 0, after: data };
-  const from = s.through ? addMonths(s.through, 1) : through;
+  const done = [s.through, rolledHere].filter(Boolean).sort().pop() || null;
+  if (done && done >= through) return { rolled: 0, after: data };
+  const from = done ? addMonths(done, 1) : through;
   const { plan, after } = planRoll(data, from, through, s.payoff);
   await applyRoll(plan, s.payoff, payoff.name);
   await setPref('rolled_through', through);   // outside the batches: undoing a roll doesn't make it run again
+  rolledHere = through;
   return { rolled: plan.reduce((t, p) => t + p.total, 0), after, plan };
 }
 
@@ -663,32 +894,182 @@ export function planCheck(data, month) {
 }
 
 // ---- Covering overspending ---------------------------------------------------
+const DAY_MS = 864e5;
+/** Whole days from a to b (YYYY-MM-DD). */
+export const daysFrom = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / DAY_MS);
+/** The next payday from today, within about two months: { date, label } or null. */
+export function nextPayday(data, t0 = today()) {
+  return paydaysBetween(data, t0, addDays(t0, 62))[0] || null;
+}
+
 /**
- * Categories that can spare money this month, best first: no target and no bills (0), then ones that
- * keep enough for their monthly target or the bills still due this month (1), then savings goals (2).
- * [{ id, name, group_name, assigned, available, spare, tier, keeps, why }]
+ * Where money to cover overspending in `month` can come from. Every category with money available
+ * (not the payoff category, HOLD, or the ones in `exclude`) is split into:
+ *  - free: what's above the money it keeps, if any;
+ *  - set-aside items: the money it keeps, each with what it's for and when it's needed. Scheduled bills
+ *    from today through the end of next month, earliest first, capped at what's available; a monthly
+ *    target with no bill keeps its unspent target, used day to day until the next payday;
+ *  - savings goals (a target by a date): all of their money, listed last.
+ * With paydays set, a set-aside item needed by the next payday is 'before' (day-to-day money always
+ * is), anything later 'after' (it can be refilled from the pay first). Without paydays, bucket is null.
+ * Returns { current, payday, hasPaydays, free, items, before, after, goals }; current: month is this month
+ * (otherwise payday is null, hasPaydays false and every bucket null).
+ *   free:  [{ id, name, amount, available, split }]: categories with nothing kept first, then the free
+ *          part of split ones; each largest first.
+ *   items: [{ id, name, kind: 'bill'|'daytoday', amount, available, bill, due, payee, sid, occ, keptBefore,
+ *          free, bucket }]: by due date (day-to-day last without paydays); ties larger first.
+ *   goals: [{ id, name, amount, target, goal_date }], largest first.
  */
-export function spareCategories(data, month, v = monthView(data, month)) {
+export function coverSources(data, month, v = monthView(data, month), { exclude = [], t0 = today() } = {}) {
   const payoffId = data.prefs?.payoff_category_id || null;
-  const end = month + '-31';
+  // Paydays only mean something for the month we're in: for any other month (a past one from its
+  // review, say) the list is the plain dated one, and the "Set your paydays" hint stays away too.
+  const current = month === t0.slice(0, 7);
+  const hasPaydays = current && paySchedules(data).length > 0;
+  const payday = current ? nextPayday(data, t0) : null;
+  const end = addMonths(t0.slice(0, 7), 1) + '-31';
   const bills = {};
-  for (const o of scheduleOccurrences(data, end)) if (o.date.slice(0, 7) === month && o.s.category_id && o.s.amount < 0) bills[o.s.category_id] = (bills[o.s.category_id] || 0) - o.s.amount;
-  const out = [];
-  for (const g of v.groups) for (const r of g.rows) {
-    if (r.available <= 0 || r.id === payoffId) continue;
-    const goal = r.target > 0 && r.goal_type === 'by_date';
-    const plan = r.target > 0 && !goal ? Math.max(0, r.target + Math.min(0, r.activity)) : 0;   // target not yet spent
-    const due = bills[r.id] || 0;
-    const keeps = Math.max(plan, due);
-    const spare = r.available - keeps;
-    if (spare <= 0) continue;
-    out.push({ ...r, spare, keeps, tier: goal ? 2 : keeps ? 1 : 0, why: goal ? 'savings goal' : keeps ? `keeps ${fmt(keeps)} for ${due >= plan ? 'bills due' : 'its target'}` : '' });
+  for (const o of scheduleOccurrences(data, end)) {
+    if (o.date < t0 || !o.s.category_id || !(o.s.amount < 0)) continue;
+    // occ: the occurrence's own date (an overdue one counts as today), to know when it has posted.
+    (bills[o.s.category_id] ||= []).push({ due: o.date, bill: -o.s.amount, payee: o.s.payee || '', sid: o.s.id, occ: o.next ? o.s.next_date : o.date });
   }
-  return out.sort((a, b) => a.tier - b.tier || b.spare - a.spare);
+  const free = [], items = [], goals = [];
+  for (const g of v.groups) for (const r of g.rows) {
+    if (r.available <= 0 || r.id === payoffId || r.id === HOLD || exclude.includes(r.id)) continue;
+    if (r.target > 0 && r.goal_type === 'by_date') { goals.push({ id: r.id, name: r.name, amount: r.available, target: r.target, goal_date: r.goal_date || null }); continue; }
+    let left = r.available, kept = 0;
+    const mine = [];
+    const list = (bills[r.id] || []).sort((a, b) => a.due.localeCompare(b.due) || b.bill - a.bill);
+    if (list.length) {
+      for (const b of list) {
+        if (left <= 0) break;
+        const amount = Math.min(left, b.bill);
+        mine.push({ id: r.id, name: r.name, kind: 'bill', amount, available: r.available, keptBefore: kept, ...b });
+        left -= amount; kept += amount;
+      }
+    } else if (r.target > 0) {
+      const plan = Math.max(0, r.target + Math.min(0, r.activity));   // the target not yet spent this month
+      const amount = Math.min(left, plan);
+      if (amount > 0) { mine.push({ id: r.id, name: r.name, kind: 'daytoday', amount, available: r.available, keptBefore: 0, bill: plan, due: payday ? payday.date : null }); left -= amount; kept += amount; }
+    }
+    for (const x of mine) items.push({ ...x, free: left, bucket: !payday ? null : x.kind === 'daytoday' || x.due <= payday.date ? 'before' : 'after' });
+    if (left > 0) free.push({ id: r.id, name: r.name, amount: left, available: r.available, split: kept > 0 });
+  }
+  free.sort((a, b) => a.split - b.split || b.amount - a.amount);
+  const byDue = (a, b) => (a.due && b.due ? a.due.localeCompare(b.due) : a.due ? -1 : b.due ? 1 : 0) || b.amount - a.amount;
+  items.sort(byDue);
+  goals.sort((a, b) => b.amount - a.amount);
+  return { current, payday, hasPaydays, free, items, before: items.filter(x => x.bucket === 'before'), after: items.filter(x => x.bucket === 'after'), goals };
+}
+
+/**
+ * The suggested way to cover `left`: free money first (Ready to Assign, then the free list as given),
+ * each taken whole, the last one partly. If that's not enough, all of it plus the after-payday bill
+ * with the latest due date. Otherwise null.
+ * Returns { parts: [{ src, name, amount, free?: true, item? }], total, item (the set-aside item used, or null) }.
+ */
+export function suggestCover(src, left, rta = 0) {
+  if (!(left > 0)) return null;
+  const pool = [...(rta > 0 ? [{ src: 'rta', name: 'Ready to assign', have: rta, free: true }] : []),
+    ...src.free.map(f => ({ src: f.id, name: f.name, have: f.amount, free: true, split: f.split }))];
+  const take = list => {
+    const parts = []; let need = left;
+    for (const p of list) { if (need <= 0) break; const amount = Math.min(p.have, need); if (amount > 0) { const { have, ...rest } = p; parts.push({ ...rest, amount }); need -= amount; } }
+    return { parts, total: left - need, need };
+  };
+  const a = take(pool);
+  if (a.need <= 0) return { parts: a.parts, total: a.total, item: null };
+  const late = [...src.after].sort((x, y) => y.due.localeCompare(x.due) || y.amount - x.amount)[0];
+  if (!late) return null;
+  const b = take([...pool, { src: late.id, name: late.name, have: late.amount, item: late }]);
+  return b.need <= 0 ? { parts: b.parts, total: b.total, item: late } : null;
+}
+
+/**
+ * How short a set-aside item's bill (or day-to-day money) is after taking `take` from its category:
+ * the category's money goes to its earlier bills first.
+ */
+export function shortAfter(item, take) {
+  const after = item.available - take;
+  return Math.max(0, item.bill - Math.max(0, Math.min(item.bill, after - item.keptBefore)));
+}
+
+/**
+ * What a confirm step for taking set-aside money from `item`'s category shows, given the parts of the
+ * cover (a suggested mix, or just the item): catTake = all that leaves the category (its free part
+ * too: the title and the box use this), freePart and keptPart (the money kept for the bill), others =
+ * the other sources (all free), covered = the whole cover.
+ */
+export function confirmTakes(item, parts) {
+  const mine = parts.filter(p => p.src === item.id);
+  const catTake = mine.reduce((s, p) => s + p.amount, 0);
+  const keptPart = mine.filter(p => p.item || !p.free).reduce((s, p) => s + p.amount, 0);
+  const freePart = catTake - keptPart;
+  const others = parts.filter(p => p.src !== item.id);
+  return { catTake, keptPart, freePart, others, covered: parts.reduce((s, p) => s + p.amount, 0) };
+}
+
+/**
+ * The toast after a cover: "Covered Groceries from Dining out, Fun money and Car insurance." Up to three
+ * sources by name, more as "from 4 places". `then`: a sentence to add (the refill reminder).
+ */
+export function coverToast(what, names, then = '') {
+  const u = names.filter((n, i, a) => n && a.indexOf(n) === i);
+  const from = !u.length ? '' : u.length > 3 ? ` from ${u.length} places` : ` from ${u.length < 2 ? u[0] : `${u.slice(0, -1).join(', ')} and ${u[u.length - 1]}`}`;
+  return `Covered ${what}${from}.${then ? ' ' + then : ''}`;
 }
 
 /** Next month's money already used to cover this month's overspending (cents, positive). */
 export const borrowedFromNext = (data, month) => monthView(data, month).borrowed_from_next;   // only what still counts (a stale borrow is dropped)
+
+// A copy of data with one assignment or pref changed, as it will be once the write lands.
+const withAssign = (d, category_id, month, assigned) => ({ ...d, months: [...d.months.filter(b => !(b.category_id === category_id && b.month === month)), { category_id, month, assigned, deleted: 0 }] });
+const withPref = (d, k, v) => ({ ...d, prefs: { ...d.prefs, [k]: String(v) } });
+
+/**
+ * The writes of one cover, with no history batch of its own. Returns { used, took, data } where data
+ * is `data` as it will be after the writes (so a following cover reads the right amounts).
+ */
+async function coverWrite(data, month, ids, src, amount, caps) {
+  // A closed month's assignments are locked: covering never writes into one (the month-end roll of card
+  // overspending is separate, autoRoll, and allowed there by design).
+  if (isClosedMonth(data, month)) throw new Error(`${monthLabel(month)} is closed`);
+  let d = data;
+  const A = async (cat, m, val) => { await assign(cat, m, val); d = withAssign(d, cat, m, val); };
+  const S = async (k, val) => { await setPref(k, val); d = withPref(d, k, val); };
+  const v = monthView(data, month);
+  const rows = v.groups.flatMap(g => g.rows);
+  let left = amount;
+  const took = [];
+  for (const id of ids) {
+    const r = rows.find(x => x.id === id);
+    if (!r || r.available >= 0 || left <= 0) continue;
+    const take = Math.min(left, -r.available, caps ? caps[r.id] ?? 0 : Infinity);
+    if (take <= 0) continue;
+    await A(r.id, month, r.assigned + take);
+    // A cash-part cover (caps) is marked so the ledger knows it paid cash, not the card part; with the
+    // category's assigned right after it, so lowering the assignment later takes it back (overspendLedger).
+    took.push({ cat: r.id, amount: take, ...(caps ? { part: 'cash', assignedAfter: r.assigned + take } : {}) });
+    left -= take;
+  }
+  const used = amount - left;
+  if (src === 'next') {
+    // The borrow itself (what the math uses), and what it covered (so it can be shown until repaid).
+    const kept = borrowItems(data, month).items.filter(x => x.owed > 0).map(keepBorrow);
+    await A(BORROW, addMonths(month, 1), -(borrowedFromNext(data, month) + used));
+    // The borrow log tracks only what's owed to next month (it shrinks as later income repays it).
+    await S(borrowKey(month), JSON.stringify([...kept, ...took.map(t => ({ cat: t.cat, amount: t.amount, date: today() }))]));
+  }
+  else if (src !== 'rta') { const s = rows.find(x => x.id === src); await A(src, month, s.assigned - used); }
+  if (took.length) {
+    // Where each cover came from ('next' too), so both categories can say so and link to each other.
+    // The ledger reads cash-part covers from here only: a repaid borrow still covered what it covered.
+    let log = []; try { log = JSON.parse(data.prefs?.[coverKey(month)] || '[]'); } catch {}
+    await S(coverKey(month), JSON.stringify([...log, ...took.map(({ cat, ...t }) => ({ to: cat, from: src, ...t, date: today() }))].slice(-60)));
+  }
+  return { used, took, data: d };
+}
 
 /**
  * Covers `amount` of the overspending in categories `ids` (in order), paid from `src`: 'rta' (Ready to
@@ -696,36 +1077,106 @@ export const borrowedFromNext = (data, month) => monthView(data, month).borrowed
  * for covering only the cash part. One history batch, so Undo puts it back.
  */
 export async function coverFrom(data, month, ids, src, amount, label, caps = null) {
-  const v = monthView(data, month);
-  const rows = v.groups.flatMap(g => g.rows);
   beginBatch(label);
-  try {
-    let left = amount;
-    const took = [];
-    for (const id of ids) {
-      const r = rows.find(x => x.id === id);
-      if (!r || r.available >= 0 || left <= 0) continue;
-      const take = Math.min(left, -r.available, caps ? caps[r.id] ?? 0 : Infinity);
-      if (take <= 0) continue;
-      await assign(r.id, month, r.assigned + take);
-      took.push({ cat: r.id, amount: take });
-      left -= take;
-    }
-    const used = amount - left;
-    if (src === 'next') {
-      // The borrow itself (what the math uses), and what it covered (so it can be shown until repaid).
-      const kept = borrowItems(data, month).items.filter(x => x.owed > 0).map(x => ({ cat: x.cat, amount: x.owed, date: x.date }));
-      await assign(BORROW, addMonths(month, 1), -(borrowedFromNext(data, month) + used));
-      await setPref(borrowKey(month), JSON.stringify([...kept, ...took.map(t => ({ ...t, date: today() }))]));
-    }
-    else if (src !== 'rta') { const s = rows.find(x => x.id === src); await assign(src, month, s.assigned - used); }
-    if (src !== 'next' && took.length) {
-      // Where each cover came from, so both categories can say so and link to each other.
-      let log = []; try { log = JSON.parse(data.prefs?.[coverKey(month)] || '[]'); } catch {}
-      await setPref(coverKey(month), JSON.stringify([...log, ...took.map(t => ({ to: t.cat, from: src, amount: t.amount, date: today() }))].slice(-60)));
-    }
-    return used;
-  } finally { endBatch(); }
+  try { return (await coverWrite(data, month, ids, src, amount, caps)).used; } finally { endBatch(); }
+}
+
+/**
+ * Covers from several sources in turn (parts: [{ src, amount }], in order), as one change: one history
+ * batch (one Undo) in one database transaction (all of it lands or none). Each part writes what
+ * coverFrom would, on the amounts left by the parts before it; caps are shared across the parts.
+ * refills: reminder entries to add to the 'refills' pref in the same change (Undo removes them too).
+ * Returns the total covered.
+ */
+export async function coverFromMany(data, month, ids, parts, label, caps = null, { refills = [] } = {}) {
+  return atomically(async () => {
+    beginBatch(label);
+    try {
+      let d = data, used = 0;
+      const capLeft = caps ? { ...caps } : null;
+      for (const p of parts) {
+        if (!(p.amount > 0)) continue;
+        const r = await coverWrite(d, month, ids, p.src, p.amount, capLeft);
+        d = r.data; used += r.used;
+        if (capLeft) for (const t of r.took) capLeft[t.cat] -= t.amount;
+      }
+      if (refills.length) {
+        let list = liveRefills(d).map(storedRefill);
+        for (const e of refills) list = mergeRefill(list, e);
+        await setPref(REFILL_KEY, JSON.stringify(list));
+      }
+      return used;
+    } finally { endBatch(); }
+  });
+}
+
+// ---- Refill reminders ---------------------------------------------------------------
+/**
+ * household_prefs 'refills': [{ id, cat, amount, by (the bill's date), payday, created, bill (the bill's
+ * amount), sid, occ (the scheduled bill and its occurrence), to: [categories it covered], covered? (what was
+ * first taken, once a partial refill has made amount smaller) }]: money taken
+ * from a bill that's due after payday, to put back on payday. One entry per category and bill date.
+ */
+export const REFILL_KEY = 'refills';
+export function readRefills(data) {
+  try { const l = JSON.parse(data.prefs?.[REFILL_KEY] || '[]'); return Array.isArray(l) ? l.filter(e => e && e.cat && e.amount > 0) : []; } catch { return []; }
+}
+/** Adds an entry: one with the same category and bill date grows instead. */
+export function mergeRefill(list, e) {
+  const same = list.find(x => x.cat === e.cat && x.by === e.by);
+  if (!same) return [...list, e];
+  return list.map(x => (x === same ? { ...x, amount: x.amount + e.amount, covered: (x.covered ?? x.amount) + (e.covered ?? e.amount), created: e.created || x.created, payday: [x.payday, e.payday].filter(Boolean).sort()[0] || null, to: [...new Set([...(x.to || []), ...(e.to || [])])] } : x));
+}
+/**
+ * The entries that still matter, each with need (what's still to put back today): an entry goes once
+ * its bill date has passed, the bill has posted (or was skipped), or the category has enough for the
+ * bill again. need = the entry's amount, or less if the category was partly refilled some other way.
+ */
+const refillCache = new WeakMap();
+export function liveRefills(data, t0 = today()) {
+  if (!data.prefs?.[REFILL_KEY]) return [];
+  const hit = refillCache.get(data);
+  if (hit && hit.t0 === t0 && hit.raw === data.prefs[REFILL_KEY]) return hit.out;
+  const out = refillsNow(data, t0);
+  refillCache.set(data, { t0, raw: data.prefs[REFILL_KEY], out });
+  return out;
+}
+function refillsNow(data, t0) {
+  const m = t0.slice(0, 7);
+  const rows = monthView(data, m).groups.flatMap(g => g.rows);
+  const out = [];
+  for (const e of readRefills(data)) {
+    if (e.by && e.by < t0) continue;
+    const r = rows.find(x => x.id === e.cat); if (!r) continue;
+    if (e.sid) { const s = data.scheduled.find(x => x.id === e.sid); if (!s || (e.occ && s.next_date > e.occ)) continue; }
+    const need = e.bill > 0 ? Math.min(e.amount, e.bill - r.available) : e.amount;
+    if (need <= 0) continue;
+    out.push({ ...e, need, name: r.name, available: r.available });
+  }
+  return out;
+}
+const storedRefill = ({ need, name, available, ...e }) => e;
+/**
+ * Puts a reminder's money back from Ready to Assign (this month), as much as there is: one change.
+ * The entry shrinks by what went in, or goes. Returns { gave, missing }.
+ */
+export async function refillFrom(data, entry, t0 = today()) {
+  const m = t0.slice(0, 7);
+  const v = monthView(data, m);
+  const r = v.groups.flatMap(g => g.rows).find(x => x.id === entry.cat);
+  const live = liveRefills(data, t0);
+  const e = live.find(x => x.id === entry.id) || entry;
+  const gave = Math.max(0, Math.min(e.need ?? e.amount, v.ready_to_assign));
+  if (!r || gave <= 0) return { gave: 0, missing: e.need ?? e.amount };
+  const rest = live.map(x => (x.id === e.id ? { ...x, amount: x.need - gave, covered: x.covered ?? x.amount } : x)).filter(x => x.amount > 0).map(storedRefill);
+  await atomically(async () => {
+    beginBatch(`Refilled ${fmt(gave)} into ${r.name}`);
+    try {
+      await assign(r.id, m, r.assigned + gave);
+      await setPref(REFILL_KEY, JSON.stringify(rest));
+    } finally { endBatch(); }
+  });
+  return { gave, missing: (e.need ?? e.amount) - gave };
 }
 
 /**
@@ -749,13 +1200,13 @@ export function spendSplit(data, month, catId) {
 
 /**
  * The card part of a category's overspending this month (what would roll to the payoff category at
- * month end), or 0 when rolling is off, the month has ended, or it's the payoff category itself.
+ * month end: the card debt left in its ledger, see overspendLedger in budget.js), or 0 when
+ * rolling is off, the month has ended, or it's the payoff category itself.
  */
 export function cardPartOfOverspend(data, month, row) {
   const s = rollSettings(data);
   if (!s.on || !s.payoff || row.id === s.payoff || row.available >= 0 || month < ym()) return 0;
-  const onCards = spendSplit(data, month, row.id).cards.filter(c => data.accounts.find(a => a.id === c.id)?.on_budget).reduce((t, c) => t + c.amount, 0);
-  return Math.min(-row.available, onCards);
+  return overspendByAccount(data, month, row.id, row.available).card;
 }
 
 /** Clears the part of a "take from next month" that no longer covers anything. */
@@ -764,13 +1215,15 @@ export async function clearStaleBorrow(sb, data) {
   beginBatch(`Cleared a leftover ${fmt(sb.extra)} taken from next month`);
   try {
     await assign(BORROW, sb.month, -sb.used);
-    if (data) await setPref(borrowKey(month), JSON.stringify(borrowItems(data, month).items.filter(x => x.owed > 0).map(x => ({ cat: x.cat, amount: x.owed, date: x.date }))));
+    if (data) await setPref(borrowKey(month), JSON.stringify(borrowItems(data, month).items.filter(x => x.owed > 0).map(keepBorrow)));
   } finally { endBatch(); }
 }
 
 // ---- Money borrowed from next month ------------------------------------------
 /** The record of what a month's borrows from the next month covered: household_prefs "borrow:<month>". */
 export const borrowKey = month => 'borrow:' + month;
+/** A borrow item as it's written back to the log: what's still owed. */
+const keepBorrow = x => ({ cat: x.cat, amount: x.owed, date: x.date });
 /**
  * What `month` borrowed from the next month, and what for: { owed, items: [{ cat, name, date, amount,
  * owed }] }. owed is what still counts (money that came in later has paid the oldest back first). Borrows
@@ -796,17 +1249,22 @@ export async function undoBorrow(data, month, item) {
   try {
     if (row) await assign(row.id, month, row.assigned - item.owed);
     await assign(BORROW, addMonths(month, 1), -(v.borrowed_from_next - item.owed));
-    await setPref(borrowKey(month), JSON.stringify(items.filter(x => x !== items.find(y => y.cat === item.cat && y.date === item.date)).filter(x => x.owed > 0 && x.cat).map(x => ({ cat: x.cat, amount: x.owed, date: x.date }))));
+    await setPref(borrowKey(month), JSON.stringify(items.filter(x => x !== items.find(y => y.cat === item.cat && y.date === item.date)).filter(x => x.owed > 0 && x.cat).map(keepBorrow)));
   } finally { endBatch(); }
 }
 
 // ---- Where covers came from ------------------------------------------------------
-/** household_prefs "covers:<month>": [{ to, from ('rta' or a category id), amount, date }], newest last. */
+/**
+ * household_prefs "covers:<month>": [{ to, from ('rta', 'next' or a category id), amount, date, part?, assignedAfter? }],
+ * newest last. part 'cash' (with `to`'s assigned right after it) marks a cover of only the cash part.
+ */
 export const coverKey = month => 'covers:' + month;
 /** This month's covers into and out of a category: { got: [...], gave: [...] } (newest first). */
 export function coverNotes(data, month, catId) {
   let log = []; try { log = JSON.parse(data.prefs?.[coverKey(month)] || '[]'); } catch {}
-  const name = id => (id === 'rta' ? 'Ready to assign' : data.categories.find(c => c.id === id)?.name || 'a deleted category');
+  const name = id => (id === 'rta' ? 'Ready to assign'
+    : id === 'next' ? new Date(addMonths(month, 1) + '-15').toLocaleString(undefined, { month: 'long' }) + "'s money"
+      : data.categories.find(c => c.id === id)?.name || 'a deleted category');
   const got = log.filter(x => x.to === catId).map(x => ({ ...x, other: x.from, otherName: name(x.from) })).reverse();
   const gave = log.filter(x => x.from === catId).map(x => ({ ...x, other: x.to, otherName: name(x.to) })).reverse();
   return { got, gave };

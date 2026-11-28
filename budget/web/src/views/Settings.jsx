@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Shell } from '../main.jsx';
-import { db, sync, syncState, TABLES, put, putMany, APP_VERSION, CHANGELOG, updateAvailable, beginBatch, endBatch, historyList, undoBatch, reloadApp } from '../store.js';
+import { db, sync, syncState, TABLES, put, putMany, canChangeAll, APP_VERSION, CHANGELOG, updateAvailable, beginBatch, endBatch, historyList, undoBatch, reloadApp } from '../store.js';
 import { confirmUndo, undoToast } from '../main.jsx';
 import { ask, tell } from '../dialog.js';
 import { connState, useUI, applyUpdate, enablePush, disablePush, pushStatus } from '../main.jsx';
@@ -15,27 +15,50 @@ import { serverSettings, saveServerSettings, testServer, signIn, browserSignIn, 
 import { autoBackupOn, setAutoBackupOn } from '../autobackup.js';
 import { hasAutoBackup, autoBackup, lastAutoBackup, listAutoBackups, restoreAutoBackup, backupFolder, pickBackupFolder, clearBackupFolder } from '../autobackup.js';
 import { tapHaptics, setTapHaptics, hasAppLock, lockSettings, setLock, moneyHidden, setMoneyHidden, hasWidget, pinWidget } from '../platform.js';
-import { hasServerBudgets, serverBudgets, createServerBudget, budgetId, hasBudgets, takePendingAction, hasPairing, pairServer } from '../platform.js';
-import { apiFetch, isLocal, isNative, saveFile, captureAccess, captureLog, openCaptureSettings, requestNotifications, openNotificationSettings, openAppDetails, captureBudget, setCaptureBudget, hasCaptureBudget, listBudgets } from '../platform.js';
+import { hasServerBudgets, serverBudgets, createServerBudget, budgetId, hasBudgets, takePendingAction, hasPairing, pairServer, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing } from '../platform.js';
+import { apiFetch, fetchMe, meLabel, meStateLabel, isLocal, isNative, saveFile, captureAccess, captureLog, openCaptureSettings, requestNotifications, openAppDetails, captureBudget, setCaptureBudget, hasCaptureBudget, listBudgets } from '../platform.js';
 import { Help } from './Info.jsx';
+import { HiddenTip } from './HiddenTip.jsx';
 import { SharingCard, ServerPasswordCard, HomeCodeCard } from './Sharing.jsx';
 import { Select } from './Pick.jsx';
+import { useSyncValue } from '../useSync.js';
+import { learnedCards, cardKey } from '../captures.js';
 
 export function Settings({ data, section }) {
   const ui = useUI();
   const [, setDefTick] = useState(0);   // redraw after changing the default account
-  const [me, setMe] = useState(null);
+  const [me, setMe] = useState(null);           // /api/me with a user, else null (never an error body)
+  const [meState, setMeState] = useState(null);   // fetchMe's last answer: signed out, budget missing, or an error
   const [msg, setMsg] = useState('');
   const [pending, setPending] = useState(0);
+  const [serverKey, setServerKey] = useState('');   // browser: the server's screens key, to compare with a phone's
+  const loadKey = () => { if (!isNative) apiFetch('/api/version').then(r => r.json()).then(j => setServerKey(keyFingerprint(j?.keyId))).catch(() => {}); };
+  // An answer without a user (needs sign-in, refused, budget missing, error) clears me; unreachable keeps the last one.
+  const loadMe = () => { if (!isLocal()) fetchMe().then(r => { setMe(r.me); setMeState(r); }).catch(() => {}); };
   useEffect(() => {
-    if (!isLocal()) apiFetch('/api/me').then(r => r.json()).then(setMe).catch(() => {});
+    loadMe(); loadKey();
     db.outbox.count().then(setPending);
   }, [syncState.lastSync]);
+  // Saved addresses, pairing and a trusted key change who answers: look again (ServerCard sends this).
+  useEffect(() => {
+    const again = () => { loadMe(); loadKey(); };
+    addEventListener('budget:uiinfo', again);
+    return () => removeEventListener('budget:uiinfo', again);
+  }, []);
 
   const importFile = async e => {
     const file = e.target.files[0];
     if (!file) return;
-    let json = JSON.parse(await file.text());
+    // A file that isn't a backup (not JSON, cut short, some other app's) says so instead of doing nothing.
+    let json;
+    try { json = JSON.parse(await file.text()); } catch { json = null; }
+    if (!json || typeof json !== 'object' || !json.data || typeof json.data !== 'object' || !TABLES.some(t => Array.isArray(json.data[t]))) {
+      e.target.value = '';
+      const why = json ? "it doesn't hold a budget" : "it isn't a readable backup (it may be damaged or cut short)";
+      setMsg(`Couldn't import ${file.name}: ${why}. Nothing was changed. Choose a .json backup made with Export.`);
+      ui.toast(`Couldn't import ${file.name}`, { plain: true });
+      return;
+    }
     // A backup from another budget gets fresh ids, so it can never collide with (or, on a server,
     // be refused because of) the budget it came from. Restoring into the same budget keeps ids.
     const ids = TABLES.flatMap(t => (json.data?.[t] || []).map(r => r.id)).filter(Boolean);
@@ -131,6 +154,7 @@ export function Settings({ data, section }) {
       {show('notifications') && <>
         <div id="reminders">{isNative ? <AppReminders data={data} /> : <Reminders />}</div>
         {isNative ? <TapToPay /> : <span class="head" style="padding:0 4px">Tap-to-pay capture (logging Google Wallet purchases as you pay) lives in the Android app; purchases logged there sync here.</span>}
+        <LearnedCards data={data} />
       </>}
 
       {show('rules') && <>
@@ -146,10 +170,11 @@ export function Settings({ data, section }) {
         ) : (
           <div class="card">
             <span class="eyebrow">Sync</span>
-            <div>{me ? <>Signed in as <b>{me.user.email || me.user.name}</b> <span class="pill">{me.auth}</span>{me.user.is_admin && me.separate ? <span class="pill">admin</span> : null}</> : <span class="muted">Not connected to server</span>}</div>
+            <div>{me ? <>{meLabel(me) ? <>Signed in as <b>{meLabel(me)}</b></> : 'Signed in'} {me.auth && <span class="pill">{me.auth}</span>}{me.user.is_admin && me.separate ? <span class="pill">admin</span> : null}</> : <span class="muted">{meStateLabel(meState, syncState.needsLogin)}</span>}</div>
             <div class="muted" style="margin-top:6px">Last sync: {syncState.lastSync ? new Date(syncState.lastSync).toLocaleString() : 'never'} · {pending} pending change{pending === 1 ? '' : 's'}</div>
             {syncState.lastError && <div class="neg">{syncState.lastError}</div>}
             {syncState.conflicts > 0 && <div class="neg">{syncState.conflicts} change{syncState.conflicts === 1 ? '' : 's'} weren't uploaded because the same items belong to another budget on your server. Import them with Import JSON instead, which gives them their own copies.</div>}
+            {!isNative && serverKey && <div class="muted" style="margin-top:6px">Screens key: <code>{serverKey}</code></div>}
             <button style="margin-top:8px" onClick={() => sync()}>Sync now</button>
             {!isNative && me?.auth === 'password' && (
               <div class="row" style="flex-wrap:wrap;margin-top:6px">
@@ -157,10 +182,10 @@ export function Settings({ data, section }) {
                 <a class="btn ghost btnlink" href="/logout">Sign out of this browser</a>
               </div>
             )}
-            {!isNative && me?.auth === 'password' && <span class="head">Pair a phone shows a QR code to scan with the phone's camera, the devices that have access, and the address phones use from away.{me.user.is_admin ? ' As the admin, you also add people there.' : ''}</span>}
+            {!isNative && me?.auth === 'password' && <span class="head">Pair a phone shows a QR code to scan with the phone's camera, the devices that have access, and the address phones use from away.{me.user?.is_admin ? ' As the admin, you also add people there.' : ''}</span>}
           </div>
         )}
-        {!local && <ServerPasswordCard me={me} onDone={() => apiFetch('/api/me').then(r => r.json()).then(setMe).catch(() => {})} />}
+        {!local && <ServerPasswordCard me={me} onDone={loadMe} />}
         {!local && !isNative && <HomeCodeCard me={me} />}
         {!local && <SharingCard me={me} />}
       </>}
@@ -380,34 +405,83 @@ function ServerCard({ data }) {
   // A pairing link (QR scanned with the phone's camera) handed over by main.jsx.
   useEffect(() => {
     if (!cfg) return;
-    const take = () => { const p = window.__pendingPair; if (!p) return; window.__pendingPair = null; doPair(p.u, p.c, p.a, true); };
+    const take = () => { const p = window.__pendingPair; if (!p) return; window.__pendingPair = null; doPair(p.u, p.c, p.a, true, p.k); };
     take(); addEventListener('budget:pair', take);
     return () => removeEventListener('budget:pair', take);
+  }, [!!cfg]);
+  // The server's AUTH_MODE: "Pair again with a code" only where pairing can work (offersPairing).
+  const [auth, setAuth] = useS(null);
+  // Looked up again when the addresses change (connected, paired or moved); unknown until it answers.
+  const authFor = cfg && !local && hasPairing() ? `${cfg.home || ''}|${cfg.away || ''}` : '';
+  useEffect(() => {
+    setAuth(null);
+    if (!authFor) return;
+    let live = true;
+    serverAuthMode().then(a => { if (live) setAuth(a); });
+    return () => { live = false; };
+  }, [authFor]);
+  // "Pair this phone again" banner (main.jsx): the server no longer takes this phone's key.
+  useEffect(() => {
+    if (!cfg) return;
+    const take = () => { if (!window.__pendingPairAgain) return; window.__pendingPairAgain = false; pairAgain(); };
+    take(); addEventListener('budget:pairagain', take);
+    return () => removeEventListener('budget:pairagain', take);
   }, [!!cfg]);
   if (!cfg) return null;
   const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
   /** Pair with the server's one-time code, then carry on with the usual connect steps. */
-  async function doPair(url, code, away, fromLink) {
+  // k: the server's screens-key fingerprint, only on a pairing link (typed codes have none).
+  async function doPair(url, code, away, fromLink, k) {
     if (!url || !/\d{6}/.test((code || '').replace(/\D/g, ''))) return ui.toast('Enter the server address and the 6-digit code from its Pair a phone page');
-    if (fromLink && !(await ask(`Connect ${myName ? `"${myName}"` : 'this budget'} to your server at ${url}?`, { title: 'Pair with your server', ok: 'Connect' }))) return;
+    if (fromLink) {
+      // A link from outside the app for a budget with a server saved (connected or not) could be someone
+      // moving it to their server.
+      const move = movePairWarning({ linked: !local, home: cfg.home, away: cfg.away }, url, away);   // home or away new
+      const q = move || `Connect ${myName ? `"${myName}"` : 'this budget'} to your server at ${url}?`;
+      if (!(await ask(q, { title: 'Pair with your server', ok: 'Connect', ...(move ? { safe: true, danger: true } : {}) }))) return;
+    }
     setBusy('Pairing…');
+    let r;
     try {
-      const r = await pairServer(url.trim(), code.replace(/\D/g, ''), away);
-      setForm(f => ({ ...f, home: r.home, away: r.away })); setCfg(c => ({ ...c, home: r.home, away: r.away }));
-      setPairOpen(false);
-      // Already connected (for example through Cloudflare): pairing only adds the home address and
-      // this phone's key, so it also syncs at home. Nothing else about the connection changes.
-      if (!local) { setBusy(''); sync(); return ui.toast(r.home ? `Paired. This phone now also syncs at home (${r.home})` : 'Paired'); }
-      await connect(undefined, { paired: true });
-    } catch (e) { setBusy(''); ui.toast(e.message); }
+      r = (await pairServer(url.trim(), code.replace(/\D/g, ''), away, k)) || {};
+    } catch (e) {
+      // The app's message says what to do (a changed key: trust it in Settings, then pair again).
+      setBusy(''); dispatchEvent(new Event('budget:uiinfo'));   // a changed key shows its note
+      return tell(e.message || "Couldn't pair with your server.", { title: 'Pairing' });
+    }
+    // Paired. From here nothing may leave the form on "Pairing…": the later steps (who's signed in,
+    // the key note, sync) only refresh what's shown, and their failures show up there, not here.
+    setForm(f => ({ ...f, home: r.home || f.home, away: r.away ?? f.away })); setCfg(c => ({ ...c, home: r.home || c.home, away: r.away ?? c.away }));
+    setPairOpen(false); setPf({ url: '', code: '' });
+    try { paired(); } catch {}
+    const other = otherServersNotice(r, url);
+    if (other) { setBusy(''); await tell(other, { title: 'Screens from this server' }).catch(() => {}); }
+    // Already connected (for example through Cloudflare): pairing only adds the home address and
+    // this phone's key, so it also syncs at home. Nothing else about the connection changes.
+    if (!local) {
+      setBusy('');
+      ui.toast(r.home ? `Paired. This phone now also syncs at home (${r.home})` : 'Paired');
+      Promise.resolve().then(sync).catch(() => {});
+      return;
+    }
+    await connect(undefined, { paired: true });
   }
+  // Pairing (re)pins the screens key: Settings' key note and the update banner look again.
+  const paired = () => { hideUpdateBanner(null); refreshCfg(); };
+  // The saved addresses (card header) and, through budget:uiinfo, the screens key and who is signed in.
+  const refreshCfg = () => {
+    serverSettings().then(c => { if (c) setCfg(x => ({ ...x, ...c })); }).catch(() => {});
+    dispatchEvent(new Event('budget:uiinfo'));
+  };
+  // After "Trust the new key" on a budget paired with a code: pairing again is what re-pins it.
+  const pairAgain = () => { if (!hasPairing()) return; setOpen(false); setPf({ url: cfg.home || '', code: '' }); setPairOpen(true); };
 
   const save = (serverBudget) => {
     const s = { home: form.home, away: form.away, cfClientId: form.cfClientId };
     if (serverBudget !== undefined) s.serverBudget = serverBudget;
     if (form.cfClientSecret) s.cfClientSecret = form.cfClientSecret;
     if (!form.cfClientId) s.cfClientSecret = '';
-    return saveServerSettings(s).then(r => { setForm(f => ({ ...f, home: r.home, away: r.away })); return r; });
+    return saveServerSettings(s).then(r => { setForm(f => ({ ...f, home: r.home, away: r.away })); setCfg(c => ({ ...c, home: r.home, away: r.away })); return r; });
   };
   // Home refuses this phone but away (Cloudflare) works: on a password-mode server that just means
   // this phone has no key for home yet. Ask for a pairing code through Cloudflare and pair at home.
@@ -415,20 +489,22 @@ function ServerCard({ data }) {
     if (!hasPairing() || !form.home || ![401, 403].includes(t?.home?.status) || t?.away?.status !== 200) return t;
     setBusy('Pairing this phone with your home address…');
     try {
-      const r = await apiFetch('/api/pair-code', { method: 'POST' });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.code) return t;   // a Cloudflare-only server: the refusal message explains
-      const p = await pairServer(form.home, j.code, form.away);
+      const p = await pairHomeServer(form.home, form.away);   // passes the server's screens key (bridge 13)
+      if (!p) return t;   // a Cloudflare-only server: the refusal message explains
       setForm(f => ({ ...f, home: p.home, away: p.away })); setCfg(c => ({ ...c, home: p.home, away: p.away }));
+      paired();
+      const other = otherServersNotice(p, form.home);
+      if (other) await tell(other, { title: 'Screens from this server' });
       ui.toast('Paired. This phone now also syncs at home');
       sync();
       return await testServer();
-    } catch (e) { ui.toast(e.message); return t; }
+    } catch (e) { dispatchEvent(new Event('budget:uiinfo')); await tell(e.message || "Couldn't pair with your server.", { title: 'Pairing' }); return t; }
   };
   const runTest = async () => {
     setBusy('Testing…'); setTest(null);
     try { await save(); setTest(await pairHome(await testServer())); } catch (e) { ui.toast(e.message); }
     setBusy('');
+    refreshCfg();   // header and screens key show what was just saved and tested
   };
   const doSignIn = async how => {
     if (how === 'browser') setBusy('Finish signing in in your browser, then come back here…');
@@ -589,6 +665,7 @@ function ServerCard({ data }) {
     <div class="card form" id="server">
       <span class="eyebrow">Your own server</span>
       <span class="head">Syncing with {[cfg.home, cfg.away].filter(Boolean).join(' · ')}. Home is used when it answers; away otherwise.</span>
+      {hasSignedScreens() && <ScreensKeyNote onPairAgain={pairAgain} onChanged={refreshCfg} />}
       {hasPairing() && !open && (pairOpen ? (
         <div class="col" style="gap:8px">
           <span class="head">On your server's web page, open <b>Pair a phone</b>. Scan its QR code with this phone's camera app, or type the address and code here.</span>
@@ -596,7 +673,7 @@ function ServerCard({ data }) {
           <div class="field"><span class="lbl">Code</span><input value={pf.code} onInput={e => setPf({ ...pf, code: e.target.value })} placeholder="123 456" inputMode="numeric" maxLength={7} /></div>
           <div class="row"><button class="primary" disabled={!!busy} onClick={() => doPair(pf.url, pf.code)}>{busy || 'Pair'}</button><button class="ghost" onClick={() => setPairOpen(false)}>Cancel</button></div>
         </div>
-      ) : <button onClick={() => setPairOpen(true)}>{cfg.home ? 'Pair again with a code' : 'Pair with a code (to sync at home too)'}</button>)}
+      ) : offersPairing(cfg, auth) && <button onClick={() => setPairOpen(true)}>{cfg.home ? 'Pair again with a code' : 'Pair with a code (to sync at home too)'}</button>)}
       {!open ? <button onClick={() => setOpen(true)}>Change addresses / test…</button> : (
         <>
           {fields}
@@ -609,6 +686,53 @@ function ServerCard({ data }) {
       )}
       <button class="ghost" onClick={goOffline}>Disconnect (back to offline mode)</button>
     </div>
+  );
+}
+
+/**
+ * Bridge v13: screen updates from the server are signed and the phone pins the server's key.
+ * "mismatch" (server reset or moved, or someone else's server): updates paused, with a way to trust
+ * the new key. "unsigned" (server older than 1.73.0): updates need a newer server. Otherwise nothing.
+ */
+function ScreensKeyNote({ onPairAgain, onChanged }) {
+  const ui = useUI();
+  const [info, setInfo] = useS(null);   // { keyState, keyId, seenKeyId, seenVia }
+  const [busy, setBusy] = useS(false);
+  const load = () => screensKeyInfo().then(setInfo).catch(() => {});
+  useEffect(() => {
+    load(); addEventListener('budget:uiinfo', load);
+    return () => removeEventListener('budget:uiinfo', load);
+  }, []);
+  const state = info?.keyState;
+  // "Your data still syncs." follows the latest sync: gone as soon as one fails, back when one works.
+  const note = useSyncValue(mismatchNoteText);
+  const trust = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      // The exact key asked about is the one trusted. A budget paired with a code then pairs again.
+      const how = await trustNewKeyFlow(info, { ask, tell, update: applyUpdate, pairAgain: onPairAgain });
+      if (how === 'trusted') hideUpdateBanner(null);
+      if (how !== 'cancelled') { load(); onChanged?.(); }
+    } catch (e) { ui.toast(e.message); }
+    finally { setBusy(false); }
+  };
+  const fp = keyFingerprint(info?.keyId);
+  return (
+    <>
+      {fp && <span class="head">Screens key: <code>{fp}</code> <span class="muted">(your server shows its key on its https address under Settings › Sync &amp; server, and in its log)</span></span>}
+      {state === 'mismatch' && (
+        <div class="warn amber" role="alert" style="cursor:default;gap:8px;flex-wrap:wrap">
+          <span>{note}</span>
+          {canTrustNewKey(info) && <button class="ghost" disabled={busy} onClick={trust}>{busy ? 'Trusting…' : 'Trust the new key'}</button>}
+        </div>
+      )}
+      {state === 'unsigned' && (
+        <div class="warn info" style="cursor:default">
+          <span>Your server is older than 1.73.0, so the app can't check its screen updates. Update the server to get them.</span>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -772,15 +896,47 @@ function TapToPay() {
           <button onClick={() => openAppDetails()}>Open App info</button>
         </div>
       )}
-      {st.listener && st.hiddenSeen && (
-        <div class="col" style="gap:6px;padding:10px;border-radius:10px;background:var(--chip)">
-          <b>Android hid a purchase's details</b>
-          <span class="head">Android hides notification text it thinks is a one-time security code, and a four-digit number on its own can look like one: a store number ("SHOP 2468") or a card ending ("•••• 5555"). The app still asks you to log the purchase; tap <b>See amount in Google Wallet</b> in Quick add to read it. On some phones, turning off <b>Enhanced notifications</b> (or <b>Adaptive notifications</b>) stops the hiding; on others Android always does it and there's no setting to change.</span>
-          <button onClick={() => openNotificationSettings()}>Open notification settings</button>
-        </div>
-      )}
+      <HiddenTip st={st} toast={m => ui.toast(m, { plain: true })} />
       {!st.listener && <span class="head">If Android says "Restricted setting", open App info for Budget, tap ⋮ → Allow restricted settings, then come back and tap Turn on.</span>}
       {st.listener && <WalletLog />}
+    </div>
+  );
+}
+
+/**
+ * Tap-to-pay cards Budget has learned (card:<last4> settings, shared by the whole budget, so the browser
+ * shows them too): change a card's account, or forget it so its next purchase asks again. Shown only
+ * with at least one learned card, to people who can change settings.
+ */
+export function LearnedCards({ data }) {
+  const ui = useUI();
+  const cards = learnedCards(data);
+  if (!cards.length || !canChangeAll()) return null;
+  const open = data.accounts.filter(a => !a.closed && !a.deleted);
+  const nameOf = id => open.find(a => a.id === id)?.name || 'that account';
+  const change = async (c, id) => {
+    await setPref(cardKey(c.last4), id);
+    ui.toast(`Card ••${c.last4} now logs to ${nameOf(id)}`, { undo: () => setPref(cardKey(c.last4), c.account_id) });
+  };
+  const forget = async c => {
+    await remove('household_prefs', cardKey(c.last4));
+    ui.toast(`Forgot card ••${c.last4}. Its next purchase asks for the account.`, { undo: () => setPref(cardKey(c.last4), c.account_id) });
+  };
+  return (
+    <div class="card form" id="cards">
+      <span class="eyebrow">Cards</span>
+      <span class="head">Tap-to-pay purchases on these cards go to their account without asking, including "Save as" in the notification. A card not listed asks for its account the first time, and Budget remembers your choice.</span>
+      <ul class="col cardlist" style="gap:8px;list-style:none;margin:0;padding:0" aria-label="Learned cards">
+        {cards.map(c => (
+          <li class="cardrow" key={c.last4}>
+            <span class="num" aria-hidden="true">••{c.last4} →</span>
+            <Select aria-label={`Account for card ending ${c.last4}: ${c.name}`} value={c.account_id} onChange={e => change(c, e.target.value)}>
+              {open.map(a => <option value={a.id}>{a.name}</option>)}
+            </Select>
+            <button class="ghost" aria-label={`Forget card ending ${c.last4}`} onClick={() => forget(c)}>Forget</button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

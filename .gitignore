@@ -26,3 +26,9 @@ source/examples/Screenshot*
 budget/docker-compose.yml
 android/
 RELEASE.md
+
+# Real data dropped in for bug reports (budget.db, backups, exports)
+Issues/
+
+# A server run from the repo without DATA_DIR writes here (signing key, password hash, data)
+/data/

@@ -1,8 +1,9 @@
 import { monthView, monthLabel, ym, addMonths, fmt, startingIn } from '../budget.js';
-import { netWorthSeries, ageOfMoney } from '../features.js';
+import { netWorthSeries, ageOfMoney, netWorthAccounts, debtPaidDown, NOT_PURCHASE } from '../features.js';
 import { isNative, callNative } from '../platform.js';
 import { nav } from '../main.jsx';
 import { catIcon } from '../icons.jsx';
+import { HiddenNetWorthNote } from './NetWorthSheet.jsx';
 
 /**
  * Monthly recap: the month as a short, shareable story. Full screen like the monthly report, and
@@ -11,7 +12,8 @@ import { catIcon } from '../icons.jsx';
 const WEEKDAYS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
-export function recapStats(data, month) {
+/** The month's numbers. `all` also counts the open accounts left out of net worth in the net-worth change. */
+export function recapStats(data, month, { all = false } = {}) {
   const prevM = addMonths(month, -1);
   const v = monthView(data, month), pv = monthView(data, prevM);
   const rowsSpent = view => view.groups.flatMap(g => g.rows).map(r => ({ id: r.id, name: r.name, spent: -Math.min(0, r.activity) }));
@@ -19,8 +21,8 @@ export function recapStats(data, month) {
   const spent = cur.reduce((s, r) => s + r.spent, 0), prevSpent = Object.values(prev).reduce((s, x) => s + x, 0);
   const top = cur.filter(r => r.spent > 0).sort((a, b) => b.spent - a.spent).slice(0, 5).map(r => ({ ...r, change: r.spent - (prev[r.id] || 0) }));
   const swings = cur.map(r => ({ ...r, change: r.spent - (prev[r.id] || 0) })).filter(r => Math.abs(r.change) >= 100).sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, 2);
-  // Purchases: categorized outflows that aren't transfers.
-  const buys = data.txs.filter(t => t.date.slice(0, 7) === month && t.amount < 0 && t.category_id && !t.transfer_id);
+  // Purchases: categorized outflows that aren't transfers, opening balances or reconcile adjustments.
+  const buys = data.txs.filter(t => t.date.slice(0, 7) === month && t.amount < 0 && t.category_id && !t.transfer_id && !NOT_PURCHASE.has(t.payee));
   const biggest = buys.reduce((m, t) => (!m || t.amount < m.amount ? t : m), null);
   const visits = {}; for (const t of buys) if (t.payee) visits[t.payee] = (visits[t.payee] || 0) + 1;
   const regular = Object.entries(visits).sort((a, b) => b[1] - a[1])[0];
@@ -32,14 +34,15 @@ export function recapStats(data, month) {
   const noSpend = daysIn - [...spendDays].filter(d => Number(d.slice(8)) <= daysIn).length;
   const budgeted = v.groups.flatMap(g => g.rows).filter(r => r.assigned > 0 || r.activity < 0);
   const within = budgeted.filter(r => r.available >= 0).length;
-  const nw = netWorthSeries(data, 14);
+  const nw = netWorthSeries(data, 14, { all });
   const n0 = nw.find(p => p.month === prevM), n1 = nw.find(p => p.month === month);
   // Accounts added this month bring a "Starting balance": that's not money earned or lost, so leave it out.
-  const isDebt = Object.fromEntries(data.accounts.map(a => [a.id, a.type === 'credit' || a.type === 'loan']));
-  const starts = data.txs.filter(t => t.date.slice(0, 7) === month && t.payee === 'Starting balance');
-  const startNet = starts.reduce((s, t) => s + t.amount, 0), startDebt = starts.filter(t => isDebt[t.account_id]).reduce((s, t) => s + t.amount, 0);
+  const counted = netWorthAccounts(data, { all });   // same accounts netWorthSeries counts
+  const starts = data.txs.filter(t => t.date.slice(0, 7) === month && t.payee === 'Starting balance' && counted.has(t.account_id));
+  const startNet = starts.reduce((s, t) => s + t.amount, 0);
   const nwChange = n0 && n1 ? n1.net - n0.net - startNet : null;
-  const debtDown = n0 && n1 ? n1.debt - n0.debt - startDebt : null;   // debts are negative: positive = paid down
+  // Every card and loan, even ones left out of net worth: paying off a loan is still paying it off.
+  const debtDown = debtPaidDown(data, t => t.date.slice(0, 7) === month);
   const aom = ageOfMoney(data, `${month}-28`);
   const income = v.income_total - startingIn(data, month);   // starting balances aren't income
   return { v, income, spent, prevSpent, saved: income - spent, top, swings, biggest, regular, topDay, noSpend, daysIn, within, budgeted: budgeted.length, nwChange, debtDown, aom, count: buys.length, isNow };
@@ -91,6 +94,7 @@ export function Recap({ data, month: m0 }) {
           {s.nwChange !== null && <div class={'rtile ' + (s.nwChange >= 0 ? 'in' : 'out')}><span>Net worth</span><b class="money">{s.nwChange >= 0 ? '+' : '−'}{fmt(Math.abs(s.nwChange))}</b></div>}
           {s.aom?.days > 0 && <div class="rtile"><span>Age of money</span><b>{s.aom.days} days</b></div>}
         </div>
+        {s.nwChange !== null && <HiddenNetWorthNote data={data} />}
 
         {s.top.length > 0 && <>
           <h2>Where it went</h2>

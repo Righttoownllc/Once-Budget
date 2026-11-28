@@ -1,13 +1,12 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
-import { createPortal } from 'preact/compat';
-import { Shell, useUI, useModal, nav } from '../main.jsx';
-import { balances, fmt, parseMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView } from '../budget.js';
+import { Shell, useUI, nav } from '../main.jsx';
+import { balances, fmt, parseMoney, readMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView, overspendLedger } from '../budget.js';
 import { put, remove, restore, haptic, beginBatch, endBatch, canChangeAll } from '../store.js';
 import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
 import { pop } from '../fun.js';
-import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, loanIcon, inNetWorth } from '../features.js';
+import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment } from '../features.js';
 import { SearchResults } from './Search.jsx';
 import { CsvImport } from './CsvImport.jsx';
 import { Help } from './Info.jsx';
@@ -15,15 +14,21 @@ import { useAuthors } from '../authors.js';
 import { tipWaiting, tipPosted } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
 import { Select } from './Pick.jsx';
+import { NetWorthSheet, ACCOUNT_TYPES } from './NetWorthSheet.jsx';
 
-const TYPES = { checking: 'Checking', savings: 'Savings', cash: 'Cash', credit: 'Credit card', loan: 'Loan' };
+export { NetWorthSheet };   // the "what counts in net worth" sheet, also opened from Reports and the recaps
+
+const TYPES = ACCOUNT_TYPES;
 const isLiability = t => t === 'credit' || t === 'loan';
 // Each account type's colour (a stripe on the account list): cash teal, cards purple, loans amber.
 const acctTone = t => (t === 'credit' ? 'tone-credit' : t === 'loan' ? 'tone-loan' : 'tone-cash');
 
 export function Accounts({ data }) {
   const ui = useUI();
-  const [open, setOpen] = useState(false);
+  // '#/accounts?add=1' (Quick add with no accounts yet) opens straight onto the new account form.
+  const wantsAdd = () => /^#\/accounts\?(.*&)?add=1\b/.test(location.hash);
+  const [open, setOpen] = useState(wantsAdd);
+  useEffect(() => { const f = () => { if (wantsAdd()) setOpen(true); }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   const [q, setQ] = useState('');
   const [showClosed, setShowClosed] = useState(false);
   const all = balances(data.accounts, data.txs);
@@ -108,27 +113,6 @@ function ReadyToPay({ data, cards }) {
       ))}
     </div>
   );
-}
-
-/** Choose which accounts count in net worth (household_prefs networth:<id>). */
-function NetWorthSheet({ data, accts, onClose }) {
-  useModal(onClose);
-  const toggle = async (a, on) => put('household_prefs', { id: 'networth:' + a.id, value: on ? '1' : '0' });
-  return createPortal((
-    <div class="scrim" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div class="sheet" role="dialog" aria-modal="true" aria-label="Accounts in net worth">
-        <div class="handle" />
-        <div class="row between"><b>What counts in net worth</b><button class="ghost" onClick={onClose}>Done</button></div>
-        <span class="head">Untick an account to leave it out of net worth here and in Reports. It still counts in your budget as before.</span>
-        <div class="col" style="gap:4px">
-          {accts.map(a => (
-            <label class="toggle nwrow"><input type="checkbox" checked={inNetWorth(data, a.id)} onChange={e => toggle(a, e.target.checked)} />
-              <span style="flex:1">{a.type === 'loan' ? loanIcon(data, a) + ' ' : ''}{a.name} <span class="head">{TYPES[a.type]}</span></span><b class="money">{fmt(a.balance)}</b></label>
-          ))}
-        </div>
-      </div>
-    </div>
-  ), document.body);
 }
 
 function ReconBadge({ acct }) {
@@ -379,7 +363,8 @@ function AccountSettings({ acct, data, onDone, onImport }) {
       await put('accounts', { ...strip(acct), name: ed.name.trim(), type: ed.type, on_budget: ed.on_budget ? 1 : 0 });
       if (isDebt) {
         const apr = String(ed.apr).trim() === '' ? undefined : Math.max(0, parseFloat(ed.apr) || 0);
-        const min = parseMoney(ed.min) || undefined;
+        const typedMin = readMoney(ed.min);   // not an amount ("-", "."): keep the one saved
+        const min = typedMin === null ? debtPref.min : typedMin || undefined;
         await put('household_prefs', { id: 'debt:' + acct.id, value: JSON.stringify({ ...debtPref, apr, min }) });
       }
       if (ed.type === 'loan') await put('household_prefs', { id: 'loanpay:' + acct.id, value: ed.loanpay ? '1' : '0' });
@@ -475,8 +460,11 @@ function ReadySources({ acct, data, c, payoff }) {
   const rows = [];
   const add = (label, amt, sub) => { const a = Math.min(left, amt); if (a > 0) { rows.push({ label, amt: a, sub }); left -= a; } };
   if (c.fromPayoff > 0) add(payoff?.name || 'Payoff category', c.fromPayoff, data.prefs?.roll_fund_by_plan === '0' ? 'in your card order' : 'in debt plan order');
+  // Less the part of this month's purchases on this card its category couldn't pay for (its overspending
+  // that's on this card and from this month, by the category's ledger: see overspendLedger).
+  const short = id => (avail[id] ?? 0) >= 0 ? 0 : overspendLedger(data, month, id, avail[id]).pieces.filter(p => p.card && p.acct === acct.id && p.month === month).reduce((t, p) => t + p.amount, 0);
   Object.entries(spent).filter(([, a]) => a > 0)
-    .map(([id, a]) => [id, a - Math.min(a, Math.max(0, -(avail[id] ?? 0)))])
+    .map(([id, a]) => [id, a - Math.min(a, short(id))])
     .sort((x, y) => y[1] - x[1])
     .forEach(([id, a]) => add(names[id] || 'A category', a, `this month's purchases`));
   if (left > 0) rows.push({ label: 'Earlier purchases', amt: left, sub: 'already paid for out of their categories' });
@@ -490,14 +478,32 @@ function ReadySources({ acct, data, c, payoff }) {
 
 function Reconcile({ account, txs, onDone }) {
   const [stmt, setStmt] = useState('');
-  const target = stmt === '' ? null : parseMoney(stmt) * (isLiability(account.type) && parseMoney(stmt) > 0 ? -1 : 1);
+  const typed = stmt === '' ? null : readMoney(stmt);   // null until it's an amount (not just "-" or ".")
+  const target = typed === null ? null : typed * (isLiability(account.type) && typed > 0 ? -1 : 1);
   const diff = target === null ? null : target - account.cleared_balance;
-  const finish = async () => {
+  // One write at a time: a double tap on Finish or "Add … adjustment" mustn't write twice. The ref
+  // stops a second tap at once; `busy` greys the buttons. The adjustment stays greyed until the
+  // cleared balance it was made against has moved (the screen catches up a moment after the write).
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [adjustedAt, setAdjustedAt] = useState(null);
+  const once = fn => async () => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true);
+    try { await fn(); } finally { lock.current = false; setBusy(false); }
+  };
+  const finish = once(async () => {
     for (const t of txs) if (t.cleared === 1) await put('transactions', { ...t, cleared: 2 });
     const { balance, cleared_balance, tips_pending, ...row } = account;
     await put('accounts', { ...row, reconciled_balance: target, reconciled_at: Date.now() });
     onDone();
-  };
+  });
+  const adjust = once(async () => {
+    setAdjustedAt(account.cleared_balance);
+    try { await put('transactions', reconcileAdjustment(account, txs, diff, today())); } catch (e) { setAdjustedAt(null); throw e; }
+  });
+  useEffect(() => { if (adjustedAt !== null && account.cleared_balance !== adjustedAt) setAdjustedAt(null); }, [account.cleared_balance]);
+  const adjusting = busy || adjustedAt === account.cleared_balance;
   return (
     <div class="card form">
       <b>Reconcile {account.name}</b>
@@ -508,8 +514,8 @@ function Reconcile({ account, txs, onDone }) {
         ? <div class="pos">Matches. Finishing locks all cleared transactions.</div>
         : <div class="neg">Off by <span class="money">{fmt(diff)}</span>. Tap the circles below to clear/unclear until it matches, or add an adjustment.</div>)}
       <div class="row" style="flex-wrap:wrap">
-        <button class="primary" disabled={diff !== 0} onClick={finish}>Finish</button>
-        {diff !== null && diff !== 0 && <button onClick={() => put('transactions', { account_id: account.id, date: today(), payee: 'Reconciliation adjustment', category_id: null, memo: '', amount: diff, cleared: 1 })}>Add {fmt(diff)} adjustment</button>}
+        <button class="primary" disabled={diff !== 0 || busy} onClick={finish}>Finish</button>
+        {diff !== null && diff !== 0 && <button disabled={adjusting} onClick={adjust}>Add {fmt(diff)} adjustment</button>}
         <button class="ghost" onClick={onDone}>Cancel</button>
       </div>
     </div>

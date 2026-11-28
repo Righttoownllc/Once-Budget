@@ -5,10 +5,11 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
 import './app.css';
-import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair } from './platform.js';
+import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair, runScreensUpdate, screensKeyState, blocksUpdate, hideUpdateBanner, updateBannerHidden, takeSeenVersion, serverAuthMode, signInFix, cmpVer } from './platform.js';
 import { captures, onCaptures, refreshCaptures, captureDraft, captureSummary, sendCaptureHints, logConfirmed, setCaptureData, canLogCapture } from './captures.js';
-import { reSignIn } from './connect.js';
+import { reSignIn, serverSettings } from './connect.js';
 import { ask, tell, setDialogHost } from './dialog.js';
+import { DialogCard } from './DialogCard.jsx';
 import { subscribe, bootstrapIfEmpty, sync, syncState, APP_VERSION, CHANGELOG, updateAvailable, historyList, undoBatch, redo, redoable, reloadApp, access, canChangeAll, canAddPurchases, dataVersion, lastLocalTx } from './store.js';
 import { loadAll, monthView, ym, fmt } from './budget.js';
 import { catIcon } from './icons.jsx';
@@ -34,6 +35,7 @@ import { Report } from './views/Report.jsx';
 import { About } from './views/About.jsx';
 import { Budgets } from './views/Budgets.jsx';
 import { syncReminders } from './reminders.js';
+import { watchTheme, sendTheme } from './navtheme.js';
 
 // Any view can open the quick-add sheet: ui.open({ account_id }) or ui.open({ tx }) to edit,
 // and show a toast: ui.toast('Saved', { undo: async () => {} }).
@@ -249,6 +251,7 @@ export function Shell({ route, top, children }) {
   if (useContext(Embedded)) return <div class="embed">{children}</div>;
   const [, tick] = useState(0);
   useEffect(() => subscribe(() => tick(x => x + 1)), []);
+  useEffect(() => { const t = () => tick(x => x + 1); addEventListener('budget:uiinfo', t); return () => removeEventListener('budget:uiinfo', t); }, []);   // banner hidden after a refused update
   const st = connState();
   const bname = useBudgetName();
   // Wide screens: some screens spread their cards over two columns, some just get a wider column.
@@ -274,17 +277,12 @@ export function Shell({ route, top, children }) {
         {!canChangeAll() && <div class="rolebar">{access.role === 'viewer' ? '👀 View only: you can see this budget but not change it' : '🧾 You can add purchases and change the ones you added'}</div>}
         {budgetId() !== 'main' && <a href="#/budgets" class="budgetflag" onClick={e => { e.preventDefault(); openPicker(); }}>📒 {bname || 'Budget'} · tap to switch</a>}
       </header>
-      {updateAvailable() && (
+      {updateAvailable() && !updateBannerHidden(syncState.serverVersion) && (
         <div class="banner" onClick={applyUpdate}>
           <b>Update ready: v{syncState.serverVersion}</b><span class="head">You're on v{APP_VERSION}. Tap to reload.</span>
         </div>
       )}
-      {syncState.needsLogin && (
-        // In a browser, reloading the page takes it through the Cloudflare Access login again.
-        <div class="banner warn" onClick={() => (isNative ? reSignIn().then(ok => ok && sync()) : reloadApp())}>
-          <b>Sign in again to sync</b><span class="head">Your server's sign-in has expired. Your changes are safe on this phone until then. Tap to sign in.</span>
-        </div>
-      )}
+      {syncState.needsLogin && <SignInBanner />}
       <CaptureBanner />
       <main class="body">{children}</main>
     </div>
@@ -429,8 +427,19 @@ function urlB64(s) { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).rep
 export async function applyUpdate() {
   // In the app: download the server's screens, check them, and restart on them (UiBundles.kt).
   if (isNative) {
-    const r = await callNative('ui.update').catch(e => ({ ok: false, message: e.message }));
-    if (!r.ok) await tell(r.message, { title: 'Update' });
+    // A refusal (old server, changed screens key, failed signature check) comes back as ok:false or a
+    // rejection; either way its message is what the user sees.
+    // Screens from a server no other budget on the phone uses: the app asks first (Cancel is the default).
+    const r = await runScreensUpdate(q => ask(q, { title: 'Install screens?', ok: 'Install', safe: true }));
+    if (r.cancelled) return;
+    if (!r.ok) {
+      // An unsigned server or a changed key won't install until something changes on the server or in
+      // Settings: stop offering this version in the banner (Settings keeps its note and Update button).
+      const version = syncState.serverVersion;
+      if (blocksUpdate(await screensKeyState().catch(() => null))) hideUpdateBanner(version);
+      dispatchEvent(new Event('budget:uiinfo'));   // Settings › Sync & server re-reads the screens key state
+      await tell(r.message || "Couldn't get the new screens from your server. Try again later.", { title: 'Update' });
+    }
     else if (r.upToDate) reloadApp();
     return;
   }
@@ -447,6 +456,38 @@ export async function applyUpdate() {
   reloadApp();
 }
 
+/**
+ * The server turned this phone away. With an away address that's usually an expired Cloudflare sign-in:
+ * sign in again. Without one, a code-paired phone's key isn't accepted any more (the server was reset,
+ * or the phone removed from it): signing in can't help (it needs the away address), so it pairs again.
+ */
+function SignInBanner() {
+  const [fix, setFix] = useState(null);
+  const how = () => serverSettings().then(async c => signInFix(c, c?.away ? null : await serverAuthMode())).catch(() => 'signin');
+  useEffect(() => { if (!isNative) return; let alive = true; how().then(f => alive && setFix(f)); return () => { alive = false; }; }, []);
+  const tap = async () => {
+    if (!isNative) return reloadApp();   // in a browser, reloading the page takes it through the Cloudflare Access login again
+    const f = fix || await how();
+    if (f === 'signin') return reSignIn().then(ok => ok && sync());
+    if (f === 'pair') window.__pendingPairAgain = true;
+    goRoute('#/more/sync');
+    if (f === 'pair') setTimeout(() => dispatchEvent(new Event('budget:pairagain')), 300);
+  };
+  return fix === 'pair' ? (
+    <div class="banner warn" onClick={tap}>
+      <b>Pair this phone again to sync</b><span class="head">Your server doesn't accept this phone's key any more (was it reset?). Your changes are safe on this phone until then. Tap to pair again with a code.</span>
+    </div>
+  ) : fix === 'settings' ? (
+    <div class="banner warn" onClick={tap}>
+      <b>Your server turned this phone away</b><span class="head">Your changes are safe on this phone until then. Tap to check Sync &amp; server.</span>
+    </div>
+  ) : (
+    <div class="banner warn" onClick={tap}>
+      <b>Sign in again to sync</b><span class="head">Your server's sign-in has expired. Your changes are safe on this phone until then. Tap to sign in.</span>
+    </div>
+  );
+}
+
 /** Draws ask()/tell() dialogs (dialog.js) as app-styled cards; Back or a tap outside cancels. */
 function DialogHost() {
   const [d, setD] = useState(null);
@@ -457,21 +498,9 @@ function DialogHost() {
 }
 function Dialog({ d, done }) {
   useModal(() => done(false));
-  return (
-    <div class="scrim center">
-      <div class="dialog" role="alertdialog" aria-modal="true" aria-label={d.title || 'Once Budget'}>
-        {d.title && <b class="dtitle">{d.title}</b>}
-        <div class="dmsg">{d.message}</div>
-        <div class="row dbtns">
-          {d.cancel && <button class="ghost" onClick={() => done(false)}>{d.cancel}</button>}
-          <button class={'primary' + (d.danger ? ' danger' : '')} onClick={() => done(true)} autoFocus>{d.ok}</button>
-        </div>
-      </div>
-    </div>
-  );
+  return <DialogCard d={d} done={done} />;
 }
 
-const SEEN_KEY = 'budget.seenVersion';
 function WhatsNew({ since, onClose }) {
   const entries = CHANGELOG.filter(e => cmpVer(e.version, since) > 0);
   useModal(onClose);
@@ -494,7 +523,6 @@ function WhatsNew({ since, onClose }) {
     </div>
   );
 }
-export const cmpVer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 
 function App() {
   const hash = useHash();
@@ -522,11 +550,8 @@ function App() {
   useEffect(() => { if (peekPendingAction()) location.replace('#/more/sync'); }, []);
   useEffect(() => {
     bootstrapIfEmpty().catch(e => { syncState.lastError = e.message; });
-    try {
-      const seen = localStorage.getItem(SEEN_KEY);
-      if (seen && seen !== APP_VERSION) setWhatsNew(seen);
-      localStorage.setItem(SEEN_KEY, APP_VERSION);
-    } catch {}
+    const seen = takeSeenVersion(APP_VERSION);   // per budget (platform.js)
+    if (seen) setWhatsNew(seen);
   }, []);
 
   const [, routeRaw, arg] = hash.split('/');
@@ -559,7 +584,7 @@ function App() {
   const dataRef = useRef(data); dataRef.current = data;
   useEffect(() => {
     if (!isNative) return;
-    const run = l => dataRef.current && logConfirmed(dataRef.current, l, showToast, tx => setSheet({ tx, tip: true }));
+    const run = l => dataRef.current && logConfirmed(dataRef.current, l, showToast, tx => setSheet({ tx, tip: true }), c => { const d = dataRef.current; if (!d) return; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet(captureDraft(d, c)); });
     run(captures());
     return onCaptures(run);
   }, [!!data]);
@@ -587,6 +612,11 @@ function App() {
     return () => removeEventListener('budget:add', go);
   }, [!!data]);
   useEffect(() => initPullSync(showToast), []);
+  // Android's navigation bar matches the page (bridge v15): at start, on a system theme change, on
+  // screen changes, and when the bottom bar appears or goes (data loaded, Report/Recap/Budgets).
+  useEffect(() => watchTheme(), []);
+  const barShown = !!data && !['report', 'recap', 'budgets'].includes(route);
+  useEffect(() => { if (isNative) requestAnimationFrame(() => sendTheme()); }, [barShown]);
   // Pairing link (budget://pair, from the QR on the server's Pair a phone page): Settings › Sync & server takes it from here.
   useEffect(() => {
     if (!isNative) return;

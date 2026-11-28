@@ -1,9 +1,10 @@
-import { useState } from 'preact/hooks';
+import { useState, useEffect } from 'preact/hooks';
 import { useContext } from 'preact/hooks';
 import { Shell, Embedded } from '../main.jsx';
 import { Board, item, useWidth } from './Board.jsx';
 import { fmt, ym, monthLabel } from '../budget.js';
-import { netWorthSeries, ageOfMoneySeries } from '../features.js';
+import { netWorthSeries, ageOfMoneySeries, hiddenFromNetWorth } from '../features.js';
+import { HiddenNetWorthNote } from './NetWorthSheet.jsx';
 import { Review } from './Review.jsx';
 import { SpendPie } from './SpendPie.jsx';
 import { addMonths } from '../budget.js';
@@ -64,7 +65,13 @@ export function Reports({ data: all }) {
   const max = Math.max(1, ...list.map(([, v]) => Math.abs(v)));
 
   const [review, setReview] = useState((location.hash.split('?')[1] || '').includes('review=1') ? addMonths(ym(), -1) : null);
-  const nw = netWorthSeries(data, 12);
+  // "Include hidden accounts": a look at net worth with the open hidden accounts too, for this screen only (the
+  // setting in Accounts is unchanged and nothing is saved).
+  const [nwAll, setNwAll] = useState(false);
+  const nwHidden = hiddenFromNetWorth(data).length > 0;
+  const nwIncl = nwAll && nwHidden;
+  useEffect(() => { if (!nwHidden) setNwAll(false); }, [nwHidden]);   // so the switch doesn't come back already on
+  const nw = netWorthSeries(data, 12, { all: nwIncl });
   const ivs = (() => {
     const onB = new Set(data.accounts.filter(a => a.on_budget).map(a => a.id));
     const out = []; for (let i = 11; i >= 0; i--) { const m = addMonths(ym(), -i); let inc = 0, sp = 0;
@@ -97,9 +104,9 @@ export function Reports({ data: all }) {
     ),
     networth: (
       <div class="card">
-        <div class="row between">
+        <div class="row between amtrow">
           <span class="eyebrow">Net worth · 12 months <Help k="networthtrend" /></span>
-          <span class={'money ' + (last.net - first.net >= 0 ? 'pos' : 'neg')} style="font-weight:600">{last.net - first.net >= 0 ? '+' : ''}{fmt(last.net - first.net)}</span>
+          <span class={'money rowamt ' + (last.net - first.net >= 0 ? 'pos' : 'neg')} style="font-weight:600">{last.net - first.net >= 0 ? '+' : ''}{fmt(last.net - first.net)}</span>
         </div>
         <div class="nw" role="img" aria-label="Net worth by month">
           {nw.map(p => (
@@ -109,7 +116,12 @@ export function Reports({ data: all }) {
             </div>
           ))}
         </div>
-        <div class="row between head"><span>Cash {fmt(last.cash)}</span><span>Debt {fmt(last.debt)}</span><b class="money">{fmt(last.net)}</b></div>
+        <div class="row between head amtrow"><span>Cash <span class="money">{fmt(last.cash)}</span></span><span class="rowamt">Debt <span class="money">{fmt(last.debt)}</span></span><b class="money rowamt">{fmt(last.net)}</b></div>
+        {/* Always mounted (no box when nothing's hidden) so the note's Change sheet stays open after the last hidden account is ticked. */}
+        <div class={nwHidden ? 'nwhidden' : 'nwhidden none'}>
+          <HiddenNetWorthNote data={data} sheetData={all} including={nwIncl} />
+          {nwHidden && <label class="toggle"><input type="checkbox" checked={nwAll} onChange={e => setNwAll(e.target.checked)} />Include hidden accounts</label>}
+        </div>
         <p class="head" style="margin:0">If this matches your real bank balances after reconciling, the budget side is provably complete.</p>
       </div>
     ),
@@ -120,7 +132,7 @@ export function Reports({ data: all }) {
           {ivs.map(p => <div class="m" key={p.month} title={`${monthLabel(p.month)}: income ${fmt(p.inc)}, spent ${fmt(p.sp)}`}><i class="in" style={`height:${Math.round(p.inc / ivsMax * 100)}%`} /><i class="out" style={`height:${Math.round(p.sp / ivsMax * 100)}%`} /><span>{p.month.slice(5)}</span></div>)}
         </div>
         <div style="height:14px" />
-        <div class="row between head"><span>Last 12 months: in {fmt(ivs.reduce((s, p) => s + p.inc, 0))} · out {fmt(ivs.reduce((s, p) => s + p.sp, 0))}</span><b class={'money ' + (ivs.reduce((s, p) => s + p.inc - p.sp, 0) >= 0 ? 'pos' : 'neg')}>{fmt(ivs.reduce((s, p) => s + p.inc - p.sp, 0))}</b></div>
+        <div class="row between head amtrow"><span>Last 12 months: in <span class="money">{fmt(ivs.reduce((s, p) => s + p.inc, 0))}</span> · out <span class="money">{fmt(ivs.reduce((s, p) => s + p.sp, 0))}</span></span><b class={'money rowamt ' + (ivs.reduce((s, p) => s + p.inc - p.sp, 0) >= 0 ? 'pos' : 'neg')}>{fmt(ivs.reduce((s, p) => s + p.inc - p.sp, 0))}</b></div>
       </div>
     ),
     aom: (

@@ -5,6 +5,7 @@ import { Board, item } from './Board.jsx';
 import { Embedded, useUI } from '../main.jsx';
 import { fmt, ym, addMonths, monthLabel, dayLabel, monthView, coverageAll } from '../budget.js';
 import { netWorthSeries, dueScheduled, postScheduled } from '../features.js';
+import { canChangeAll } from '../store.js';
 import { Accounts } from './Accounts.jsx';
 import { Reports } from './Reports.jsx';
 import { Grid } from './Grid.jsx';
@@ -67,8 +68,8 @@ function NetWorth({ data }) {
   return (
     <div class="card">
       <span class="eyebrow">Net worth · 12 months</span>
-      <div class="row between"><Roll class={'money ' + (last.net < 0 ? 'neg' : 'pos')} style="font-size:22px;font-weight:800" value={last.net} />
-        {prev && <span class={'head ' + (last.net - prev.net >= 0 ? 'pos' : 'neg')}>{last.net - prev.net >= 0 ? '+' : ''}{fmt(last.net - prev.net)} this month</span>}</div>
+      <div class="row between amtrow"><Roll class={'money rowamt ' + (last.net < 0 ? 'neg' : 'pos')} style="font-size:22px;font-weight:800" value={last.net} />
+        {prev && <span class={'head rowamt ' + (last.net - prev.net >= 0 ? 'pos' : 'neg')}><span class="money">{last.net - prev.net >= 0 ? '+' : ''}{fmt(last.net - prev.net)}</span> this month</span>}</div>
       <div class="spark">{s.map(p => <i title={`${monthLabel(p.month)}: ${fmt(p.net)}`} class={p.net < 0 ? 'neg' : ''} style={`height:${Math.max(4, Math.round(Math.abs(p.net) / max * 100))}%`} />)}</div>
     </div>
   );
@@ -93,7 +94,7 @@ function Due({ data }) {
       <div class="row between"><span class="eyebrow">Due soon</span><a href="#/scheduled" class="link" style="font-size:12px">Manage ›</a></div>
       {items.map(s => (
         <div class="row between" key={s.id}><span class="col"><span>{s.payee || 'Transfer'}</span><span class="head">{dayLabel(s.next_date)}</span></span>
-          <span class="row"><span class={'money ' + (s.amount < 0 ? '' : 'pos')}>{fmt(s.amount)}</span><button class="primary" style="min-height:30px;padding:3px 10px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee}`); }}>Post</button></span></div>
+          <span class="row"><span class={'money ' + (s.amount < 0 ? '' : 'pos')}>{fmt(s.amount)}</span>{canChangeAll() && <button class="primary" style="min-height:30px;padding:3px 10px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee}`); }}>Post</button>}</span></div>
       ))}
       {!items.length && <span class="head">Nothing due in the next week.</span>}
     </div>

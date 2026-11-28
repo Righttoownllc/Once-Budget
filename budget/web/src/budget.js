@@ -28,8 +28,9 @@ export function startingIn(data, month) {
 export function balances(accounts, txs) {
   const bal = {}, clr = {}, tip = {};
   for (const t of txs) {
-    bal[t.account_id] = (bal[t.account_id] || 0) + t.amount;
-    if (t.cleared > 0) clr[t.account_id] = (clr[t.account_id] || 0) + t.amount;
+    const amt = safeCents(t.amount);
+    bal[t.account_id] = (bal[t.account_id] || 0) + amt;
+    if (t.cleared > 0) clr[t.account_id] = (clr[t.account_id] || 0) + amt;
     else if (t.tip_pending > 0) tip[t.account_id] = (tip[t.account_id] || 0) + t.tip_pending;
   }
   // tips_pending: tips already counted in the balance that the bank hasn't posted, so the bank shows
@@ -45,26 +46,68 @@ export async function loadAll() {
   // Accounts in the order you arranged them (the database returns them by id), so "first account"
   // defaults and every account list are predictable.
   accounts.sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.name.localeCompare(b.name));
-  return { accounts, groups, categories, months, txs, scheduled, rules, prefs };
+  return { accounts, groups, categories: healMoney(categories, 'target', true), months: healMoney(months, 'assigned'), txs: healMoney(txs, 'amount'), scheduled: healMoney(scheduled, 'amount'), rules, prefs };
+}
+/**
+ * Rows whose amount isn't a number (an older version could save "$NaN" from a box holding just "-"
+ * or "."), shown and counted as $0, so one bad row can't turn every total it's part of into NaN.
+ * Only those rows are copied; the stored data isn't changed. empty: null/undefined is fine (no target).
+ */
+export function healMoney(rows, col, empty = false) {
+  if (rows.every(r => Number.isFinite(r[col]) || (empty && r[col] == null))) return rows;
+  return rows.map(r => (Number.isFinite(r[col]) || (empty && r[col] == null) ? r : { ...r, [col]: 0 }));
 }
 
-export function monthView({ accounts, groups, categories, months, txs, prefs }, month, raw = false) {
+// --- results cached by the data they were worked out from -------------------------
+// Cached by the identity of the arrays (and prefs object) a function reads. That's safe because the
+// loaded data is never changed in place: every write or sync makes loadAll build new arrays (store.js
+// copies each row it changes), and anything that works on a changed copy (Quick add's preview of its
+// toast, planRoll) passes new arrays, which are new keys. Each cache entry goes away with its arrays.
+// keys: the arrays/objects read; a missing one (no prefs, say) shares one stand-in key. Returns the
+// Map for the remaining plain keys (month, as-of date).
+const NO_KEY = {};
+export function dataMemo(root, keys) {
+  let m = root;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i] !== null && typeof keys[i] === 'object' ? keys[i] : NO_KEY;
+    let n = m.get(k);
+    if (!n) m.set(k, n = i === keys.length - 1 ? new Map() : new WeakMap());
+    m = n;
+  }
+  return m;
+}
+const viewMemo = new WeakMap();
+/**
+ * The budget for one month. Cached (see dataMemo): a Budget screen asks for the same month several
+ * times per redraw (money check, targets, plan check...) and gets one shared result. Treat it as
+ * read-only.
+ */
+export function monthView(data, month, raw = false) {
+  const memo = dataMemo(viewMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs]);
+  const key = raw ? month + '|raw' : month;
+  let v = memo.get(key);
+  if (!v) memo.set(key, v = computeMonthView(data, month, raw));
+  return v;
+}
+function computeMonthView({ accounts, groups, categories, months, txs, prefs }, month, raw) {
   const onBudget = new Set(accounts.filter(a => a.on_budget).map(a => a.id));
   const assignedNow = {}, assignedThrough = {}, actNow = {}, actThrough = {};
   let assignedFuture = 0, cash = 0;
 
+  // safeCents: a bad stored amount counts as $0 for that row, not NaN for the category's whole history.
   for (const b of months) {
-    if (b.month === month) assignedNow[b.category_id] = (assignedNow[b.category_id] || 0) + b.assigned;
-    if (b.month <= month) assignedThrough[b.category_id] = (assignedThrough[b.category_id] || 0) + b.assigned;
-    else if (b.category_id !== BORROW) assignedFuture += b.assigned;   // borrows: below, as much as is needed
+    const a = safeCents(b.assigned);
+    if (b.month === month) assignedNow[b.category_id] = (assignedNow[b.category_id] || 0) + a;
+    if (b.month <= month) assignedThrough[b.category_id] = (assignedThrough[b.category_id] || 0) + a;
+    else if (b.category_id !== BORROW) assignedFuture += a;   // borrows: below, as much as is needed
   }
   let incomeUncat = 0;
   for (const t of txs) {
-    const m = t.date.slice(0, 7);
-    if (m <= month && onBudget.has(t.account_id)) cash += t.amount;
-    if (!t.category_id) { if (m === month && t.amount > 0 && !t.transfer_id && onBudget.has(t.account_id)) incomeUncat += t.amount; continue; }
-    if (m === month) actNow[t.category_id] = (actNow[t.category_id] || 0) + t.amount;
-    if (m <= month) actThrough[t.category_id] = (actThrough[t.category_id] || 0) + t.amount;
+    const m = t.date.slice(0, 7), amt = safeCents(t.amount);
+    if (m <= month && onBudget.has(t.account_id)) cash += amt;
+    if (!t.category_id) { if (m === month && amt > 0 && !t.transfer_id && onBudget.has(t.account_id)) incomeUncat += amt; continue; }
+    if (m === month) actNow[t.category_id] = (actNow[t.category_id] || 0) + amt;
+    if (m <= month) actThrough[t.category_id] = (actThrough[t.category_id] || 0) + amt;
   }
 
   const gmap = Object.fromEntries(groups.map(g => [g.id, g]));
@@ -95,9 +138,9 @@ export function monthView({ accounts, groups, categories, months, txs, prefs }, 
   }
   const totalAvailable = rows.reduce((s, r) => s + r.available, 0);
   const next = addMonths(month, 1);
-  const heldForNext = months.filter(b => b.category_id === HOLD && b.month === next).reduce((s, b) => s + b.assigned, 0);
-  const heldFromPrev = months.filter(b => b.category_id === HOLD && b.month === month).reduce((s, b) => s + b.assigned, 0);
-  const sumAt = (id, m) => months.filter(b => b.category_id === id && b.month === m).reduce((s, b) => s + b.assigned, 0);
+  const heldForNext = months.filter(b => b.category_id === HOLD && b.month === next).reduce((s, b) => s + safeCents(b.assigned), 0);
+  const heldFromPrev = months.filter(b => b.category_id === HOLD && b.month === month).reduce((s, b) => s + safeCents(b.assigned), 0);
+  const sumAt = (id, m) => months.filter(b => b.category_id === id && b.month === m).reduce((s, b) => s + safeCents(b.assigned), 0);
   // Ready to Assign before any borrow from next month, then each borrow (a negative row in the month
   // after the one it covers) counted only as far as that month needs it to reach $0.
   const rtaRaw = cash - totalAvailable - assignedFuture;
@@ -145,10 +188,10 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
   if (!payoff) return out;
   const cards = new Set(accounts.filter(a => a.type === 'credit' && a.on_budget).map(a => a.id));
   if (!cards.size) return out;
-  const rolled = {}, rolledFrom = {};
+  const rolled = {};
   for (const [k, val] of Object.entries(prefs || {})) {
     if (!k.startsWith('rolled:') || k.slice(7) > month) continue;
-    try { rolled[k.slice(7)] = JSON.parse(val); for (const [cid, amt] of Object.entries(rolled[k.slice(7)])) rolledFrom[cid] = (rolledFrom[cid] || 0) + amt; } catch {}
+    try { rolled[k.slice(7)] = JSON.parse(val); } catch {}
   }
   // One pass in date order per card. Debt from categories (purchases they paid for, overspending,
   // uncategorized) and debt held in the payoff category are tracked apart; a payment or refund pays
@@ -156,12 +199,11 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
   // later purchases pays the held debt, and those purchases stay Ready to pay.
   const byCard = {};
   for (const t of txs) if (cards.has(t.account_id) && t.date.slice(0, 7) <= month) (byCard[t.account_id] ||= []).push(t);
-  const bal = {}, uncat = {}, spent = {}, inMonth = {};
+  const bal = {}, uncat = {}, inMonth = {};
   for (const [id, list] of Object.entries(byCard)) for (const t of list) {
     const m = t.date.slice(0, 7);
-    bal[id] = (bal[id] || 0) + t.amount;
+    bal[id] = (bal[id] || 0) + safeCents(t.amount);
     if (t.transfer_id || t.amount >= 0 || !t.category_id || t.category_id === payoff) { if (!t.transfer_id && t.amount < 0 && !t.category_id) uncat[id] = (uncat[id] || 0) - t.amount; continue; }
-    ((spent[id] ||= {})[t.category_id] = (spent[id][t.category_id] || 0) - t.amount);
     if (rolled[m]?.[t.category_id]) (((inMonth[m] ||= {})[t.category_id] ||= {})[id] = (inMonth[m][t.category_id][id] || 0) - t.amount);
   }
   // Rolled overspending lands on each card at the end of its month, split by that month's purchases.
@@ -173,6 +215,9 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
     let rest = amt;
     ids.forEach((id, i) => { const share = i === ids.length - 1 ? rest : Math.round(amt * by[id] / tot); ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + share); rest -= share; });
   }
+  // Each overspent category's card share, per card (rolled amounts are already left out).
+  const splits = [];
+  for (const [cid, a] of Object.entries(availByCat)) if (a < 0 && cid !== payoff) splits.push(overspendByAccount({ accounts, txs, prefs, months }, month, cid, a));
   const paidIn = {};   // payoff-held debt paid down, by the month of the payment
   for (const id of cards) {
     const list = (byCard[id] || []).slice().sort((a, b) => a.date.localeCompare(b.date) || (a.created_at || 0) - (b.created_at || 0));
@@ -193,7 +238,7 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
     roll('9999-99');
     const debt = Math.max(0, -(bal[id] || 0));
     let over = 0;
-    for (const [cid, amt] of Object.entries(spent[id] || {})) { const a = availByCat[cid] ?? 0; if (a < 0) over += Math.min(-a, Math.max(0, amt - (rolledFrom[cid] || 0))); }
+    for (const s of splits) over += s.byCard[id] || 0;
     const base = Math.min(debt, (uncat[id] || 0) + over);
     const capped = Math.min(held, Math.max(0, debt - base));
     if (held > capped) paidIn[month] = (paidIn[month] || 0) + held - capped;
@@ -205,7 +250,7 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
   // of Ready to Assign. paidDown = that part. (Assigned in the payoff category = what you put in plus
   // what was rolled there, since a roll is recorded as a negative assignment.)
   const fundIn = {};
-  for (const b of months) if (b.category_id === payoff && !b.deleted && b.month <= month) fundIn[b.month] = (fundIn[b.month] || 0) + b.assigned;
+  for (const b of months) if (b.category_id === payoff && !b.deleted && b.month <= month) fundIn[b.month] = (fundIn[b.month] || 0) + safeCents(b.assigned);
   for (const [m, moved] of Object.entries(rolled)) for (const amt of Object.values(moved)) fundIn[m] = (fundIn[m] || 0) + amt;
   let bank = 0;
   for (const m of [...new Set([...Object.keys(fundIn), ...Object.keys(paidIn)])].sort()) {
@@ -215,6 +260,170 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
     out.paidDown += p - used;
   }
   return out;
+}
+
+// --- where a category's overspending landed --------------------------------------
+// A per-month ledger per category (overspendLedger). Indexes are built once per array/object and
+// cached by identity: the loaded data is never mutated in place (planRoll copies what it changes).
+const EMPTY = {}, NONE = [];
+const byOldest = (a, b) => a.date.localeCompare(b.date) || stamp(a) - stamp(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// Category transactions (every one monthView counts, transfers with a category too), oldest first:
+// by date, then when they were entered, then id so same-moment rows always come out in the same order.
+const txIndex = new WeakMap();
+function txsByCat(txs) {
+  let idx = txIndex.get(txs);
+  if (!idx) {
+    idx = new Map();
+    for (const t of txs) if (t.category_id) { let l = idx.get(t.category_id); if (!l) idx.set(t.category_id, l = []); l.push(t); }
+    for (const l of idx.values()) l.sort(byOldest);
+    txIndex.set(txs, idx);
+  }
+  return idx;
+}
+// Assigned per category per month: Map cat -> Map month -> cents.
+const monthIndex = new WeakMap();
+function assignedByCat(months) {
+  let idx = monthIndex.get(months);
+  if (!idx) {
+    idx = new Map();
+    for (const b of months) { let m = idx.get(b.category_id); if (!m) idx.set(b.category_id, m = new Map()); m.set(b.month, (m.get(b.month) || 0) + safeCents(b.assigned)); }
+    monthIndex.set(months, idx);
+  }
+  return idx;
+}
+// From household_prefs, per category: what the month-end roll assigned into it ('rolled:M', { cat:
+// cents }) and the cash-part covers ('covers:M' entries with part 'cash', as coverFrom writes them,
+// from any source including next month's money; never the 'borrow:M' log, which only tracks what's
+// still owed and shrinks as later income repays it). Entries without `part` (ordinary covers, and
+// every cover logged before `part` existed) are just assigned money: nothing to look up.
+const prefIndex = new WeakMap();
+function ledgerPrefs(prefs) {
+  let idx = prefIndex.get(prefs);
+  if (!idx) {
+    idx = { rolled: new Map(), cashCovers: new Map() };
+    const add = (map, cid, m, x) => { let c = map.get(cid); if (!c) map.set(cid, c = new Map()); c.set(m, x(c.get(m))); };
+    for (const [k, val] of Object.entries(prefs)) {
+      try {
+        if (k.startsWith('rolled:')) { for (const [cid, amt] of Object.entries(JSON.parse(val))) if (amt > 0) add(idx.rolled, cid, k.slice(7), p => (p || 0) + amt); }
+        else if (k.startsWith('covers:')) {
+          for (const x of JSON.parse(val)) {
+            if (x.to && x.part === 'cash' && x.amount > 0) add(idx.cashCovers, x.to, k.slice(7), p => [...(p || []), x]);
+          }
+        }
+      } catch {}
+    }
+    prefIndex.set(prefs, idx);
+  }
+  return idx;
+}
+// Memo: (txs, months, prefs, accounts) -> Map cat -> history ({ ms: [month], st: [state at its end] }).
+const histMemo = new WeakMap();
+const memoFor = (...keys) => { let m = histMemo; for (const k of keys.slice(0, -1)) { let n = m.get(k); if (!n) m.set(k, n = new WeakMap()); m = n; } let last = m.get(keys[keys.length - 1]); if (!last) m.set(keys[keys.length - 1], last = new Map()); return last; };
+
+/**
+ * The whole history of one category as a ledger, month by month. The shortfall is kept as labelled
+ * debt: card pieces (on-budget credit cards) and cash pieces (checking, savings, cash, off-budget
+ * cards, and shortfall no purchase explains, acct null). Each piece: { acct, amt, month, seq }.
+ * For each month M:
+ *  1. Generic funding G = M's assigned minus the roll and cash-cover amounts below, plus refunds and
+ *     inflows in M, plus any surplus carried in. Ordinary covers (Cover sheet "All", from any source,
+ *     next month's money too) are just assigned money, so they're part of G. A negative G (money moved
+ *     out) is unexplained cash shortfall.
+ *  2. G pays M's purchases oldest first; the ones left unpaid (the newest) become debt on their own
+ *     account. What's left of G then pays carried debt: CASH FIRST (oldest first), then card (oldest
+ *     first). This month's funding never turns a carried cash hole into card money (QA-3), and
+ *     funding beyond this month's purchases fixes money that's really gone before card debt, which the
+ *     roll can still move to the payoff category.
+ *  3. Cash-part covers logged in M (part 'cash') pay cash debt only, oldest first, counted only as far
+ *     as they're still in place: amount less however much M's assigned has since dropped below
+ *     assignedAfter. Anything over (the cash debt went away) pays card debt, then is surplus.
+ *  4. The roll ('rolled:M') pays card debt only, newest first; anything over pays cash, then surplus.
+ *  5. What's left carries into M+1, as available carries negatives.
+ * By construction surplus - debt equals monthView's available at the end of every month.
+ */
+function categoryHistory(data, catId) {
+  const prefs = data.prefs || EMPTY;
+  const memo = memoFor(data.txs, data.months || NONE, prefs, data.accounts);
+  let h = memo.get(catId);
+  if (h) return h;
+  const isCard = new Map(data.accounts.map(a => [a.id, a.type === 'credit' && !!a.on_budget]));
+  const txs = txsByCat(data.txs).get(catId) || [];
+  const asg = assignedByCat(data.months || NONE).get(catId) || new Map();
+  const { rolled, cashCovers } = ledgerPrefs(prefs);
+  const rolls = rolled.get(catId) || new Map(), cc = cashCovers.get(catId) || new Map();
+  const ms = [...new Set([...asg.keys(), ...rolls.keys(), ...cc.keys(), ...txs.map(t => t.date.slice(0, 7))])].sort();
+  h = { ms, st: [] };
+  let surplus = 0, card = [], cash = [], i = 0, seq = 0;
+  const sum = l => l.reduce((s, p) => s + p.amt, 0);
+  // Pays `amt` off a list of pieces (from the oldest, or the newest), returning what's left over.
+  const pay = (list, amt, newest = false) => {
+    while (amt > 0 && list.length) {
+      const p = newest ? list[list.length - 1] : list[0];
+      const x = Math.min(amt, p.amt);
+      p.amt -= x; amt -= x;
+      if (!p.amt) newest ? list.pop() : list.shift();
+    }
+    return amt;
+  };
+  for (const m of ms) {
+    const assigned = asg.get(m) || 0;
+    const roll = rolls.get(m) || 0;
+    let covered = 0;
+    for (const x of cc.get(m) || []) covered += Math.min(x.amount, Math.max(0, x.amount - Math.max(0, (x.assignedAfter ?? assigned) - assigned)));
+    let g = surplus + assigned - roll - covered;
+    surplus = 0;
+    const buys = [];
+    for (; i < txs.length && txs[i].date.slice(0, 7) === m; i++) { const t = txs[i]; if (t.amount >= 0) g += t.amount; else buys.push(t); }
+    if (g < 0) { cash.push({ acct: null, amt: -g, month: m, seq: seq++ }); g = 0; }
+    for (const t of buys) {
+      const x = Math.min(g, -t.amount); g -= x;
+      if (-t.amount > x) (isCard.get(t.account_id) ? card : cash).push({ acct: t.account_id, amt: -t.amount - x, month: m, seq: seq++ });
+    }
+    g = pay(card, pay(cash, g));
+    let left = pay(card, pay(cash, covered));
+    left += pay(cash, pay(card, roll, true));
+    surplus = g + left;
+    h.st.push({ surplus, card: card.map(p => ({ ...p })), cash: cash.map(p => ({ ...p })), total: sum(card) + sum(cash) });
+  }
+  memo.set(catId, h);
+  return h;
+}
+
+/**
+ * A category's overspending at the end of `month` (available < 0), as the labelled debt left by its
+ * ledger (see categoryHistory): { card, cash, byCard: { acctId: cents }, byAcct: { acctId: cents },
+ * pieces: [{ acct, amount, month, card }], gap }. card = the part on on-budget credit cards; cash = the
+ * rest (checking, savings, cash, off-budget cards, unexplained shortfall). byAcct also lists off-budget
+ * accounts. card + cash always equals -available: if the ledger doesn't come to the same (an
+ * `available` worked out some other way), the difference (gap = -available - ledger) is cash.
+ */
+export function overspendLedger(data, month, catId, available) {
+  const out = { card: 0, cash: 0, byCard: {}, byAcct: {}, pieces: [], gap: 0 };
+  const over = -available;
+  if (!(over > 0)) return out;
+  const h = categoryHistory(data, catId);
+  let lo = 0, hi = h.ms.length;   // the last month with anything in it, on or before `month`
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (h.ms[mid] <= month) lo = mid + 1; else hi = mid; }
+  const st = lo ? h.st[lo - 1] : { card: [], cash: [], total: 0 };
+  const card = st.card.map(p => ({ ...p })), cash = st.cash.map(p => ({ ...p }));
+  // Reconcile with what was asked: extra debt is unexplained cash; too much comes off cash, then the
+  // oldest card pieces.
+  let diff = out.gap = over - st.total;
+  if (diff > 0) cash.unshift({ acct: null, amt: diff, month, seq: -1 });
+  else if (diff < 0) { diff = -diff; for (const l of [cash, card]) for (const p of l) { const x = Math.min(diff, p.amt); p.amt -= x; diff -= x; } }
+  for (const [list, isCard] of [[card, true], [cash, false]]) for (const p of list) {
+    if (!p.amt) continue;
+    out.pieces.push({ acct: p.acct, amount: p.amt, month: p.month, card: isCard });
+    if (isCard) { out.card += p.amt; out.byCard[p.acct] = (out.byCard[p.acct] || 0) + p.amt; } else out.cash += p.amt;
+    if (p.acct) out.byAcct[p.acct] = (out.byAcct[p.acct] || 0) + p.amt;
+  }
+  return out;
+}
+
+/** overspendLedger without the pieces: { card, cash, byCard, byAcct }. */
+export function overspendByAccount(data, month, catId, available) {
+  const { card, cash, byCard, byAcct } = overspendLedger(data, month, catId, available);
+  return { card, cash, byCard, byAcct };
 }
 
 // --- credit card coverage ----------------------------------------------------
@@ -229,38 +438,39 @@ export function cardCoverage(acct, data, month) {
   return coverageAll(data, month)[acct.id] || { debt: 0, uncovered: 0, ready: 0, uncategorized: 0, overspent: 0, rolled: 0 };
 }
 
+const coverMemo = new WeakMap();
 /**
  * Coverage for every credit card. Debt is uncovered when it came from (a) uncategorized outflows,
  * (b) the card's share of spending in categories now overspent, or (c) the payoff category's
  * shortfall: card overspending rolled there at month end (and starting balances put there), counted
- * on the card it came from and paid off in debt plan order (see below).
+ * on the card it came from and paid off in debt plan order (see below). Cached per data and month
+ * like monthView (Accounts asks once per card); treat it as read-only.
  */
 export function coverageAll(data, month) {
+  const memo = dataMemo(coverMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs]);
+  let c = memo.get(month);
+  if (!c) memo.set(month, c = computeCoverage(data, month));
+  return c;
+}
+function computeCoverage(data, month) {
   const v = monthView(data, month);
   const availByCat = {};
   for (const g of v.groups) for (const r of g.rows) availByCat[r.id] = r.available;
   const payoff = data.prefs?.payoff_category_id || null;
-  // Card spending already rolled into the payoff category, per category (household_prefs 'rolled:YYYY-MM',
-  // written in the same undoable batch as the roll). That share is counted in (c), not again in (b).
-  const rolledFrom = {};
-  for (const [k, val] of Object.entries(data.prefs || {})) {
-    if (!k.startsWith('rolled:') || k.slice(7) > month) continue;
-    try { for (const [cid, amt] of Object.entries(JSON.parse(val))) rolledFrom[cid] = (rolledFrom[cid] || 0) + amt; } catch {}
-  }
+  // (b) The card share of each overspent category, per account (overspendByAccount). Card spending
+  // already rolled into the payoff category (household_prefs 'rolled:YYYY-MM') is left out there: it's
+  // counted in (c), not again in (b).
+  const splits = [];
+  for (const [cid, avail] of Object.entries(availByCat)) if (avail < 0 && cid !== payoff) splits.push(overspendByAccount(data, month, cid, avail));
   const out = {};
   for (const acct of data.accounts.filter(a => a.type === 'credit')) {
     const txs = data.txs.filter(t => t.account_id === acct.id);
-    const debt = Math.max(0, -txs.reduce((s, t) => s + t.amount, 0));
+    const debt = Math.max(0, -txs.reduce((s, t) => s + safeCents(t.amount), 0));
     if (debt === 0) { out[acct.id] = { debt: 0, uncovered: 0, ready: 0, uncategorized: 0, overspent: 0, rolled: 0 }; continue; }
     let uncategorized = 0;
     for (const t of txs) if (!t.transfer_id && !t.category_id && t.amount < 0) uncategorized += -t.amount;
-    const spentOnCardByCat = {};
-    for (const t of txs) if (t.category_id && t.category_id !== payoff && t.amount < 0 && t.date.slice(0, 7) <= month) spentOnCardByCat[t.category_id] = (spentOnCardByCat[t.category_id] || 0) + -t.amount;
     let overspent = 0;
-    for (const [cid, spent] of Object.entries(spentOnCardByCat)) {
-      const avail = availByCat[cid] ?? 0;
-      if (avail < 0) overspent += Math.min(-avail, Math.max(0, spent - (rolledFrom[cid] || 0)));
-    }
+    for (const s of splits) overspent += s.byAcct[acct.id] || 0;
     const base = Math.min(debt, uncategorized + overspent);
     out[acct.id] = { debt, base, uncategorized, overspent, rolled: 0, onBudget: !!acct.on_budget };
   }
@@ -378,7 +588,34 @@ export const dayLabel = iso => {
 
 // --- money formatting ----------------------------------------------------
 export const fmt = c => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export const parseMoney = s => Math.round(parseFloat(String(s).replace(/[^0-9.-]/g, '') || '0') * 100);
+/**
+ * What was typed in a money box, in cents: 0 for an empty box, null for anything that isn't an amount
+ * ("-", ".", "-.", "--5", a number too big to count exactly). Boxes that change saved money use this
+ * and leave things as they were on null.
+ */
+export const readMoney = s => {
+  const t = String(s ?? '').replace(/[^0-9.-]/g, '');
+  if (!t) return 0;
+  const n = Math.round(parseFloat(t) * 100);
+  return Number.isSafeInteger(n) ? (n || 0) : null;   // (n || 0): never -0
+};
+/**
+ * What was typed in a percent box (an interest rate), as a number: 0 for an empty box, null for
+ * anything that isn't a rate of 0 or more ("-5", "--5", "-", ".", "1.2.3", "abc", "n/a"). Like readMoney, the box
+ * keeps what it had on null.
+ */
+export const readRate = s => {
+  if (!String(s ?? '').trim()) return 0;                 // a blank box
+  const t = String(s).replace(/[^0-9.-]/g, '');
+  if (!t) return null;                                    // letters only ("abc", "n/a"): not a rate
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(t)) return null;   // a minus sign anywhere: a negative rate, refused
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+};
+/** readMoney, with anything that isn't an amount as 0. Never NaN. */
+export const parseMoney = s => readMoney(s) ?? 0;
+/** A stored amount, or 0 if it isn't a number (a bad value saved by an older version counts as $0, that row only). */
+export const safeCents = x => (Number.isFinite(x) ? x : 0);
 
 /** When a transaction was entered (ms): its entry time, or for old rows their last change. */
 export const stamp = t => t.created_at || t.updated_at || 0;
@@ -391,7 +628,7 @@ export const stampLabel = t => new Date(stamp(t)).toLocaleString([], { month: 's
 /** Cards and loans you owe on, with APR and minimum (entered in the debt planner, or estimated). */
 export function debtList(data) {
   const bal = {};
-  for (const t of data.txs) bal[t.account_id] = (bal[t.account_id] || 0) + t.amount;
+  for (const t of data.txs) bal[t.account_id] = (bal[t.account_id] || 0) + safeCents(t.amount);
   let out_ = new Set(); try { out_ = new Set(JSON.parse(data.prefs?.['debt:exclude'] || '[]')); } catch {}
   return data.accounts.filter(a => !a.closed && (a.type === 'credit' || a.type === 'loan') && (bal[a.id] || 0) < 0).map(a => {
     const owed = -bal[a.id];

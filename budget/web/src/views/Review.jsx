@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { useUI, useModal, confirmUndo, nav } from '../main.jsx';
 import { historyList, undoBatch } from '../store.js';
 import { monthView, monthLabel, addMonths, fmt, ym } from '../budget.js';
-import { netWorthSeries, fillToTargets, ageOfMoney } from '../features.js';
+import { netWorthSeries, fillToTargets, ageOfMoney, isClosedMonth } from '../features.js';
 import { assign, beginBatch, endBatch } from '../store.js';
 import { CoverSheet } from './Cover.jsx';
 
@@ -30,8 +30,10 @@ export function Review({ data, month, onClose }) {
   const [rolled, setRolled] = useState(null);
   useEffect(() => { historyList(400).then(l => setRolled(l.find(b => !b.undone && (b.label || '').startsWith('Rolled ') && b.label.endsWith(`(${month})`)) || null)); }, [month]);
 
+  // A closed month's assignments are locked: no covering it (the Cover sheet refuses too).
+  const closed = isClosedMonth(data, month);
   const [covering, setCovering] = useState(false);
-  const coverAll = () => setCovering(true);
+  const coverAll = () => { if (!closed) setCovering(true); };
   const fillNext = async () => { beginBatch(`Fill to targets · ${monthLabel(next)}`); try { for (const f of fills) await assign(f.id, next, f.assigned); } finally { endBatch(); } ui.toast(`Filled ${fills.length} categories for ${monthLabel(next).split(' ')[0]}`); };
 
   const Line = ({ l, v: val, cls }) => <div class="ln"><span>{l}</span><b class={'money ' + (cls || '')}>{val}</b></div>;
@@ -39,7 +41,7 @@ export function Review({ data, month, onClose }) {
     <div class="scrim">
       <div class="sheet" role="dialog" aria-modal="true" aria-label="Month review">
         <div class="handle" />
-        <div class="row between"><b>{monthLabel(month)} in review</b><span class="row"><button class="link" onClick={() => { onClose(); setTimeout(() => nav('#/recap?month=' + month), 250); }} style="font-weight:600;color:var(--pos)">✨ Recap</button><button class="ghost" onClick={onClose}>Close</button></span></div>
+        <div class="row between sheethead"><b>{monthLabel(month)} in review</b><span class="row"><button class="link" onClick={() => { onClose(); setTimeout(() => nav('#/recap?month=' + month), 250); }} style="font-weight:600;color:var(--pos)">✨ Recap</button><button class="ghost" onClick={onClose}>Close</button></span></div>
         <div class="mcheck" style="padding:0">
           <Line l="Income" v={fmt(v.income_total)} cls="pos" />
           <Line l="Spent" v={fmt(-spent)} />
@@ -65,7 +67,7 @@ export function Review({ data, month, onClose }) {
           </div>
         )}
         {over.length > 0 && (
-          <div class="warn"><span>{over.length} overspent · {fmt(over.reduce((s, r) => s + r.available, 0))}</span><button class="primary" style="min-height:32px;padding:4px 10px" onClick={coverAll}>Cover all</button></div>
+          <div class="warn"><span>{over.length} overspent · {fmt(over.reduce((s, r) => s + r.available, 0))}</span>{closed ? <span class="head">🔒 Month closed</span> : <button class="primary" style="min-height:32px;padding:4px 10px" onClick={coverAll}>Cover all</button>}</div>
         )}
         {isPast && (
           <div class="col" style="gap:6px">
@@ -78,7 +80,7 @@ export function Review({ data, month, onClose }) {
           </div>
         )}
       </div>
-      {covering && <CoverSheet data={data} month={month} ids={over.map(r => r.id)} ui={ui} onClose={() => setCovering(false)} />}
+      {covering && !closed && <CoverSheet data={data} month={month} ids={over.map(r => r.id)} ui={ui} onClose={() => setCovering(false)} />}
     </div>
   ), document.body);
 }

@@ -79,10 +79,11 @@ const perBudgetKey = tbl => tbl === 'household_prefs';
 // Tables that participate in sync, in dependency order.
 export const SYNC_TABLES = ['accounts', 'category_groups', 'categories', 'budget_months', 'transactions', 'scheduled', 'payee_rules', 'household_prefs'];
 
-const COLS = {}, DEFAULTS = {};
+const COLS = {}, DEFAULTS = {}, INFO = {};
 for (const t of SYNC_TABLES) {
   const info = db.prepare(`PRAGMA table_info(${t})`).all();
   COLS[t] = info.map(c => c.name);
+  INFO[t] = info.map(c => ({ name: c.name, int: /INT/i.test(c.type), notnull: !!c.notnull, dflt: c.dflt_value != null }));
   // Columns that can't be null but have a default: a null from a client means "use the default",
   // so one odd row can't fail the whole sync with a constraint error.
   DEFAULTS[t] = Object.fromEntries(info.filter(c => c.notnull && c.dflt_value != null).map(c => [c.name, db.prepare(`SELECT ${c.dflt_value} v`).get().v]));
@@ -90,9 +91,93 @@ for (const t of SYNC_TABLES) {
 
 export function now() { return Date.now(); }
 
+// ---- what a synced row may hold ---------------------------------------------------------------
+// Money is integer cents, flags are 0/1, ids and text are strings, dates are YYYY-MM-DD and months
+// YYYY-MM. Values that mean the same thing are accepted as they are ("-500" for -500, true for 1,
+// 12 for "12", 1234.5 cents rounded); anything else refuses the row, never the whole sync.
+const DATE = /^\d{4}-\d{2}-\d{2}$/, MONTH = /^\d{4}-\d{2}$/;
+const DATES = { transactions: ['date'], scheduled: ['next_date'], categories: ['goal_date'] };
+const MONTHS = { budget_months: ['month'] };
+const FLAGS = new Set(['on_budget', 'closed', 'is_income', 'auto']);   // deleted: anything truthy is 1, as always
+const OPTIONAL_DATE = new Set(['categories.goal_date']);   // may be empty: no goal date
+const SERVER_SET = new Set(['id', 'household_id', 'updated_at', 'created_at', 'deleted']);
+// Text columns with a fixed set of values (what the web app and the Android app offer). Matched
+// without regard to case or spaces; a row that already holds some other value may keep it.
+export const ENUMS = {
+  'accounts.type': ['checking', 'savings', 'cash', 'credit', 'loan'],
+  'scheduled.frequency': ['weekly', 'biweekly', 'monthly', 'yearly'],
+};
+// A device's clock can be wrong: a change is never dated more than this far ahead of the server's.
+export const MAX_AHEAD = 5 * 60_000;
+const toInt = v => {
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'number') return Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER ? Math.round(v) : undefined;
+  if (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) { const n = Number(v); return Math.abs(n) <= Number.MAX_SAFE_INTEGER ? Math.round(n) : undefined; }
+  return undefined;
+};
+/**
+ * Checks (and normalises) one incoming row for a table. isNew: the server doesn't have it yet, so
+ * every required column must be there. prev: the row as the server has it, if known. Returns
+ * { row } or { error } (which column, and why).
+ */
+export function checkRow(tbl, row, isNew = false, prev = null) {
+  if (!SYNC_TABLES.includes(tbl)) return { error: 'unknown table' };
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return { error: 'not a row' };
+  const out = { ...row };
+  // Deleting a row the server has: what the device holds for it doesn't matter (it may be a bad
+  // value saved by an older version), so a column that isn't valid is left as the server has it.
+  const removing = !isNew && !!row.deleted;
+  const fail = (k, error) => (removing ? (delete out[k], null) : { error });
+  if ('id' in row && row.id != null) {
+    if (typeof row.id !== 'string' && typeof row.id !== 'number') return { error: 'id must be text' };
+    out.id = String(row.id);
+    if (!out.id || out.id.length > 200) return { error: 'id must be 1 to 200 characters' };
+  }
+  for (const c of INFO[tbl]) {
+    const k = c.name;
+    if (k === 'id' || k === 'household_id') continue;
+    if (!(k in row) || row[k] == null) {
+      if (isNew && c.notnull && !c.dflt && !SERVER_SET.has(k)) { const e = fail(k, `${k} is required`); if (e) return e; continue; }
+      if (k in row && c.notnull && !c.dflt && !SERVER_SET.has(k)) { const e = fail(k, `${k} can't be empty`); if (e) return e; continue; }
+      continue;
+    }
+    let v = row[k];
+    if (k === 'deleted') { out[k] = v ? 1 : 0; continue; }
+    if (c.int) {
+      v = toInt(v);
+      if (v === undefined) { const e = fail(k, `${k} must be a whole number`); if (e) return e; continue; }
+      if (FLAGS.has(k) && v !== 0 && v !== 1) { const e = fail(k, `${k} must be 0 or 1`); if (e) return e; continue; }
+      if (tbl === 'transactions' && k === 'cleared' && (v < 0 || v > 2)) { const e = fail(k, 'cleared must be 0, 1 or 2'); if (e) return e; continue; }
+    } else {
+      if (typeof v === 'number' && Number.isFinite(v)) v = String(v);
+      if (typeof v !== 'string') { const e = fail(k, `${k} must be text`); if (e) return e; continue; }
+      if (v.length > (k === 'value' ? 1_000_000 : 20_000)) { const e = fail(k, `${k} is too long`); if (e) return e; continue; }
+      if (DATES[tbl]?.includes(k) && !DATE.test(v) && !(v === '' && OPTIONAL_DATE.has(`${tbl}.${k}`))) { const e = fail(k, `${k} must be a date (YYYY-MM-DD)`); if (e) return e; continue; }
+      if (MONTHS[tbl]?.includes(k) && !MONTH.test(v)) { const e = fail(k, `${k} must be a month (YYYY-MM)`); if (e) return e; continue; }
+      const allowed = ENUMS[`${tbl}.${k}`];
+      if (allowed && !(prev && prev[k] === v)) {
+        const n = v.trim().toLowerCase();
+        if (!allowed.includes(n)) { const e = fail(k, `${k} must be one of ${allowed.join(', ')}`); if (e) return e; continue; }
+        v = n;
+      }
+    }
+    out[k] = v;
+  }
+  return { row: out };
+}
+const known = (tbl, id, hh) => id != null && !!(perBudgetKey(tbl)
+  ? db.prepare(`SELECT 1 FROM ${tbl} WHERE id = ? AND household_id = ?`).get(String(id), hh)
+  : db.prepare(`SELECT 1 FROM ${tbl} WHERE id = ?`).get(String(id)));
+
 /** Insert or update a row (last-write-wins on updated_at) and log the change. */
 export function upsert(tbl, row, householdId, actor = null) {
   if (!SYNC_TABLES.includes(tbl)) throw new Error('bad table');
+  const had = row?.id != null ? db.prepare(`SELECT * FROM ${tbl} WHERE id = ? AND household_id = ?`).get(String(row.id), householdId) : null;
+  const chk = checkRow(tbl, row, !known(tbl, row?.id, householdId), had);
+  if (chk.error) return { id: row?.id ?? null, skipped: true, invalid: chk.error };
+  row = chk.row;
+  const limit = now() + MAX_AHEAD;
+  if (Number(row.updated_at) > limit) row.updated_at = limit;   // a device clock far ahead can't pin a row
   const cols = COLS[tbl];
   const clean = {};
   for (const c of cols) if (c in row) clean[c] = row[c] == null && c in DEFAULTS[tbl] ? DEFAULTS[tbl][c] : row[c];
@@ -100,7 +185,7 @@ export function upsert(tbl, row, householdId, actor = null) {
   if (tbl === 'transactions') {   // the entry time is kept as first recorded; a new row without one gets now
     const had = db.prepare('SELECT created_at FROM transactions WHERE id = ?').get(clean.id || '');
     if (had?.created_at) clean.created_at = had.created_at;
-    else if (!clean.created_at) clean.created_at = Number(row.updated_at) || now();
+    else if (!clean.created_at) clean.created_at = Math.min(Number(row.updated_at) || now(), limit);
   }
   clean.id = clean.id || randomUUID();
   clean.updated_at = clean.updated_at || now();
@@ -117,8 +202,14 @@ export function upsert(tbl, row, householdId, actor = null) {
     if (owner && owner.household_id !== householdId) return { id: clean.id, skipped: true, conflict: 'other_budget' };
   }
 
-  const existing = db.prepare(`SELECT updated_at FROM ${tbl} WHERE id = ? AND household_id = ?`).get(clean.id, householdId);
+  const existing = db.prepare(`SELECT * FROM ${tbl} WHERE id = ? AND household_id = ?`).get(clean.id, householdId);
+  // A row an older version let a device date far in the future would never change again: the
+  // newest change to it takes its date instead (equal dates apply, on the server and on devices).
+  if (existing && existing.updated_at > limit && clean.updated_at < existing.updated_at) clean.updated_at = existing.updated_at;
   if (existing && existing.updated_at > clean.updated_at) return { id: clean.id, skipped: true };
+  // A change to a row the server has keeps its values for the columns not sent (a delete sends
+  // only id and deleted): SQLite checks NOT NULL on the row as inserted, before ON CONFLICT.
+  if (existing) for (const c of cols) if (!(c in clean)) clean[c] = existing[c];
 
   // budget_months is unique per (household, category, month). If a different row already
   // holds that slot, retire it so the incoming row wins instead of the insert failing.
@@ -140,8 +231,13 @@ export function upsert(tbl, row, householdId, actor = null) {
   return { id: clean.id };
 }
 
+/** The date for a change the server makes itself: now, and always after the row's current one. */
+export function writeTime(tbl, id, householdId) {
+  const had = id != null ? db.prepare(`SELECT updated_at FROM ${tbl} WHERE id = ? AND household_id = ?`).get(String(id), householdId) : null;
+  return Math.max(now(), Math.min((Number(had?.updated_at) || 0) + 1, Number.MAX_SAFE_INTEGER));
+}
 export function softDelete(tbl, id, householdId) {
-  return upsert(tbl, { id, deleted: 1, updated_at: now() }, householdId);
+  return upsert(tbl, { id, deleted: 1, updated_at: writeTime(tbl, id, householdId) }, householdId);
 }
 
 export function list(tbl, householdId, where = '', params = []) {

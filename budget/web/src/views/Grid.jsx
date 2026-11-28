@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useContext } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { Shell, Embedded, useModal, useUI } from '../main.jsx';
 import { useWidth } from './Board.jsx';
-import { monthView, ym, addMonths, monthLabel, fmt, parseMoney } from '../budget.js';
+import { monthView, ym, addMonths, monthLabel, fmt, readMoney } from '../budget.js';
 import { assign } from '../store.js';
 import { isClosedMonth } from '../features.js';
 import { Select } from './Pick.jsx';
@@ -66,7 +66,7 @@ function AssignCell({ r, month, locked }) {
   if (!r) return null;
   return (
     <input class="num cellin" inputMode="decimal" disabled={locked} value={v ?? (r.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
-      onInput={e => setV(e.target.value)} onBlur={async () => { if (v !== null) { await assign(r.id, month, parseMoney(v)); setV(null); } }}
+      onInput={e => setV(e.target.value)} onBlur={async () => { if (v !== null) { const c = readMoney(v); setV(null); if (c !== null && c !== r.assigned) await assign(r.id, month, c); } }}
       onKeyDown={e => e.key === 'Enter' && e.target.blur()} />
   );
 }
@@ -122,7 +122,8 @@ function CellSheet({ data, c, month, r, onClose }) {
   const locked = isClosedMonth(data, month);
   const [v, setV] = useState(r ? (r.assigned / 100).toFixed(2) : '0.00');
   const prev = (() => { const pv = monthView(data, addMonths(month, -1)); for (const g of pv.groups) for (const x of g.rows) if (x.id === c.id) return x; return null; })();
-  const save = async cents => { await assign(c.id, month, cents); ui.toast(`${c.name} · ${monthLabel(month)}: assigned ${fmt(cents)}`, { plain: true }); onClose(); };
+  const typed = readMoney(v);   // null: not an amount ("-", "."), so Save waits for one
+  const save = async cents => { if (cents === null) return; await assign(c.id, month, cents); ui.toast(`${c.name} · ${monthLabel(month)}: assigned ${fmt(cents)}`, { plain: true }); onClose(); };
   return createPortal((
     <div class="scrim">
       <div class="sheet cellsheet" role="dialog" aria-modal="true" aria-label={`${c.name}, ${monthLabel(month)}`}>
@@ -134,13 +135,13 @@ function CellSheet({ data, c, month, r, onClose }) {
           {c.target > 0 && <span><span class="head">Target</span><b class="money">{fmt(c.target)}</b></span>}
         </div>
         {locked ? <span class="head">{monthLabel(month)} is closed. Reopen it under Settings › Budget rules to change it.</span> : <>
-          <label class="field"><span class="lbl">Assigned</span><input class="num" inputMode="decimal" autofocus value={v} onFocus={e => e.target.select()} onInput={e => setV(e.target.value)} onKeyDown={e => e.key === 'Enter' && save(parseMoney(v))} /></label>
+          <label class="field"><span class="lbl">Assigned</span><input class="num" inputMode="decimal" autofocus value={v} onFocus={e => e.target.select()} onInput={e => setV(e.target.value)} onKeyDown={e => e.key === 'Enter' && save(typed)} /></label>
           <div class="chips">
             {prev && prev.assigned > 0 && <button class="chip" onClick={() => setV((prev.assigned / 100).toFixed(2))}>Same as {monthLabel(addMonths(month, -1)).split(' ')[0]}: {fmt(prev.assigned)}</button>}
             {c.target > 0 && <button class="chip" onClick={() => setV((c.target / 100).toFixed(2))}>Target: {fmt(c.target)}</button>}
             {r && r.activity < 0 && <button class="chip" onClick={() => setV((-r.activity / 100).toFixed(2))}>What was spent: {fmt(-r.activity)}</button>}
           </div>
-          <button class="primary" onClick={() => save(parseMoney(v))}>Save</button>
+          <button class="primary" disabled={typed === null} onClick={() => save(typed)}>Save</button>
         </>}
       </div>
     </div>

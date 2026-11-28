@@ -84,7 +84,9 @@ export function Budgets() {
   const convert = async (b, act) => {
     if (act === 'online') {
       if (!(await ask(`Put ${b.name} on your server?\n\nOnce Budget checks that your server can be reached, creates a budget called "${b.name}" there and uploads everything in it. It then syncs like your other server budgets.`, { title: 'Put on your server', ok: 'Continue' }))) return;
-      await linkServer(b.id, connected.id);
+      // The app asks too (bridge 13): its screens would see this budget. Cancelling there is a quiet cancel.
+      const r = await linkServer(b.id, connected.id).catch(e => ({ ok: false, message: e.message }));
+      if (r && r.ok === false) { if (!r.cancelled && r.message) ui.toast(r.message); return; }
     }
     setPendingAction(b.id, act);
     if (b.id === state?.active) { setPickerActive(false); location.replace('#/more/sync'); reloadApp(); }

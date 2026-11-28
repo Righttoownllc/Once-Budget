@@ -2,7 +2,7 @@
 // phone that uses it holds its own device key (revocable). Phones get theirs by pairing: the signed-in
 // browser shows a QR code (and a 6-digit code) that works once, for 10 minutes. Nothing here ever
 // talks to anyone but the user's own devices.
-import { randomBytes, scryptSync, timingSafeEqual, createHash, randomInt } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual, createHash, randomInt, generateKeyPairSync, createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
 import QRCode from 'qrcode';
 import { db, now } from './db.js';
 
@@ -20,16 +20,50 @@ const setting = k => db.prepare('SELECT value FROM server_settings WHERE key = ?
 const setSetting = (k, v) => db.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
 const sha = s => createHash('sha256').update(s).digest('hex');
 
+// ---- the server's signing key (v1.73) -----------------------------------------------------------
+// An ECDSA P-256 key made once, on first start, kept in server_settings (so it survives container
+// updates and is in every database backup). It signs /api/app/manifest; phones pin its keyId at
+// pairing or first connect, so a fake server or anyone on the network can't swap in screens.
+// The private key never leaves this module: only the public key, its id and signatures do.
+const SIGN_KEY = 'ui_signing_key';
+const signingKey = (() => {
+  let pem = setting(SIGN_KEY);
+  if (!pem) {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    // INSERT OR IGNORE then read back: if two processes start at once, both use the one that won.
+    db.prepare('INSERT OR IGNORE INTO server_settings (key, value) VALUES (?, ?)').run(SIGN_KEY, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    pem = setting(SIGN_KEY);
+  }
+  return createPrivateKey(pem);
+})();
+const publicDer = createPublicKey(signingKey).export({ type: 'spki', format: 'der' });
+/** Base64 SPKI DER of the server's public key. */
+export const serverPublicKey = publicDer.toString('base64');
+/** Lowercase hex SHA-256 of the public key's SPKI DER bytes. */
+export const serverKeyId = createHash('sha256').update(publicDer).digest('hex');
+/** A short fingerprint a person can compare: the first 20 hex characters of a keyId, lowercase, in groups of 4. */
+export const keyFingerprint = keyId => String(keyId || '').toLowerCase().slice(0, 20).match(/.{1,4}/g)?.join(' ') || '';
+/** Base64 DER ECDSA-SHA256 signature over bytes. */
+export const signBytes = bytes => cryptoSign('sha256', bytes, signingKey).toString('base64');
+
 // ---- password ---------------------------------------------------------------------------------
 export const hasPassword = () => !!setting('password');
-export function setPassword(pw) {
-  const salt = randomBytes(16);
-  setSetting('password', `scrypt:${salt.toString('hex')}:${scryptSync(pw, salt, 32).toString('hex')}`);
+// scrypt runs on libuv's thread pool, so checking a password doesn't stall every other request.
+const scryptAsync = (pw, salt) => new Promise((res, rej) => scrypt(pw, salt, 32, (e, k) => (e ? rej(e) : res(k))));
+const hashOf = async pw => { const salt = randomBytes(16); return `scrypt:${salt.toString('hex')}:${(await scryptAsync(pw, salt)).toString('hex')}`; };
+/** Replaces the server password. */
+export async function setPassword(pw) { setSetting('password', await hashOf(pw)); }
+/** Creates the server password if there still isn't one (false: someone else just created it). */
+export async function createPassword(pw) {
+  const h = await hashOf(pw);
+  if (hasPassword()) return false;   // checked again after the await: two first visits can't both win
+  setSetting('password', h);
+  return true;
 }
-export function checkPassword(pw) {
+export async function checkPassword(pw) {
   const stored = setting('password'); if (!stored || typeof pw !== 'string') return false;
   const [, salt, hash] = stored.split(':');
-  const got = scryptSync(pw, Buffer.from(salt, 'hex'), 32);
+  const got = await scryptAsync(pw, Buffer.from(salt, 'hex'));
   return timingSafeEqual(got, Buffer.from(hash, 'hex'));
 }
 
@@ -55,10 +89,15 @@ export const adoptDevices = adminId => db.prepare('UPDATE devices SET user_id = 
 
 // ---- pairing codes ----------------------------------------------------------------------------
 /** A one-time code that signs a phone or browser in as this person. */
+/** A new code replaces the person's earlier unused ones, so only one works at a time. */
 export function newPairCode(userId = null) {
   db.prepare('DELETE FROM pair_codes WHERE expires_at < ?').run(now());
-  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  db.prepare('INSERT OR REPLACE INTO pair_codes (code, expires_at, user_id) VALUES (?, ?, ?)').run(code, now() + 10 * 60_000, userId);
+  if (userId) db.prepare('DELETE FROM pair_codes WHERE user_id = ?').run(userId);
+  else db.prepare('DELETE FROM pair_codes WHERE user_id IS NULL').run();
+  let code;
+  do code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  while (db.prepare('SELECT 1 FROM pair_codes WHERE code = ?').get(code));   // never take over someone else's live code
+  db.prepare('INSERT INTO pair_codes (code, expires_at, user_id) VALUES (?, ?, ?)').run(code, now() + 10 * 60_000, userId);
   return code;
 }
 /** Uses up a pairing code: { user_id } if it was valid, otherwise null. */
@@ -75,19 +114,82 @@ export const awayAddress = () => setting('away_url') || '';
 // Access would turn it away before it reaches the server.
 export const homeAddress = () => setting('home_url') || '';
 export const setHomeAddress = u => setSetting('home_url', u || '');
-export const isPrivate = u => /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost|[^/]*\.local\b)/.test(u || '');
+/** Whether an address is on the home network: a private IPv4 address, localhost, or a *.local name. */
+export function isPrivate(u) {
+  let url; try { url = new URL(u || ''); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  const h = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(h);
+  return h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local');
+}
 export const setAwayAddress = u => setSetting('away_url', u || '');
 
 // ---- slowing down guessing --------------------------------------------------------------------
 const tries = new Map();
-/** False when this IP has failed too often in the last 10 minutes (5 password / 10 code attempts). */
-export function allowed(ip, kind) {
-  const k = kind + ':' + ip, t = now();
-  const list = (tries.get(k) || []).filter(x => t - x < 10 * 60_000);
-  tries.set(k, list);
+const WINDOW = 10 * 60_000;
+// Codes are 6 digits (people type them), so guessing is also capped across every address: after
+// CODE_CAP wrong codes in 10 minutes, all outstanding codes stop working and no code is accepted
+// for the next 10 minutes (show a new one afterwards). Anyone who can reach the server can use
+// this to pause pairing for 10 minutes; that's the accepted price of the cap.
+const CODE_CAP = 30;
+let codeFails = [], codesLockedUntil = 0;
+// Passwords are capped across every public address too (an address can be spoofed or changed):
+// after PW_FREE wrong passwords in 10 minutes from the internet, each further try from the internet
+// waits for the one before, 1 s doubling up to PW_MAX_WAIT. Tries from the home network (private
+// addresses) neither count toward this cap nor wait for it, so an attacker on the internet can't
+// lock the owner out at home; the per-address limit still applies to them. Paired devices and
+// Cloudflare sign-ins aren't affected.
+const PW_FREE = 20, PW_MAX_WAIT = 60_000;
+let pwFails = [];
+const pwWait = t => {
+  pwFails = pwFails.filter(x => t - x < WINDOW);
+  if (pwFails.length < PW_FREE) return 0;
+  const wait = Math.min(PW_MAX_WAIT, 1000 * 2 ** (pwFails.length - PW_FREE));
+  return Math.max(0, pwFails[pwFails.length - 1] + wait - t);
+};
+/**
+ * False when this IP has failed too often in the last 10 minutes (5 password / 10 code attempts).
+ * local: the address is on the home network (isPrivateIp), so the server-wide password cap doesn't apply.
+ */
+export function allowed(ip, kind, local = false) {
+  const t = now();
+  if (kind === 'pair' && t < codesLockedUntil) return false;
+  if (kind === 'login' && !local && pwWait(t) > 0) return false;
+  for (const [k, list] of tries) if (!list.some(x => t - x < WINDOW)) tries.delete(k);   // keep the map small
+  const k = kind + ':' + ip;
+  const list = (tries.get(k) || []).filter(x => t - x < WINDOW);
+  if (list.length) tries.set(k, list);
   return list.length < (kind === 'login' ? 5 : 10);
 }
-export const failed = (ip, kind) => { const k = kind + ':' + ip; tries.set(k, [...(tries.get(k) || []), now()]); };
+export function failed(ip, kind, local = false) {
+  const k = kind + ':' + ip, t = now();
+  tries.set(k, [...(tries.get(k) || []), t]);
+  if (kind === 'login') { if (local) return; pwFails.push(t); if (pwFails.length === PW_FREE) console.warn(`[login] ${PW_FREE} wrong passwords in 10 minutes: each further try now waits a little longer (up to a minute).`); return; }
+  if (kind !== 'pair') return;
+  codeFails = codeFails.filter(x => t - x < WINDOW).concat(t);
+  if (codeFails.length >= CODE_CAP) {
+    codesLockedUntil = t + WINDOW; codeFails = [];
+    db.prepare('DELETE FROM pair_codes').run();
+    console.warn(`[pairing] ${CODE_CAP} wrong pairing codes in 10 minutes: every code was cancelled, and codes are refused for 10 minutes.`);
+  }
+}
+/**
+ * One password try from this address: 'ok', 'wrong', or 'limited' (too many tries; nothing was
+ * checked). The try counts as a failure from the moment it starts, so many sent at once can't all
+ * slip in before the first is checked; a right password takes it back. local: the address is a
+ * private one (home network), which the server-wide cap neither counts nor holds back.
+ */
+export async function tryPassword(ip, pw, local = false) {
+  if (!allowed(ip, 'login', local)) return 'limited';
+  failed(ip, 'login', local);
+  const k = 'login:' + ip, mark = tries.get(k).at(-1);
+  if (!(await checkPassword(String(pw ?? '')))) return 'wrong';
+  const l = tries.get(k); if (l) { const i = l.lastIndexOf(mark); if (i >= 0) l.splice(i, 1); }
+  const j = pwFails.lastIndexOf(mark); if (j >= 0) pwFails.splice(j, 1);
+  return 'ok';
+}
+/** Signs every device out except one (after the server password changes). keepId null: all of them. */
+export const removeOtherDevices = keepId => db.prepare('DELETE FROM devices WHERE id IS NOT ?').run(keepId ?? null).changes;
 
 // ---- cookies ----------------------------------------------------------------------------------
 export const COOKIE = 'budget_session';
@@ -98,6 +200,15 @@ export function cookieFrom(header) {
 export const sessionCookie = (token, secure) => `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}${secure ? '; Secure' : ''}`;
 
 // ---- pages (small, self-contained, no scripts from anywhere else) -----------------------------
+// The pages' only script, served as /server-page.js (the pages' CSP allows no inline code):
+// forms with data-confirm ask first; an element with data-go opens its link after a moment.
+export const PAGE_SCRIPT = `document.addEventListener('submit', function (e) {
+  var b = e.submitter, m = (b && b.getAttribute('data-confirm')) || e.target.getAttribute('data-confirm');
+  if (m && !window.confirm(m)) e.preventDefault();
+});
+var go = document.querySelector('[data-go]');
+if (go) setTimeout(function () { location.href = go.getAttribute('href'); }, Number(go.getAttribute('data-go')) || 300);
+`;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export function page(title, body) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · Once Budget</title>
@@ -116,7 +227,7 @@ button,.btn{font:inherit;font-weight:600;padding:11px 16px;border:0;border-radiu
 .qr{display:flex;justify-content:center;background:#fff;border-radius:12px;padding:12px}.qr svg{width:240px;height:240px}
 .code{font-size:34px;font-weight:700;letter-spacing:.2em;text-align:center;font-variant-numeric:tabular-nums}
 .dev{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);padding-top:8px}
-</style></head><body><header><span>Once Budget · your server</span><b>${esc(title)}</b></header><main>${body}</main></body></html>`;
+</style><script src="/server-page.js" defer></script></head><body><header><span>Once Budget · your server</span><b>${esc(title)}</b></header><main>${body}</main></body></html>`;
 }
 
 export function setupPage(err) {
@@ -150,11 +261,10 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}
  */
 export async function pairPage(origin, code, flash, viewer, people = [], budgets = [], forId = null) {
   const away = awayAddress();
-  if (isPrivate(origin) && origin !== homeAddress()) setHomeAddress(origin);
   const home = isPrivate(origin) ? origin : homeAddress() || origin;
   // A camera app treats a budget:// link as text (and searches for it), so the QR code is an
   // ordinary web link to a small page on the server that opens Budget, or shows the code to type.
-  const q = `u=${encodeURIComponent(home)}${away && away !== home ? `&a=${encodeURIComponent(away)}` : ''}&c=${code}`;
+  const q = `u=${encodeURIComponent(home)}${away && away !== home ? `&a=${encodeURIComponent(away)}` : ''}&c=${code}&k=${serverKeyId}`;
   const svg = await QRCode.toString(`${home}/pair/open?${q}`, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
   origin = home;
   const devs = listDevices(viewer.admin ? null : viewer.id);
@@ -168,12 +278,13 @@ ${viewer.admin && people.length > 1 ? `<form method="get" action="/pair" style="
 <p style="margin:0"><b>${forName ? `For ${esc(forName)}:` : 'On your phone:'}</b> connected to your home Wi-Fi, open the camera app, point it at this code and open the link. Then tap <b>Open in Once Budget</b>. (Or in Once Budget: Settings › Sync &amp; server › Pair with a code. In a browser: the sign-in page, Sign in with a code.)</p>
 <div class="qr">${svg}</div>
 <div class="code">${code.slice(0, 3)} ${code.slice(3)}</div>
+<p class="muted" style="margin:0;text-align:center">Screens key: <b>${esc(keyFingerprint(serverKeyId))}</b></p>
 <p class="muted" style="margin:0;text-align:center">Works once, for 10 minutes${forName ? `, and signs in as <b>${esc(forName)}</b>: they see only their own budgets` : ''}. Server address in the code: <b>${esc(origin)}</b>${away ? ` and <b>${esc(away)}</b> from away` : ''}</p>
 <a class="btn ghost" href="/pair${forId ? `?for=${esc(forId)}` : ''}">New code</a>
 </div>
 ${viewer.admin ? `<div class="card"><b>People</b>
 <p class="muted" style="margin:0">Everyone who uses this server. Each person sees only the budgets they belong to; share a budget from Settings › Sync &amp; server in the app.</p>
-${people.map(p => `<form class="dev" method="post" action="/people/remove"><span>${esc(p.name)} <span class="muted">· ${p.admin ? 'admin, knows the server password' : `${listDevices(p.id).length} device${listDevices(p.id).length === 1 ? '' : 's'}`}</span></span>${p.admin ? '' : `<input type="hidden" name="id" value="${esc(p.id)}"><a class="btn ghost" href="/pair?for=${esc(p.id)}">Code</a><button class="ghost" onclick="return confirm('Remove ${esc(p.name).replace(/'/g, '')}? Their phones and browsers are signed out. Budgets only they could open become yours.')">Remove</button>`}</form>`).join('')}
+${people.map(p => `<form class="dev" method="post" action="/people/remove"><span>${esc(p.name)} <span class="muted">· ${p.admin ? 'admin, knows the server password' : `${listDevices(p.id).length} device${listDevices(p.id).length === 1 ? '' : 's'}`}</span></span>${p.admin ? '' : `<input type="hidden" name="id" value="${esc(p.id)}"><a class="btn ghost" href="/pair?for=${esc(p.id)}">Code</a><button class="ghost" data-confirm="${esc(`Remove ${p.name}? Their phones and browsers are signed out. Budgets only they could open become yours.`)}">Remove</button>`}</form>`).join('')}
 </div>
 <form class="card" method="post" action="/people/add"><b>Add a person</b>
 <label>Name<input name="name" required maxlength="40" placeholder="e.g. Sam"></label>
@@ -198,15 +309,22 @@ ${devs.map(d => `<form class="dev" method="post" action="/pair/remove"><span>${e
 
 /** Where the QR code leads: opens Budget on the phone (or shows the address and code to type). */
 export function pairOpenPage(u, a, code) {
-  const q = `u=${encodeURIComponent(u)}${a ? `&a=${encodeURIComponent(a)}` : ''}&c=${code}`;
+  // k: this server's keyId (never the one in the link it was opened from), for the phone to pin.
+  const q = `u=${encodeURIComponent(u)}${a ? `&a=${encodeURIComponent(a)}` : ''}&c=${code}&k=${serverKeyId}`;
   const intent = `intent://pair?${q}#Intent;scheme=budget;package=com.righttoown.budget;end`;
   const c = String(code).replace(/\D/g, '');
   return page('Pair this phone', `<div class="card">
 <p style="margin:0">Open Once Budget to connect it to this server.</p>
-<a class="btn" id="open" href="${esc(intent)}">Open in Once Budget</a>
+<a class="btn" id="open" href="${esc(intent)}" data-go="300">Open in Once Budget</a>
 <p class="muted" style="margin:0">Doesn't open? In Once Budget: <b>Settings › Sync &amp; server › Pair with a code</b>, and enter:</p>
 <p style="margin:0">Address <b>${esc(u)}</b></p>
 <div class="code">${esc(c.slice(0, 3))} ${esc(c.slice(3))}</div>
-<p class="muted" style="margin:0;text-align:center">Works once, for 10 minutes.</p></div>
-<script>setTimeout(function(){ location.href = ${JSON.stringify(intent)}; }, 300);</script>`);
+<p class="muted" style="margin:0;text-align:center">Works once, for 10 minutes.</p></div>`);
+}
+
+/** Signing out from a link another website could have sent: ask first (the button posts). */
+export function logoutPage() {
+  return page('Sign out', `<form class="card" method="post" action="/logout">
+<p style="margin:0">Sign this browser out of your server? You'll need the server password or a new code to sign in again.</p>
+<button>Sign out</button><a class="btn ghost" href="/">Cancel</a></form>`);
 }
