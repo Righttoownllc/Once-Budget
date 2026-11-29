@@ -540,7 +540,8 @@ button.primary.danger { background: var(--neg); }
 .hdr button.eye { background: none; color: var(--head-muted, #b9c3d3); padding: 6px; min-height: 0; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 18px; }
 .hdr button.eye[aria-pressed=true] { color: #fff; background: rgba(255,255,255,.12); }
 .hide-money .money { filter: blur(max(7px, .38em)); transition: filter .15s; user-select: none; }
-.hide-money .money.peek, .hide-money .amt.money, .hide-money input.money { filter: none; }
+/* .typing: only Quick add's typed amount box (QuickAdd.jsx). Not .amt: the category picker tiles use .amt too. */
+.hide-money .money.peek, .hide-money .money.typing, .hide-money input.money { filter: none; }
 @media print { .hide-money .money { filter: none; } }
 
 /* Payday forecast */

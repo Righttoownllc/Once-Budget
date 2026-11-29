@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.74.4",
+    "date": "2026-11-29",
+    "changes": [
+      "Hide balances now blurs category balances in every category picker (Quick add, Scheduled, rules, payoff category, CSV import); the amount you type in Quick add stays readable",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.74.3",
     "date": "2026-11-29",
     "changes": [

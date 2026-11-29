@@ -413,7 +413,7 @@ export function QuickAdd({ data, opts, onClose }) {
           </div>
         )}
         {cap?.hidden && canOpenWallet() && <button class="ghost" style="align-self:center;text-align:center" onClick={() => openWalletPurchase(cap.id).then(r => { const note = walletOpenedNote(r); if (note) ui.toast(note, { plain: true }); }).catch(e => ui.toast(e.message))}>{WALLET_PURCHASE_LABEL} ›</button>}
-        <div class={'amt money ' + (kind === 'in' ? 'pos' : '') + (padOpen ? '' : ' tapamt')} role="button" tabIndex={0} aria-label={padOpen ? 'Amount' : 'Amount: tap to change'} onClick={() => setPadOpen(true)}>
+        <div class={'amt money typing ' + (kind === 'in' ? 'pos' : '') + (padOpen ? '' : ' tapamt')} role="button" tabIndex={0} aria-label={padOpen ? 'Amount' : 'Amount: tap to change'} onClick={() => setPadOpen(true)}>
           {kind === 'in' ? '+' : kind === 'out' ? '−' : ''}${whole}.<span class="cents">{frac}</span>
         </div>
         {tipOn && !tipOpen && (tip > 0

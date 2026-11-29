@@ -184,6 +184,62 @@ test('print and PDF keep amounts; typed amounts stay readable while editing', ()
   assert.match(css, /\.hide-money input\.money/);
 });
 
+// The blur is cancelled only for what's being typed: rules under .hide-money that set filter: none.
+// A selector there that also matches a drawn amount (a <span class="money …"> holding fmt()) un-blurs
+// it, as `.hide-money .amt.money` once did for the category picker tiles (CatInput.jsx, class "money amt").
+const unblurRules = css => [...css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media print \{[^{}]*\{[^}]*\}\s*\}/g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
+  .filter(([, , body]) => /filter:\s*none/.test(body))
+  .flatMap(([, sels]) => sels.split(',').map(x => x.trim()).filter(x => /^\.hide-money\s/.test(x)))
+  .map(x => { const last = x.split(/\s+/).at(-1), m = last.match(/^([a-z]*)((?:\.[\w-]+)*)$/); return { sel: x, tag: m?.[1] || '', classes: m ? m[2].split('.').filter(Boolean) : null }; });
+
+test('Hide balances un-blurs only typed amounts, never a drawn one', () => {
+  const css = readFileSync(new URL('app.css', SRC), 'utf8');
+  const rules = unblurRules(css);
+  assert.deepEqual(rules.map(r => r.sel).sort(), ['.hide-money .money.peek', '.hide-money .money.typing', '.hide-money input.money'],
+    'a new filter: none under .hide-money: check it matches only typed amounts, then list it here');
+  for (const r of rules) assert.ok(r.classes, `selector too complex to check: ${r.sel}`);
+  const bad = [];
+  for (const f of all) {
+    const src = readFileSync(new URL(f, SRC), 'utf8');
+    const walk = n => {
+      if (n.type === 'JSXElement' && hasMoney(n)) {
+        const a = attr(n, 'class') || attr(n, 'className'), cls = new Set(strings(a.value).flatMap(s => s.split(/\s+/)).filter(Boolean));
+        for (const r of rules) {
+          if (r.tag && r.tag !== tagName(n)) continue;
+          if (!r.classes.every(c => cls.has(c))) continue;
+          const typedInput = tagName(n) === 'input' || tagName(n) === 'textarea';
+          const quickAddBox = f === 'views/QuickAdd.jsx' && cls.has('typing') && !/\bfmt\(/.test(src.slice(n.start, n.end));
+          if (!typedInput && !quickAddBox) bad.push(`${f}:${n.loc.start.line}  <${tagName(n)} class="${[...cls].join(' ')}"> matches ${r.sel}`);
+        }
+      }
+      for (const k of kids(n)) walk(k);
+    };
+    walk(parse(src, { sourceType: 'module', plugins: ['jsx'] }).program);
+  }
+  assert.deepEqual(bad, [], 'amounts that Hide balances leaves readable because a CSS rule cancels the blur:\n' + bad.join('\n'));
+  // .typing is Quick add's typed amount box and nothing else.
+  const uses = [];
+  for (const f of all) {
+    const walk = n => {
+      if (n.type === 'JSXElement') { const a = attr(n, 'class') || attr(n, 'className'); if (a?.value && strings(a.value).some(s => /(^|\s)typing(\s|$)/.test(s))) uses.push(`${f}:${n.loc.start.line}`); }
+      for (const k of kids(n)) walk(k);
+    };
+    walk(parse(readFileSync(new URL(f, SRC), 'utf8'), { sourceType: 'module', plugins: ['jsx'] }).program);
+  }
+  assert.equal(uses.length, 1, 'class "typing" (un-blurred) belongs only on Quick add\'s amount box: ' + uses.join(', '));
+  assert.match(uses[0], /^views\/QuickAdd\.jsx:/);
+  assert.match(readFileSync(new URL('views/QuickAdd.jsx', SRC), 'utf8'), /<div class=\{'amt money typing ' \+/);
+});
+
+test('the category picker tiles (CatInput) blur with Hide balances', () => {
+  const css = readFileSync(new URL('app.css', SRC), 'utf8');
+  const tile = readFileSync(new URL('views/CatInput.jsx', SRC), 'utf8').match(/<span class="([^"]*\bmoney\b[^"]*)">\{fmt\(a\)\}<\/span>/);
+  assert.ok(tile, 'tile amount span found');
+  const cls = tile[1].split(/\s+/);
+  const hit = unblurRules(css).find(r => !r.tag && r.classes.every(c => cls.includes(c)));
+  assert.equal(hit, undefined, `tile amount class="${tile[1]}" is un-blurred by ${hit?.sel}`);
+});
+
 test('every file that uses moneyText() or moneyMask() imports it', () => {
   for (const f of all) {
     const src = readFileSync(new URL(f, SRC), 'utf8');
