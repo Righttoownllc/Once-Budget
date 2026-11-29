@@ -21,7 +21,7 @@ export async function resolve(spec, ctx, next) {
   return next(spec, ctx);
 }`;
 register('data:text/javascript,' + encodeURIComponent(hooks));
-const { today, addDays, ym, monthView } = await import('../src/budget.js');
+const { today, addDays, addMonths, ym, monthView } = await import('../src/budget.js');
 const { coverSources, suggestCover, shortAfter, mergeRefill, liveRefills, readRefills } = await import('../src/features.js');
 
 const T = today(), M = ym();
@@ -32,7 +32,7 @@ const bill = (id, category_id, amount, next_date, frequency = 'yearly') => ({ id
 // The mockups' budget: Groceries $84.20 over; Dining $40 and Fun $25 free; Car insurance $180 with a $140
 // bill after payday; Rent $1,200 for its bill after payday; Phone $65 for a bill before payday; Gas
 // $60 left of a $180 monthly target (day to day); Vacation $300 toward $1,500 by a date.
-const budget = ({ paydays = true, prefs = {}, scheduled, extraCats = [], extraMonths = [] } = {}) => ({
+const budget = ({ paydays = true, prefs = {}, scheduled, extraCats = [], extraMonths = [], t = T } = {}) => ({
   accounts: [{ id: 'chk', name: 'Checking', type: 'checking', on_budget: 1, sort: 0 }],
   groups: [{ id: 'g', name: 'Everyday', sort: 0 }],
   categories: [
@@ -41,11 +41,11 @@ const budget = ({ paydays = true, prefs = {}, scheduled, extraCats = [], extraMo
     cat('vac', 'Vacation', { target: 150000, goal_type: 'by_date', goal_date: '2027-06-01' }), cat('pay', 'Card payoff'), ...extraCats,
   ],
   months: [['groc', 60000], ['dine', 4000], ['fun', 2500], ['car', 18000], ['rent', 120000], ['phone', 6500], ['gas', 18000], ['vac', 30000], ['pay', 5000], ...extraMonths]
-    .map(([category_id, assigned]) => ({ category_id, month: M, assigned })),
+    .map(([category_id, assigned]) => ({ category_id, month: t.slice(0, 7), assigned })),
   txs: [
-    { id: 'in', account_id: 'chk', amount: 400000, date: T, category_id: null },
-    { id: 't1', account_id: 'chk', amount: -68420, date: T, category_id: 'groc' },
-    { id: 't2', account_id: 'chk', amount: -12000, date: T, category_id: 'gas' },
+    { id: 'in', account_id: 'chk', amount: 400000, date: t, category_id: null },
+    { id: 't1', account_id: 'chk', amount: -68420, date: t, category_id: 'groc' },
+    { id: 't2', account_id: 'chk', amount: -12000, date: t, category_id: 'gas' },
   ],
   scheduled: scheduled || [bill('srent', 'rent', 120000, D(8)), bill('scar', 'car', 14000, D(19)), bill('sphone', 'phone', 6500, D(3))],
   rules: [],
@@ -73,17 +73,36 @@ test('savings goals are their own group, all of their money', () => {
   assert.ok(!ids(s.free).includes('vac'));
 });
 
-test('bills count through the end of next month; later ones keep nothing', () => {
-  const far = addDays(M + '-01', 75);   // always after the end of next month
-  const data = budget({ extraCats: [cat('water', 'Water')], extraMonths: [['water', 5000]], scheduled: [bill('sw', 'water', 3000, far), bill('sp', 'phone', 2000, D(2), 'monthly')] });
-  const s = sources(data);
+// Bills through the end of next month, as seen on a given day. A monthly bill due today comes again on
+// the same day next month (or that month's last day), so twice before the end of next month on any day,
+// month end included; one due later in the month would come a second time past it near month end.
+const billsThroughNextMonth = t => {
+  const m = t.slice(0, 7);
+  const far = addDays(m + '-01', 75);   // always after the end of next month
+  const data = budget({ t, extraCats: [cat('water', 'Water')], extraMonths: [['water', 5000]], scheduled: [bill('sw', 'water', 3000, far), bill('sp', 'phone', 2000, t, 'monthly')] });
+  const s = coverSources(data, m, monthView(data, m), { exclude: ['groc'], t0: t });
   assert.ok(!ids(s.items).includes('water'));
   assert.deepEqual(s.free.find(f => f.id === 'water'), { id: 'water', name: 'Water', amount: 5000, available: 5000, split: false });
   // A monthly bill that comes twice before the end of next month keeps for both (earliest first, then capped).
   const phone = s.items.filter(x => x.id === 'phone');
-  assert.deepEqual(phone.map(x => x.amount), [2000, 2000]);
+  const next = addMonths(m, 1), [ny, nm] = next.split('-').map(Number);
+  const again = `${next}-${String(Math.min(Number(t.slice(8)), new Date(Date.UTC(ny, nm, 0)).getUTCDate())).padStart(2, '0')}`;
+  assert.deepEqual(phone.map(x => [x.due, x.amount]), [[t, 2000], [again, 2000]]);
   assert.equal(phone[1].keptBefore, 2000);
   assert.equal(s.free.find(f => f.id === 'phone').amount, 2500);
+};
+
+test('bills count through the end of next month; later ones keep nothing', () => billsThroughNextMonth(T));
+
+test('bills through the end of next month: the same on any day, month ends and leap years included', t => {
+  for (const day of ['2026-01-01', '2026-01-31', '2026-02-28', '2028-02-29', '2026-03-31', '2026-11-29', '2026-11-30', '2026-12-31']) {
+    // A fake clock: today() (and scheduleOccurrences' overdue check) read this day, at local noon.
+    t.mock.timers.enable({ apis: ['Date'], now: new Date(day + 'T12:00:00').getTime() });
+    try {
+      assert.equal(today(), day);
+      billsThroughNextMonth(day);
+    } finally { t.mock.timers.reset(); }
+  }
 });
 
 test('a bill bigger than what the category has keeps all of it (no free part)', () => {

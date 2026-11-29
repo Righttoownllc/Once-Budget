@@ -7,6 +7,7 @@
   --rule: #f59e0b; --rule-bg: #fff7e6;
   --on-pos: #fff;    /* text and icons on a --pos fill (+ button, Save, primary buttons): 4.5:1 on #2f855a */
   --pos-ink: #276749; /* green text (links, amounts, pills): 4.5:1+ on --bg, --card, --chip and --pos-bg, where --pos isn't */
+  --warn-ink: #8a5a00; /* amber text (behind, nothing left): 4.9:1+ on --bg, --card, --chip and --pos-bg (the old #B7791F was 3.0-3.6:1) */
   --sel: #1b2a41;    /* the "selected" fill (chips, segmented buttons, picked rows): the header colour */
   color-scheme: light;
 }
@@ -21,6 +22,7 @@
   --rule: #fbbf24; --rule-bg: #3a2c0c;
   --on-pos: #052e16;   /* dark text on the light green: white on #4ade80 is 1.7:1, this is 8.5:1 */
   --pos-ink: var(--pos);   /* the dark palettes' green already reads on their backgrounds */
+  --warn-ink: #d69e2e;     /* amber text: 5:1+ on Dark's and AMOLED's --bg, --card, --chip and --pos-bg (the old #B7791F was 3.3:1 on --chip) */
   --sel: #0b1322; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { height: 100%; }
@@ -628,7 +630,7 @@ button.catbtn.small { min-height: 0; padding: 4px 6px; font-size: 12px; border: 
 .ctiles .ctile:last-child { border-bottom: 0; }
 .ctile .nm { font-size: 15px; line-height: 1.2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctile .amt { font-size: 14px; font-weight: 700; flex: none; }
-.ctile.pos .amt { color: var(--pos-ink); } .ctile.zero .amt { color: #B7791F; } .ctile.neg .amt { color: var(--neg); }
+.ctile.pos .amt { color: var(--pos-ink); } .ctile.zero .amt { color: var(--warn-ink); } .ctile.neg .amt { color: var(--neg); }
 .ctile.neg { background: var(--neg-bg); }
 .ctile.none { min-height: 44px; justify-content: center; color: var(--muted, #8a94a6); }
 .ctile.on { background: var(--pos-bg, rgba(46,139,87,.1)); box-shadow: inset 4px 0 0 var(--pos); }
@@ -704,7 +706,7 @@ a.btnlink.primary { background: var(--pos); color: var(--on-pos); }
 .goal { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
 .goal .n { font-size: 14.5px; }
 .goal .note { font-size: 12.5px; color: var(--pos-ink); font-weight: 600; }
-.goal.behind .note { color: #B7791F; }
+.goal.behind .note { color: var(--warn-ink); }
 .jar { width: 44px; height: 64px; flex: none; }
 .jar .glass { fill: none; stroke: var(--muted, #8a94a6); stroke-width: 2; }
 .jar .lid { fill: var(--muted, #8a94a6); }
@@ -760,7 +762,7 @@ input.grpname { font: inherit; text-transform: none; letter-spacing: normal; fon
 .glance.bad { box-shadow: inset 3px 0 0 var(--neg); }
 .glancechips { display: flex; flex-wrap: wrap; gap: 6px; }
 .gchip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; min-height: 0; border-radius: 14px; background: var(--chip); color: inherit; font-size: 13px; font-weight: 700; text-decoration: none; border: 0; }
-.gchip.goal { color: var(--pos-ink); } .gchip.goal.behind { color: #B7791F; }
+.gchip.goal { color: var(--pos-ink); } .gchip.goal.behind { color: var(--warn-ink); }
 .gchip.badges { margin-left: auto; }
 .incomehead { width: 100%; background: none; border: 0; padding: 0; min-height: 0; color: inherit; font: inherit; text-align: left; }
 .incomehead .chev { font-size: 11px; margin-left: 2px; }
@@ -816,7 +818,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 .acctpick { gap: 6px; }
 .readysheet .banklist { display: flex; flex-direction: column; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 .readysheet .matchok { color: var(--pos-ink); font-weight: 700; font-size: 14px; }
-.readysheet .matchoff { color: #B7791F; font-weight: 600; font-size: 13px; }
+.readysheet .matchoff { color: var(--warn-ink); font-weight: 600; font-size: 13px; }
 .schedlink { align-self: flex-start; font-size: 13px; font-weight: 600; color: var(--pos-ink); padding: 2px 0; min-height: 0; }
 .planrow.tap { cursor: pointer; } .planrow.tap:hover { background: var(--chip); border-radius: 8px; }
 
@@ -1386,8 +1388,8 @@ code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
 .ob button.sub small { font-size: 13px; font-weight: 500; opacity: .9; }
 .ob button:disabled { opacity: .7; }
 .ob .oblink { align-self: flex-start; padding: 10px 4px; font-size: 15px; min-height: 48px; }
-.ob .obmore { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; }
-.ob .card .obmore { background: none; padding: 0; min-height: 48px; }
+.ob .ob-more-ways { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; }
+.ob .card .ob-more-ways { background: none; padding: 0; min-height: 48px; }
 
 /* Choice cards (radio) and one-tap rows */
 .ob .choices { display: flex; flex-direction: column; gap: 12px; }
@@ -1456,10 +1458,12 @@ code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
 .ob .ill .in .body { padding: 14px; flex: none; }
 .ob .ill::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; background: linear-gradient(transparent, var(--bg)); }
 .ob .ill.nofade::after { display: none; }
-.ob .ill .quickin { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; background: rgba(15,23,42,.35); }
-.ob .ill .quickin .sheet { box-shadow: none; max-height: none; overflow: hidden; }
+.ob .ill .quickin { height: 100%; display: flex; flex-direction: column; background: rgba(15,23,42,.35); }
+/* The + is in the picture's flow, above the sheet: with large text the sheet grows down past the frame's
+   bottom (clipped) instead of up under the +. */
+.ob .ill .quickin .sheet { box-shadow: none; max-height: none; overflow: hidden; margin-top: auto; flex: 0 0 auto; width: 100%; max-width: none; border-radius: 22px 22px 0 0; }
 .ob .ill .obsave { background: var(--pos); color: var(--on-pos); border-radius: 10px; min-height: 50px; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; }
-.ob .ill .obplus { position: absolute; right: 16px; top: 16px; width: 56px; height: 56px; border-radius: 28px; background: var(--pos); color: var(--on-pos); font-size: 32px; font-weight: 300; display: flex; align-items: center; justify-content: center; z-index: 2; }
+.ob .ill .obplus { align-self: flex-end; margin: 20px 20px 10px; flex: 0 0 auto; width: 68px; height: 68px; border-radius: 34px; background: var(--pos); color: var(--on-pos); font-size: 32px; font-weight: 300; display: flex; align-items: center; justify-content: center; z-index: 2; }
 .ob .ill .tapin { padding: 18px 16px; display: flex; flex-direction: column; gap: 14px; }
 .ob .ill .tapin .chip { min-height: 30px; padding: 5px 11px; }
 .ob .ill .obarrow { text-align: center; color: var(--muted); font-size: 22px; line-height: 1; }
@@ -1468,6 +1472,21 @@ code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
 .ob .callout.light { background: #fff; color: #1b2a41; }
 .ob .ring { position: absolute; border: 3px solid var(--rule); border-radius: 14px; z-index: 2; }
 .ob.big .ill .callout, .ob.big .ill .ring { display: none; }   /* large text: the bubbles would cover the picture */
+.ob .obtourtx { display: flex; flex-direction: column; gap: 14px; }
+/* Landscape phone: the picture beside the text, as tall as the space between the header and the buttons
+   (drawn smaller to fit); the text scrolls on its own if it must. */
+@media (orientation: landscape) and (max-height: 560px) {
+  .ob.obtour { height: 100vh; height: 100dvh; min-height: 0; }
+  .ob.obtour > .body { flex: 1 1 0; min-height: 0; flex-direction: row; align-items: stretch; gap: 18px; padding-top: 12px; padding-bottom: 12px; overflow: hidden; }
+  .ob.obtour .ill { height: auto; flex: 0 0 44%; min-height: 0; }
+  .ob.obtour .ill .in { zoom: .6; }
+  .ob.obtour .ill .in.quickin { height: calc(100% / .6); }
+  .ob.obtour .ill .quickin .sheet { margin-top: 0; }   /* right under the +: the frame is short */
+  .ob.obtour .obtourtx { flex: 1 1 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .ob.obtour .obtop { min-height: 44px; }
+  .ob.obtour .hdr { padding-top: calc(6px + env(safe-area-inset-top)); padding-bottom: 10px; gap: 8px; }
+  .ob.obtour .obfoot { position: static; padding-top: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+}
 .ob .miniacct { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); }
 .ob .miniacct:first-of-type { border-top: 0; }
 .ob .oblegend { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14.5px; }

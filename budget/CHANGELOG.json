@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.74.1",
+    "date": "2026-11-29",
+    "changes": [
+      "Setup leaves nothing half-saved: going back from the server address, or skipping the away-from-home sign-in, removes what you typed there",
+      "Finishing setup takes you into the app, and Back or a restart no longer reopens the last setup screen",
+      "The quick tour fits in landscape and with very large text",
+      "Easier-to-read amber \"behind target\" text in every theme",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.74.0",
     "date": "2026-11-29",
     "changes": [

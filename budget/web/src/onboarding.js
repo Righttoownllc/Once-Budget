@@ -79,6 +79,11 @@ export function setStage(s) {
   write(STAGE_KEY, stage ? JSON.stringify(stage) : null);
   changed();
 }
+/**
+ * A last screen ("Your budget is ready", "You're connected") is showing: onboarding counts as done (the
+ * flag set, the saved stage cleared, so a restart opens the app) while that screen stays on view.
+ */
+export function settleOnboarding() { markOnboarded(); write(STAGE_KEY, null); }
 /** Done or skipped: the flag stays set, nothing more shows. */
 export function endOnboarding() { markOnboarded(); setStage(null); }
 /** Settings › About › Take the tour: the tour only (never the welcome or the connect choice). */
@@ -166,9 +171,28 @@ export function addressOutcome(away, test) {
  * typed on that screen goes; one the server gave at pairing (or saved before) stays, as in Settings.
  */
 export const awayAfterSkip = (before, saved) => ((saved || '') !== (before || '') ? (before || '') : null);
+/**
+ * "Skip for now" on Sign in for away, for a service token saved on that screen (savedHere): the token
+ * fields to save again (the Client ID from before onboarding; the secret cleared, unless one was saved
+ * before, which can't be read back), or null to leave them (nothing saved here: one from before stays).
+ * before: server.get's answer when the screen opened ({ cfClientId, hasSecret }).
+ */
+export const tokenAfterSkip = (before, savedHere) => (!savedHere ? null
+  : { cfClientId: before?.cfClientId || '', ...(before?.hasSecret ? {} : { cfClientSecret: '' }) });
+/**
+ * Giving up on "Set up by address" (Back to pairing or the welcome, or "Use this phone only for now"):
+ * the addresses to save again, or null. Ones typed (and saved by Test or Connect) only in onboarding go;
+ * ones saved before onboarding began stay. before / saved: server.get's { home, away } then and now.
+ */
+export function addressAfterGiveUp(before, saved) {
+  const home = awayAfterSkip(before?.home, saved?.home), away = awayAfterSkip(before?.away, saved?.away);
+  return home === null && away === null ? null : { home: home ?? (saved?.home || ''), away: away ?? (saved?.away || '') };
+}
 /** The sign-in or token worked: server.test lets this phone in through the away address. */
 export const awaySignedIn = test => test?.away?.status === 200;
 
+/** A message that runs into another sentence: ends with a full stop ("…answered 404" → "…answered 404."). */
+export const sentence = m => { const t = String(m || '').trim(); return !t || /[.!?…]$/.test(t) ? t : t + '.'; };
 /** "http://192.168.1.20:8085" → "192.168.1.20:8085" (the busy line and summaries). */
 export const shortAddress = u => String(u || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 

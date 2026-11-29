@@ -12,10 +12,14 @@ import { reloadApp } from '../store.js';
 import { isNative, isLocal, budgetId, hasPairing, hasServerBudgets, listBudgets, createServerBudget, setPendingAction, movePairWarning, otherServersNotice, hideUpdateBanner, captureAccess, openCaptureSettings, requestNotifications } from '../platform.js';
 import { serverSettings, saveServerSettings, testServer, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, loadServerBudgets, takeServerBudget } from '../connect.js';
 import { importBackupFile } from '../importjson.js';
-import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, setupSummary, awayStep, addressOutcome, awayAfterSkip, awaySignedIn } from '../onboarding.js';
+import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awayAfterSkip, tokenAfterSkip, addressAfterGiveUp, awaySignedIn, settleOnboarding } from '../onboarding.js';
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const depth = () => (history.state && typeof history.state.ob === 'number' ? history.state.ob : 0);
+/** The last screens: reaching one finishes onboarding (settleOnboarding); Back from one goes into the app. */
+const isLast = st => st === 'ready' || st === 'connected';
+// The server steps that come after a home address works (connected by address or paired).
+const PAST_HOME = ['away', 'awaySignIn', 'awayOk', 'awayLater', 'choose', 'emptyServer'];
 const niceDate = d => { try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }); } catch { return d; } };
 
 /** How much the phone's font size enlarges text (Android's text zoom): 1 normally, 2 at the largest. */
@@ -44,8 +48,8 @@ function Top({ eyebrow, title, onBack, skip, onSkip, step, of }) {
     </header>
   );
 }
-const Page = ({ top, children, foot, big }) => (
-  <div class={'ob' + (big ? ' big' : '')}>
+const Page = ({ top, children, foot, big, cls }) => (
+  <div class={'ob' + (big ? ' big' : '') + (cls ? ' ' + cls : '')}>
     {top}
     <main class="body">{children}</main>
     {foot && <footer class="obfoot">{foot}</footer>}
@@ -99,6 +103,7 @@ const ILL = {
   ),
   quick: () => (
     <div class="ill nofade" aria-hidden="true"><div class="in quickin">
+      <div class="obplus">+</div>
       <div class="sheet">
         <div class="handle" />
         <div class="seg"><button tabIndex={-1} class="on">Spent</button><button tabIndex={-1}>Received</button><button tabIndex={-1}>Transfer</button></div>
@@ -109,7 +114,6 @@ const ILL = {
         <span class="obsave">Save</span>
       </div>
     </div>
-    <div class="obplus">+</div>
     <div class="callout" style="right:82px;top:24px">Tap + on any screen</div>
     </div>
   ),
@@ -195,6 +199,9 @@ export function Onboarding({ data }) {
       const d = depth();
       if (leaving.current) { if (based() ? outside() : d === 0) { const f = leaving.current; leaving.current = null; f(); } return; }
       if (based() && outside()) { endOnboarding(); return; }   // Back from its first card
+      // Back on "Your budget is ready" / "You're connected": into the app (Budget), not the setup steps.
+      const s = stackRef.current;
+      if (s.length === 1 && isLast(s[0].step) && !pendingEntry.current) { endOnboarding(); if (location.hash !== '#/budget') location.replace('#/budget'); return; }
       // A step shown before its entry exists (goLater) stays: this pop is a dialog closing, not Back past it.
       const keep = d + 1 + (pendingEntry.current ? 1 : 0);
       setStack(s => (s.length > keep ? s.slice(0, keep) : s));
@@ -202,7 +209,9 @@ export function Onboarding({ data }) {
     addEventListener('popstate', pop);
     return () => removeEventListener('popstate', pop);
   }, []);
-  useEffect(() => { requestAnimationFrame(() => { scrollTo(0, 0); document.body.scrollTop = 0; document.documentElement.scrollTop = 0; }); }, [stack.length, cur.step, cur.i]);
+  useEffect(() => { requestAnimationFrame(() => { scrollTo(0, 0); document.body.scrollTop = 0; document.documentElement.scrollTop = 0; const t = document.querySelector('.ob .obtourtx'); if (t) t.scrollTop = 0; }); }, [stack.length, cur.step, cur.i]);
+  // A last screen on view: done, so a restart opens the app (not while the page reloads into it: connect()).
+  useEffect(() => { if (isLast(start.step) && !window.__appReloading) settleOnboarding(); }, []);
   /** A screen opened by a tap: its own history entry. */
   const go = next => { history.pushState({ ob: stackRef.current.length }, '', location.hash); setStack(s => [...s, next]); };
   /**
@@ -239,7 +248,11 @@ export function Onboarding({ data }) {
   // ---- server state, shared by the connect steps ----
   const [cfg, setCfg] = useState(null);
   const loadCfg = () => (isNative ? serverSettings().then(c => { setCfg(c); return c; }).catch(() => null) : Promise.resolve(null));
-  useEffect(() => { loadCfg(); }, []);
+  // What was saved before onboarding typed anything: giving up or skipping puts that back.
+  const startCfg = useRef(null);
+  const addrSaved = useRef(false);    // Test / Connect on "Set up by address" saved the typed addresses
+  const tokenSaved = useRef(false);   // Save token on "Sign in for away" saved a service token
+  useEffect(() => { loadCfg().then(c => { startCfg.current = c || {}; }); }, []);
   const [pf, setPf] = useState({ url: '', code: '' });
   const [pairErr, setPairErr] = useState(null);   // { kind, message, url }
   const [busy, setBusy] = useState('');
@@ -315,13 +328,14 @@ export function Onboarding({ data }) {
   // ---- 03d by address ----
   const runTest = async () => {
     setBusy('Testing…'); setTest(null); setAddrErr(null);
-    try { await saveCfg({ home: form.home, away: form.away }); setTest(await testServer()); } catch (e) { ui.toast(e.message); }
+    try { await saveCfg({ home: form.home, away: form.away }); addrSaved.current = true; setTest(await testServer()); } catch (e) { ui.toast(e.message); }
     setBusy('');
   };
   const connectAddress = async () => {
     setBusy('Connecting…'); setAddrErr(null);
     try {
       await saveCfg({ home: form.home, away: form.away });
+      addrSaved.current = true;
       const t = await testServer(); setTest(t);
       const a = (await loadCfg())?.away || '';
       const next = addressOutcome(a, t);
@@ -332,6 +346,14 @@ export function Onboarding({ data }) {
       go({ step: next });
     } catch (e) { setBusy(''); ui.toast(e.message); }
   };
+  /** Gave up on the address step: addresses typed only there don't stay saved (ones from before do). */
+  const forgetAddress = async () => {
+    if (!addrSaved.current) return;
+    addrSaved.current = false;
+    const patch = addressAfterGiveUp(startCfg.current, (await serverSettings().catch(() => null)) || {});
+    if (patch) await saveCfg(patch).catch(() => {});
+  };
+  useEffect(() => { if (addrSaved.current && !stack.some(s => s.step === 'address' || PAST_HOME.includes(s.step))) forgetAddress(); }, [stack]);
 
   // ---- 04b signing in for away ----
   const signInAway = async how => {
@@ -352,17 +374,23 @@ export function Onboarding({ data }) {
     setBusy('Checking the token…');
     try {
       await saveCfg({ away: away.url.trim(), cfClientId: away.id.trim(), cfClientSecret: away.secret });
+      tokenSaved.current = true;
       const t = await testServer().catch(() => null); setTest(t);
       setBusy('');
       if (awaySignedIn(t)) { setAway(w => ({ ...w, email: '' })); return replace({ step: 'awayOk', paired: cur.paired }); }
       setAway(w => ({ ...w, err: true }));
     } catch (e) { setBusy(''); ui.toast(e.message); }
   };
-  /** Skip for now: home only. An away address typed here goes again (one from pairing stays, as in Settings). */
+  /**
+   * Skip for now: home only. An away address typed here goes again (one from pairing stays, as in
+   * Settings), and so does a service token saved here (one from before onboarding stays).
+   */
   const skipAway = async () => {
     const c = (await loadCfg()) || {};
     const restore = awayAfterSkip(away.before, c.away);
-    if (restore !== null) await saveCfg({ away: restore }).catch(() => {});
+    const token = tokenAfterSkip(startCfg.current, tokenSaved.current);
+    if (restore !== null || token) await saveCfg({ ...(restore !== null ? { away: restore } : {}), ...token }).catch(() => {});
+    tokenSaved.current = false;
     go({ step: 'awayLater' });
   };
 
@@ -464,15 +492,17 @@ export function Onboarding({ data }) {
     const canBack = depth() > 0 || cur.mode === 'replay' || cur.mode === 'server';
     const Ill = ILL[id];
     return (
-      <Page big={big} top={<Top eyebrow={`Quick tour · ${i + 1} of ${n}`} title={c.title} onBack={canBack ? back : null} skip="Skip tour" onSkip={skip} step={i + 1} of={n} />}
+      <Page big={big} cls="obtour" top={<Top eyebrow={`Quick tour · ${i + 1} of ${n}`} title={c.title} onBack={canBack ? back : null} skip="Skip tour" onSkip={skip} step={i + 1} of={n} />}
         foot={<div class="obrow">{canBack && <button class="ghost" onClick={back}>Back</button>}<button class="primary" onClick={next}>{i < n - 1 || lead ? 'Next' : 'Done'}</button></div>}>
         <Ill />
-        <h2 class="obh">{c.h}</h2>
-        <p class="obp">{c.p}</p>
-        {id === 'tap' && <>
-          <TapSwitch st={tap} reload={loadTap} />
-          <p class="obs">Optional. You can turn it on later in <b>Settings › Notifications</b>.</p>
-        </>}
+        <div class="obtourtx">
+          <h2 class="obh">{c.h}</h2>
+          <p class="obp">{c.p}</p>
+          {id === 'tap' && <>
+            <TapSwitch st={tap} reload={loadTap} />
+            <p class="obs">Optional. You can turn it on later in <b>Settings › Notifications</b>.</p>
+          </>}
+        </div>
       </Page>
     );
   }
@@ -508,7 +538,7 @@ export function Onboarding({ data }) {
 
   // ---- server path ----
   const srvTop = (n, title, onBack = back) => <Top eyebrow={`Connect · step ${n} of 3`} title={title} onBack={onBack} step={n} of={3} />;
-  const phoneOnly = () => go({ step: 'tour', mode: 'new', i: 0 });
+  const phoneOnly = () => { forgetAddress(); go({ step: 'tour', mode: 'new', i: 0 }); };
   const pairFields = (bad = '') => (
     <>
       <div class={'field' + (bad === 'url' ? ' bad' : '')}><span class="lbl">Address</span>
@@ -531,7 +561,7 @@ export function Onboarding({ data }) {
           <ErrBox title="Can't reach your server"><p>This phone got no answer from {e.url}. Check that:</p>
             <ul><li>this phone is on your home Wi-Fi</li><li>your server is turned on</li><li>the address matches the one on <b>Pair a phone</b></li></ul></ErrBox>
         ) : e.kind === 'nocode' ? (
-          <ErrBox title="Your server doesn't use pairing codes"><p>{e.message} Set it up by address instead.</p></ErrBox>
+          <ErrBox title="Your server doesn't use pairing codes"><p>{sentence(e.message)} Set it up by address instead.</p></ErrBox>
         ) : (
           <ErrBox title="Pairing didn't work"><p>{e.message}</p></ErrBox>
         )}
@@ -608,7 +638,7 @@ export function Onboarding({ data }) {
     const others = (
       away.more ? (
         <div class="card form" style="gap:12px">
-          <button class="obmore" aria-expanded="true" onClick={() => setAway({ ...away, more: false })}><b>Other ways to sign in</b><span aria-hidden="true">▴</span></button>
+          <button class="ob-more-ways" aria-expanded="true" onClick={() => setAway({ ...away, more: false })}><b>Other ways to sign in</b><span aria-hidden="true">▴</span></button>
           <button class="obbtn sub" disabled={!!busy} onClick={() => signInAway('app')}>Sign in here<small>Email code, GitHub and similar. Not Google.</small></button>
           <div class="or">or use a service token</div>
           <span class="head">If you made one in Cloudflare Zero Trust. It never expires; changes are recorded as "local" instead of your email.</span>
@@ -616,7 +646,7 @@ export function Onboarding({ data }) {
           <label>Client secret<input type="password" value={away.secret} onInput={e => setAway({ ...away, secret: e.target.value })} autocapitalize="off" /></label>
           <button class="obbtn" disabled={!!busy} onClick={saveToken}>{busy === 'Checking the token…' ? <Spin label="Checking…" /> : 'Save token'}</button>
         </div>
-      ) : <button class="obbtn obmore" aria-expanded="false" onClick={() => setAway({ ...away, more: true })}><span>Other ways to sign in</span><span aria-hidden="true">▾</span></button>
+      ) : <button class="obbtn ob-more-ways" aria-expanded="false" onClick={() => setAway({ ...away, more: true })}><span>Other ways to sign in</span><span aria-hidden="true">▾</span></button>
     );
     if (away.err) return (
       <Page big={big} top={srvTop(2, 'Sign in for away')} foot={<>{browserBtn('Try again with browser')}<button class="ghost" disabled={!!busy} onClick={skipAway}>Skip for now</button></>}>

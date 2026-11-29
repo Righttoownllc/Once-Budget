@@ -247,3 +247,71 @@ test('first-run styles are scoped to .ob and sized from content (no em lengths)'
     assert.doesNotMatch(body.replace(/letter-spacing:[^;]*/g, ''), /\d(\.\d+)?(em|rem|ch)\b/, 'no em lengths: ' + sel.trim());
   }
 });
+
+// ---- QA fixes after 1.74.0 ---------------------------------------------------------------------------------
+test('a server message that runs into "Set it up by address instead." ends its sentence first', () => {
+  assert.equal(OB.sentence('Your server answered 404'), 'Your server answered 404.');
+  assert.equal(OB.sentence('Your server has no password yet.'), 'Your server has no password yet.');
+  assert.equal(OB.sentence('Is it on?'), 'Is it on?');
+  assert.equal(OB.sentence('Stop! '), 'Stop!');
+  assert.equal(OB.sentence(''), '');
+  assert.match(src('views/Onboarding.jsx'), /<p>\{sentence\(e\.message\)\} Set it up by address instead\.<\/p>/);
+});
+test('Skip for now: a service token saved in onboarding goes; one saved before onboarding stays', () => {
+  assert.equal(OB.tokenAfterSkip({ cfClientId: '', hasSecret: false }, false), null, 'nothing saved here: leave it');
+  assert.equal(OB.tokenAfterSkip({ cfClientId: 'old-id.access', hasSecret: true }, false), null);
+  assert.deepEqual(OB.tokenAfterSkip({ cfClientId: '', hasSecret: false }, true), { cfClientId: '', cfClientSecret: '' }, 'a new phone: both cleared');
+  assert.deepEqual(OB.tokenAfterSkip(null, true), { cfClientId: '', cfClientSecret: '' }, 'before unknown: cleared');
+  // One from before: its ID back; its secret (which server.get can't read back) isn't overwritten with ''.
+  assert.deepEqual(OB.tokenAfterSkip({ cfClientId: 'old-id.access', hasSecret: true }, true), { cfClientId: 'old-id.access' });
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /cfClientSecret: away\.secret \}\);\s*tokenSaved\.current = true;/, 'Save token marks it as saved here');
+  assert.match(s, /const token = tokenAfterSkip\(startCfg\.current, tokenSaved\.current\);/);
+});
+test('giving up on "Set up by address": addresses typed only in onboarding go; ones from before stay', () => {
+  const none = { home: '', away: '' };
+  assert.equal(OB.addressAfterGiveUp(none, none), null, 'nothing saved');
+  assert.deepEqual(OB.addressAfterGiveUp(none, { home: 'http://192.168.1.20:8085', away: 'https://budget.example.test' }), none);
+  assert.deepEqual(OB.addressAfterGiveUp({}, { home: 'http://192.168.1.20:8085', away: '' }), none, 'before unknown counts as empty');
+  const before = { home: 'http://192.168.1.20:8085', away: '' };
+  assert.equal(OB.addressAfterGiveUp(before, before), null, 'saved before onboarding: stays');
+  assert.deepEqual(OB.addressAfterGiveUp(before, { home: 'http://10.0.0.7:8085', away: 'https://typed.example.test' }), before);
+  assert.deepEqual(OB.addressAfterGiveUp(before, { home: before.home, away: 'https://typed.example.test' }), before, 'only the typed one changes');
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /const phoneOnly = \(\) => \{ forgetAddress\(\);/, '"Use this phone only for now" forgets them');
+  assert.match(s, /if \(addrSaved\.current && !stack\.some\(s => s\.step === 'address' \|\| PAST_HOME\.includes\(s\.step\)\)\) forgetAddress\(\);/, 'and so does Back past the address step');
+});
+test('"Your budget is ready": reaching it counts as onboarded, and Back goes into the app', () => {
+  OB.setStage({ step: 'ready' });
+  assert.ok(store.get(OB.STAGE_KEY));
+  OB.settleOnboarding();
+  assert.equal(store.get(OB.FLAG_KEY), '1', 'flag set');
+  assert.equal(store.has(OB.STAGE_KEY), false, 'progress cleared: a restart opens the app');
+  assert.equal(OB.obStage().step, 'ready', 'the screen stays on view meanwhile');
+  assert.equal(OB.obActive(), true);
+  OB.resetForTest();
+  assert.equal(OB.obStage(), null, 'a fresh page has no stage');
+  assert.equal(OB.onboarded(), true);
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /useEffect\(\(\) => \{ if \(isLast\(start\.step\) && !window\.__appReloading\) settleOnboarding\(\); \}, \[\]\);/);
+  assert.match(s, /if \(s\.length === 1 && isLast\(s\[0\]\.step\) && !pendingEntry\.current\) \{ endOnboarding\(\); if \(location\.hash !== '#\/budget'\) location\.replace\('#\/budget'\); return; \}/);
+});
+test('amber text uses --warn-ink: 4.5:1+ in every theme where it\'s drawn', () => {
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /#B7791F/i, 'no hard-coded amber text left');
+  const am = { ...dark, ...vars(block(':root[data-theme=dark][data-amoled]')) };
+  for (const [name, p] of [['light', light], ['dark', dark], ['amoled', am]]) {
+    for (const b of ['bg', 'card', 'chip', 'pos-bg']) assert.ok(ratio(p['warn-ink'], p[b]) >= 4.5, `${name} --warn-ink on --${b}: ${ratio(p['warn-ink'], p[b]).toFixed(2)}`);
+  }
+  for (const sel of ['.ctile.zero .amt', '.goal.behind .note', '.gchip.goal.behind', '.readysheet .matchoff']) assert.match(css, new RegExp(sel.replace(/\./g, '\\.') + ' \\{ color: var\\(--warn-ink\\)'), sel);
+});
+test('"Other ways to sign in" is .ob-more-ways (no obmore left to grep for)', () => {
+  for (const f of ['views/Onboarding.jsx', 'app.css']) assert.doesNotMatch(src(f), /obmore/, f);
+  assert.match(src('views/Onboarding.jsx'), /class="ob-more-ways"/);
+  assert.match(css, /\.ob \.ob-more-ways \{/);
+});
+test('tour pictures: the + sits above the Quick add sheet (in its flow); landscape fits the picture beside the text', () => {
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /<div class="in quickin">\s*<div class="obplus">\+<\/div>\s*<div class="sheet">/);
+  assert.doesNotMatch(css, /\.obplus \{[^}]*position: absolute/);
+  assert.match(css, /@media \(orientation: landscape\) and \(max-height: 560px\) \{\s*\.ob\.obtour \{ height: 100vh; height: 100dvh;/);
+});
