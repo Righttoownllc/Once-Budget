@@ -1,0 +1,199 @@
+// First run (new installs only): the welcome question, the quick tour, the way into the setup wizard,
+// and on the app the "With my own server" steps (views/Onboarding.jsx draws them).
+//
+// Who sees it. Only a new install, on this device: no budget with anything in it, no server saved, and
+// the per-device flag (localStorage FLAG_KEY, never synced; not the budget's own "setup:done") not set.
+// Every install that already has something (including one upgraded from a version without this) gets
+// the flag set silently the first time these screens run, so an existing user never sees the welcome.
+// A budget added later from Choose a budget doesn't show it either: the flag is set by then.
+// Browser: opened from a server, so already connected: no welcome question, just the tour for a new user
+// (same rule, per browser), then today's setup wizard.
+//
+// Where it is. A stage ({ step, mode, … }) kept in localStorage STAGE_KEY while it runs, so the steps that
+// reload the page (connecting to a server) or hand over to the setup wizard (#/setup) carry on afterwards.
+// No imports from the rest of the app: tests load it on its own; main.jsx passes in what it needs.
+
+export const FLAG_KEY = 'budget.onboarded';
+export const STAGE_KEY = 'budget.onboard';
+
+const ls = () => { try { return globalThis.localStorage || null; } catch { return null; } };
+const read = k => { try { return ls()?.getItem(k) ?? null; } catch { return null; } };
+const write = (k, v) => { try { v == null ? ls()?.removeItem(k) : ls()?.setItem(k, v); } catch {} };
+
+/** What Settings' What's new remembered before this page started (the screens version each budget last ran). */
+const SEEN_PREFIX = 'budget.seenVersion';
+function seenVersions() {
+  const out = [];
+  try { const s = ls(); for (let i = 0; s && i < s.length; i++) { const k = s.key(i); if (k && k.startsWith(SEEN_PREFIX)) out.push(s.getItem(k)); } } catch {}
+  return out.filter(Boolean);
+}
+// Read now, at import, before main.jsx's takeSeenVersion writes this version for a fresh install.
+let seenAtStart = seenVersions();
+/** Tests: read localStorage again as a fresh page would. */
+export const reloadSeen = () => { seenAtStart = seenVersions(); };
+
+/**
+ * Whether this is a new install, from what's known about it (pure, for tests). facts:
+ *   flag         the per-device flag is set (welcome seen, finished or skipped)
+ *   used         the open budget has anything entered (accounts, transactions, budgeted months, scheduled
+ *                items), finished or dismissed setup, or any change in its history
+ *   savedServer  a server address is saved for it, or it's connected
+ *   budgets      how many budgets this phone has (app); several = not new
+ *   connected    any budget on the phone is connected to a server (app)
+ *   upgraded     these screens' What's new already ran on an older version here (an upgrade)
+ * Returns 'new' (show the welcome) or 'existing' (set the flag silently, never show it).
+ */
+export function installVerdict(f = {}) {
+  if (f.flag) return 'existing';
+  if (f.used || f.savedServer || f.connected || f.upgraded || (f.budgets || 0) > 1) return 'existing';
+  return 'new';
+}
+/** An older screens version than this one ran here before (What's new remembers it per budget). */
+export const wasUpgraded = (version, seen = seenAtStart, cmp = cmpVer) => seen.some(v => cmp(v, version) < 0);
+export const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+
+// ---- state -------------------------------------------------------------------------------------------
+function savedStage() { try { const s = JSON.parse(read(STAGE_KEY) || 'null'); return s && typeof s.step === 'string' ? s : null; } catch { return null; } }
+// { step, mode, ... } while onboarding runs (or waits for the setup wizard); a reload carries on from it.
+let stage = savedStage();
+let decided = false;
+let resolveDecided;
+const decidedP = new Promise(r => { resolveDecided = r; });
+const subs = new Set();
+const changed = () => { for (const f of subs) { try { f(stage); } catch {} } };
+
+/** The flag: this device has been through (or past) the first run. */
+export const onboarded = () => read(FLAG_KEY) === '1';
+export const markOnboarded = () => write(FLAG_KEY, '1');
+export const obStage = () => stage;
+/** The first-run screens are showing (not while the setup wizard runs in between). */
+export const obActive = () => !!stage && stage.step !== 'awaitSetup';
+/** Resolves (true/false: onboarding showing) once the first-run check is done. */
+export const obDecided = () => decidedP;
+export const isDecided = () => decided;
+export const onObChange = fn => { subs.add(fn); return () => subs.delete(fn); };
+
+/** Starts or moves the first run on; kept so a reload carries on from here. */
+export function setStage(s) {
+  stage = s ? { ...s } : null;
+  write(STAGE_KEY, stage ? JSON.stringify(stage) : null);
+  changed();
+}
+/** Done or skipped: the flag stays set, nothing more shows. */
+export function endOnboarding() { markOnboarded(); setStage(null); }
+/** Settings › About › Take the tour: the tour only (never the welcome or the connect choice). */
+// It opens on a history entry of its own (a tap's), so Back from its first card returns to Settings.
+export function replayTour(from = '#/budget', hist = globalThis.history) {
+  try { hist?.pushState({ ob: 0 }, '', globalThis.location?.hash); } catch {}
+  setStage({ step: 'tour', mode: 'replay', i: 0, from, based: true });
+}
+function finishDecision(active) { if (decided) return; decided = true; resolveDecided(active); changed(); }
+
+/**
+ * The first-run check, once per page (main.jsx, after the budget has loaded). facts(): resolves
+ * installVerdict's facts (main.jsx gathers them; null = can't tell yet, e.g. the browser's first download
+ * failed: nothing shows and the flag stays unset). native: running in the app.
+ */
+export async function decideOnboarding({ facts, native }) {
+  if (decided) return obActive();
+  if (stage) { finishDecision(obActive()); return obActive(); }
+  if (onboarded()) { finishDecision(false); return false; }
+  let f = null;
+  try { f = await facts(); } catch { f = null; }
+  if (decided) return obActive();
+  if (!f) { finishDecision(false); return false; }
+  if (installVerdict(f) === 'existing') { markOnboarded(); finishDecision(false); return false; }
+  // New: the app asks how it'll be used; a browser (already on its server) goes straight to the tour.
+  setStage(native ? { step: 'welcome' } : { step: 'tour', mode: 'browser', i: 0 });
+  finishDecision(true);
+  return true;
+}
+/** Tests: forget this page's state (as a reload would). */
+export function resetForTest() { stage = savedStage(); decided = false; subs.clear(); }
+
+/**
+ * A pairing link (budget://pair, the QR scanned with the camera app) goes to the first run's pairing step
+ * while the first run is open on an offline phone, except in the tour replayed from Settings or after
+ * connecting; otherwise to Settings › Sync & server as before.
+ */
+export const takesPairLink = (st, local) => !!st && st.step !== 'awaitSetup' && !!local
+  && st.mode !== 'replay' && st.mode !== 'server' && st.mode !== 'browser' && !['connected', 'ready'].includes(st.step);
+
+// ---- tour ---------------------------------------------------------------------------------------------
+export const TOUR = ['budget', 'quick', 'accounts', 'reports', 'tap'];
+/** The tour's cards: tap-to-pay only where the app can capture Wallet purchases (captures.status says so). */
+export const tourCards = canTap => TOUR.filter(c => c !== 'tap' || !!canTap);
+/**
+ * Where the tour goes after its last card (or Skip tour): the setup offer for a new user (app on this
+ * phone, or a new browser), else out of the tour: 'setupIntro' | 'leave'.
+ */
+export const afterTour = mode => (mode === 'new' || mode === 'browser' ? 'setupIntro' : 'leave');
+
+// ---- pairing ------------------------------------------------------------------------------------------
+/**
+ * Which error screen a failed pairing shows, from the app's message: 'code' (wrong, used or expired
+ * code: 03e), 'reach' (no answer: 03f), 'nocode' (a server without pairing codes) or 'other' (the
+ * message as it is, e.g. a changed screens key).
+ */
+export function pairErrorKind(message = '') {
+  const m = String(message);
+  if (/code isn't valid|codes work once|invalid code|isn.t valid/i.test(m)) return 'code';
+  if (/no password yet|answered 404|answered 405/i.test(m)) return 'nocode';
+  if (/too many tries/i.test(m)) return 'other';
+  if (/unreachable|timed? ?out|timeout|failed to connect|connection refused|refused|unable to resolve|no route|network|ECONN|EHOST|ENET|connect(ion)? (reset|failed)|unknown ?host|SocketException|ConnectException|cleartext/i.test(m)) return 'reach';
+  if (/enter your server.s address/i.test(m)) return 'reach';
+  return 'other';
+}
+// ---- away from home (Cloudflare) ----------------------------------------------------------------------
+/**
+ * After the home address works (paired, or connected by address): which screen comes next, from the away
+ * address known (pairing's answer or typed) and server.test's answer: no away address → 'away' (the
+ * Cloudflare question, 04); one that already lets this phone in → 'awayOk' (04b3); else 'awaySignIn' (04b,
+ * with the address filled in).
+ */
+export const awayStep = (away, test) => (!away ? 'away' : test?.away?.status === 200 ? 'awayOk' : 'awaySignIn');
+/**
+ * "Set up by address" › Connect, from server.test's answer: 'reach' or 'refused' (stay, with that error;
+ * refused: the server wants a pairing code), else on as awayStep says.
+ */
+export function addressOutcome(away, test) {
+  const ok = !!test && ['home', 'away'].some(k => test[k]?.status === 200);
+  if (!ok && !test?.away?.needsLogin) return [401, 403].includes(test?.home?.status) ? 'refused' : 'reach';
+  return awayStep(away, test);
+}
+/**
+ * "Skip for now" on Sign in for away: the away address to save again, or null to leave it. An address
+ * typed on that screen goes; one the server gave at pairing (or saved before) stays, as in Settings.
+ */
+export const awayAfterSkip = (before, saved) => ((saved || '') !== (before || '') ? (before || '') : null);
+/** The sign-in or token worked: server.test lets this phone in through the away address. */
+export const awaySignedIn = test => test?.away?.status === 200;
+
+/** "http://192.168.1.20:8085" → "192.168.1.20:8085" (the busy line and summaries). */
+export const shortAddress = u => String(u || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+
+// ---- summaries ----------------------------------------------------------------------------------------
+const FREQ = { weekly: 'every week', biweekly: 'every 2 weeks', monthly: 'every month', yearly: 'every year' };
+const names = (list, n = 3) => (list.length <= n + 1 ? list.join(', ') : `${list.slice(0, n).join(', ')} and ${list.length - n} more`);
+/**
+ * The "Your budget is ready" rows, from loadAll()'s data: what the setup wizard (or anyone) added.
+ * [{ k: icon, b: bold line, s: small line }]; rows with nothing in them are left out.
+ */
+export function setupSummary(data, fmtDate = d => d) {
+  const rows = [];
+  const accts = (data.accounts || []).filter(a => !a.deleted && !a.closed);
+  if (accts.length) rows.push({ k: '🏦', b: accts.length === 1 ? '1 account' : `${accts.length} accounts`, s: names(accts.map(a => a.name)) });
+  const sched = (data.scheduled || []).filter(s => !s.deleted);
+  const pay = sched.find(s => s.amount > 0 && !s.transfer_to);
+  if (pay) rows.push({ k: '💵', b: `${pay.payee || 'Paycheck'} ${FREQ[pay.frequency] || ''}`.trim(), s: pay.next_date ? `Next on ${fmtDate(pay.next_date)}` : '' });
+  const bills = sched.filter(s => s.amount < 0 && !s.transfer_to);
+  if (bills.length) {
+    const cats = new Set(bills.map(b => b.category_id).filter(Boolean));
+    const withTargets = (data.categories || []).some(c => cats.has(c.id) && c.target);
+    rows.push({ k: '🧾', b: `${bills.length === 1 ? '1 bill' : `${bills.length} bills`}${withTargets ? ', with targets' : ''}`, s: names(bills.map(b => b.payee)) });
+  }
+  const billCats = new Set(bills.map(b => b.category_id));
+  const everyday = (data.categories || []).filter(c => !c.deleted && c.target && !billCats.has(c.id));
+  if (everyday.length) rows.push({ k: '🎯', b: everyday.length === 1 ? '1 everyday target' : `${everyday.length} everyday targets`, s: names(everyday.map(c => c.name)) });
+  return rows;
+}

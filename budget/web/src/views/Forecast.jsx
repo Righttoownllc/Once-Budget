@@ -59,7 +59,7 @@ export function PaydayCheck({ data, title = 'Payday check', empty = false }) {
   if (!list.length) return empty ? <a class="card fcheck" href="#/forecast"><span class="eyebrow">{title}</span><span class="head">Schedule your paycheck and bills to see whether each account makes it to payday.</span></a> : null;
   return (
     <a class="card fcheck" href="#/forecast">
-      <div class="row between"><span class="eyebrow">{title}</span><span class="link" style="font-size:13px;font-weight:600;color:var(--pos)">Forecast ›</span></div>
+      <div class="row between"><span class="eyebrow">{title}</span><span class="link" style="font-size:13px;font-weight:600;color:var(--pos-ink)">Forecast ›</span></div>
       {list.slice(0, 3).map(({ f, v }) => <span class={'fl' + (v.bad ? ' bad' : '')} key={f.a.id}>{v.bad ? '⚠ ' : '✓ '}{v.text}</span>)}
     </a>
   );
@@ -122,8 +122,8 @@ function Calendar({ data }) {
       </div>
 
       <div class="card">
-        <div class="row between"><b>{dayLabel(sel)}</b>{sel >= t0 && <button class="link" style="font-weight:600;color:var(--pos)" onClick={() => setAdding({ next_date: sel })}>+ Recurring</button>}</div>
-        {payOn[sel] && <div class="calitem"><b style="color:var(--pos)">💵 Payday{payOn[sel].label ? ` (${payOn[sel].label})` : ''}</b></div>}
+        <div class="row between"><b>{dayLabel(sel)}</b>{sel >= t0 && <button class="link" style="font-weight:600;color:var(--pos-ink)" onClick={() => setAdding({ next_date: sel })}>+ Recurring</button>}</div>
+        {payOn[sel] && <div class="calitem"><b style="color:var(--pos-ink)">💵 Payday{payOn[sel].label ? ` (${payOn[sel].label})` : ''}</b></div>}
         {!items.length && !payOn[sel] && <span class="head">Nothing scheduled.{sel >= t0 ? ' Tap + Recurring to add a bill or paycheck that starts this day.' : ''}</span>}
         {items.map(o => (
           <div class="calitem">

@@ -423,6 +423,11 @@ getMeta('access').then(v => { if (v) { Object.assign(access, v); notify(); } }).
 export const APP_VERSION = __APP_VERSION__;
 export const CHANGELOG = __CHANGELOG__;
 export const syncState = { busy: false, lastError: null, lastSync: null, online: navigator.onLine, pending: 0, serverVersion: null, unreachable: false, needsLogin: false };
+/** meta key: changes the server refused because their ids belong to another of its budgets (Sync card). */
+export const CONFLICTS_META = 'conflicts';
+/** At start: the count a sync before the app last closed left (the Sync card says it until the copy is made again). */
+export const loadConflicts = () => getMeta(CONFLICTS_META).then(n => { if (n > 0) { syncState.conflicts = n; notify(); } }).catch(() => {});
+loadConflicts();
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 // In a browser any difference means the server was redeployed. The app only ever moves forward:
 // its own bundled screens may be newer than the server's.
@@ -680,7 +685,9 @@ async function doSync() {
           await db.outbox.where('seq').belowOrEqual(sent).delete();
           await db.history.clear();   // Undo can't refer to rows from the old copy
           await db.meta.delete('cursor');
+          await db.meta.delete(CONFLICTS_META);   // the rows it was about aren't on this device any more
         });
+        syncState.conflicts = 0;
         await bootstrapIfEmpty();
         if (mine !== undefined) dispatchEvent(new CustomEvent('budget:limited', { detail: "Your server's copy of this budget was restored or erased, so this device downloaded it again." }));
         return;
@@ -689,8 +696,13 @@ async function doSync() {
     // Rows the server refused because their id belongs to another budget on it (never moved across).
     // They stay on this device (their outbox entries go: sent again they'd be refused again), and the
     // person is told what happened and how to send them as new copies (synccard.js conflictsText).
+    // The count is kept with the copy (meta), so the Sync card still says so after the app restarts. It
+    // goes when the copy is made again: Merge or Upload (connect.js replaceWithServer), Use the server's
+    // budget, or a download after a replace marker. A sync that just has nothing refused doesn't clear it:
+    // the refused rows still aren't in this budget on the server.
     if (res.conflicts) {
       syncState.conflicts = (syncState.conflicts || 0) + res.conflicts;
+      await setMeta(CONFLICTS_META, syncState.conflicts);
       dispatchEvent(new CustomEvent('budget:conflicts', { detail: conflictsText(res.conflicts, isNative) }));
     }
     setAccess(res.role, res.actor);

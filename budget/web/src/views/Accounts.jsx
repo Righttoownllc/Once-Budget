@@ -100,7 +100,7 @@ function ReadyToPay({ data, cards }) {
   const payoff = data.categories.find(x => x.id === data.prefs?.payoff_category_id && !x.deleted);
   return (
     <div class="card" style="background:var(--pos-bg)">
-      <div class="row between"><span class="eyebrow" style="color:var(--pos)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
+      <div class="row between"><span class="eyebrow" style="color:var(--pos-ink)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
       {items.map(({ a, c }) => (
         <div class="col" key={a.id} style="gap:4px">
           <div class="row between">

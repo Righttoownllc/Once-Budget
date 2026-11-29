@@ -41,7 +41,7 @@ export function Review({ data, month, onClose }) {
     <div class="scrim">
       <div class="sheet" role="dialog" aria-modal="true" aria-label="Month review">
         <div class="handle" />
-        <div class="row between sheethead"><b>{monthLabel(month)} in review</b><span class="row"><button class="link" onClick={() => { onClose(); setTimeout(() => nav('#/recap?month=' + month), 250); }} style="font-weight:600;color:var(--pos)">✨ Recap</button><button class="ghost" onClick={onClose}>Close</button></span></div>
+        <div class="row between sheethead"><b>{monthLabel(month)} in review</b><span class="row"><button class="link" onClick={() => { onClose(); setTimeout(() => nav('#/recap?month=' + month), 250); }} style="font-weight:600;color:var(--pos-ink)">✨ Recap</button><button class="ghost" onClick={onClose}>Close</button></span></div>
         <div class="mcheck" style="padding:0">
           <Line l="Income" v={fmt(v.income_total)} cls="pos" />
           <Line l="Spent" v={fmt(-spent)} />

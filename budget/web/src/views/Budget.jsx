@@ -314,7 +314,7 @@ export function Budget({ data }) {
       {/* 1. Due scheduled */}
       {due.length > 0 && (
         <div class="card duecard">
-          <div class="row between"><span class="eyebrow">Due</span><a href="#/scheduled" class="link" style="font-size:13px;font-weight:600;color:var(--pos);text-decoration:none">Manage</a></div>
+          <div class="row between"><span class="eyebrow">Due</span><a href="#/scheduled" class="link" style="font-size:13px;font-weight:600;color:var(--pos-ink);text-decoration:none">Manage</a></div>
           <div>{due.map(s => <DueRow key={s.id} s={s} data={data} />)}</div>
         </div>
       )}
@@ -1021,7 +1021,7 @@ function RecentForCategory({ c, data, ui }) {
   if (!all.length) return <Empty icon="🧾" title="No spending here yet" hint="Purchases in this category will show up here." small />;
   return (
     <div style="margin-top:4px">
-      <div class="row between"><span class="eyebrow">Recent</span>{all.length > 3 && <a class="link" style="font-size:12px;text-decoration:none;color:var(--pos)" href="#/accounts" onClick={e => { e.preventDefault(); ui.search(c.name); }}>All {all.length} ›</a>}</div>
+      <div class="row between"><span class="eyebrow">Recent</span>{all.length > 3 && <a class="link" style="font-size:12px;text-decoration:none;color:var(--pos-ink)" href="#/accounts" onClick={e => { e.preventDefault(); ui.search(c.name); }}>All {all.length} ›</a>}</div>
       {all.slice(0, 3).map(t => (
         <div class="txrow" key={t.id} style="padding:6px 2px">
           <div class="main" onClick={() => ui.open({ tx: t })}>

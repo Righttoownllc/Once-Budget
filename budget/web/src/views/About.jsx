@@ -68,7 +68,7 @@ export function About() {
           {isNative ? <li>AndroidX Activity, Core and WebKit; Kotlin standard library (Apache 2.0)</li> : <li>Workbox (MIT)</li>}
           <li>Server: Hono and jose (MIT), web-push (MPL 2.0)</li>
         </ul>
-        <a href="./licenses.txt" class="link" style="font-weight:600;color:var(--pos)">Full license texts ›</a>
+        <a href="./licenses.txt" class="link" style="font-weight:600;color:var(--pos-ink)">Full license texts ›</a>
       </div>
     </Shell>
   );

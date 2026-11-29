@@ -33,7 +33,7 @@ export function DebtCard({ data }) {
   const owed = debts.reduce((s, d) => s + d.balance, 0);
   return (
     <a class="card fcheck" href="#/debt">
-      <div class="row between"><span class="eyebrow">Debt payoff</span><span class="link" style="font-size:13px;font-weight:600;color:var(--pos)">Plan ›</span></div>
+      <div class="row between"><span class="eyebrow">Debt payoff</span><span class="link" style="font-size:13px;font-weight:600;color:var(--pos-ink)">Plan ›</span></div>
       {!debts.length ? <span class="head">No debts 🎉</span>
         : <><b style="font-size:20px">{plan.never ? 'Payments too low' : 'Debt-free ' + monthName(plan.months)}</b><span class="head"><span class="money">{fmt(owed)}</span> owed on {debts.length} account{debts.length === 1 ? '' : 's'}</span></>}
     </a>

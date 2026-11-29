@@ -37,6 +37,10 @@ import { About } from './views/About.jsx';
 import { Budgets } from './views/Budgets.jsx';
 import { syncReminders } from './reminders.js';
 import { watchTheme, sendTheme } from './navtheme.js';
+import { Onboarding } from './views/Onboarding.jsx';
+import { obActive, obStage, onObChange, decideOnboarding, obDecided, isDecided, onboarded, takesPairLink, setStage, endOnboarding } from './onboarding.js';
+import { installFacts } from './firstrun.js';
+import { getPref } from './store.js';
 
 // Any view can open the quick-add sheet: ui.open({ account_id }) or ui.open({ tx }) to edit,
 // and show a toast: ui.toast('Saved', { undo: async () => {} }).
@@ -94,6 +98,7 @@ addEventListener('popstate', () => {
     Promise.resolve(top.guard ? top.guard() : true).then(ok => { if (ok && modalStack.includes(top)) top(); });
     return;
   }
+  if (obActive()) return;   // the first-run screens step back themselves (views/Onboarding.jsx)
   if (history.state && history.state.root) {
     // Back on Budget: say how to leave, and stay on the first entry. Nothing is added here (Android
     // would skip an entry added without a tap): Back again leaves the app, and the next tap adds the
@@ -143,7 +148,7 @@ if (!history.state || !(history.state.root || history.state.page || history.stat
 // The Budget entry above the first one is added at your first tap, not while the app loads: Android
 // skips back over entries added without a tap, and with nothing left to go back to it closes the app
 // instead of letting Back on Budget say "press back again to exit".
-const arm = () => { if (history.state && history.state.root) history.pushState({ page: true, depth: 0 }, '', location.hash || HOME); };
+const arm = () => { if (!obActive() && history.state && history.state.root) history.pushState({ page: true, depth: 0 }, '', location.hash || HOME); };
 for (const ev of ['click', 'touchend', 'keydown']) document.addEventListener(ev, arm, true);
 const pathOf = h => (h || '').split('?')[0];
 /** Every in-app screen change goes through here (links included, see the click handler below). */
@@ -553,14 +558,37 @@ function App() {
   exitToast = () => showToast('Press back again to exit');
   // A conversion started on Choose a budget continues in this budget's Settings (ServerCard).
   useEffect(() => { if (peekPendingAction()) location.replace('#/more/sync'); }, []);
+  const bootRef = useRef(null);
   useEffect(() => {
-    bootstrapIfEmpty().catch(e => { syncState.lastError = e.message; });
+    bootRef.current = bootstrapIfEmpty().catch(e => { syncState.lastError = e.message; });
     const seen = takeSeenVersion(APP_VERSION);   // per budget (platform.js)
     if (seen) setWhatsNew(seen);
   }, []);
+  // First run (onboarding.js): new installs only, decided once the budget has loaded.
+  const [ob, setOb] = useState(obStage());
+  const [obReady, setObReady] = useState(isDecided() || onboarded());
+  useEffect(() => onObChange(st => { setOb(st); setObReady(isDecided() || onboarded()); }), []);
+  useEffect(() => {
+    if (!data) return;
+    const facts = () => Promise.race([installFacts(bootRef.current), new Promise(r => setTimeout(() => r(null), 8000))]);
+    decideOnboarding({ facts, native: isNative }).finally(() => setObReady(true));
+  }, [!!data]);
+  const showOb = obActive();
 
   const [, routeRaw, arg] = hash.split('/');
   const route = (routeRaw || '').split('?')[0];
+  // The setup wizard opened from the first run: finished → "Your budget is ready" (app) or "You're
+  // connected" (server); left early → the Budget screen with its Setup card, as for anyone.
+  useEffect(() => {
+    if (ob?.step !== 'awaitSetup' || !data || route === 'setup') return;
+    let live = true;
+    getPref('setup:done').then(v => {
+      if (!live || obStage()?.step !== 'awaitSetup') return;
+      if (v !== '1' || ob.mode === 'browser') return endOnboarding();
+      setStage(ob.mode === 'server' ? { step: 'connected', name: ob.name } : { step: 'ready' });
+    });
+    return () => { live = false; };
+  }, [ob, route, !!data]);
   const [menu, setMenu] = useState(false);
   const ui = { open: (opts = {}) => setSheet(opts), close: () => setSheet(null), toast: showToast,
     openCapture: c => { if (!data) return; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet(captureDraft(data, c)); } };
@@ -620,12 +648,20 @@ function App() {
   // Android's navigation bar matches the page (bridge v15): at start, on a system theme change, on
   // screen changes, and when the bottom bar appears or goes (data loaded, Report/Recap/Budgets).
   useEffect(() => watchTheme(), []);
-  const barShown = !!data && !['report', 'recap', 'budgets'].includes(route);
+  const barShown = !!data && !showOb && !['report', 'recap', 'budgets'].includes(route);
   useEffect(() => { if (isNative) requestAnimationFrame(() => sendTheme()); }, [barShown]);
   // Pairing link (budget://pair, from the QR on the server's Pair a phone page): Settings › Sync & server takes it from here.
   useEffect(() => {
     if (!isNative) return;
-    const go = p => { if (!p) return; window.__pendingPair = typeof p === 'string' ? JSON.parse(p) : p; goRoute('#/more/sync'); setTimeout(() => dispatchEvent(new Event('budget:pair')), 300); };
+    // While the first run is open (offline, not just the tour), its pairing step takes it instead.
+    const go = p => {
+      if (!p) return;
+      window.__pendingPair = typeof p === 'string' ? JSON.parse(p) : p;
+      obDecided().then(() => {
+        if (takesPairLink(obStage(), isLocal())) return dispatchEvent(new Event('budget:obpair'));
+        goRoute('#/more/sync'); setTimeout(() => dispatchEvent(new Event('budget:pair')), 300);
+      });
+    };
     takeLaunchPair().then(go).catch(() => {});
     return onNative('pair', go);
   }, []);
@@ -645,7 +681,8 @@ function App() {
   useEffect(() => { if (isNative && data) sendWidget(data); }, [data]);
 
   let view;
-  if (!data) view = <Shell route={route}><p class="muted">Loading…</p></Shell>;
+  if (!data || !obReady) view = <Shell route={route}><p class="muted">Loading…</p></Shell>;
+  else if (showOb) view = <Onboarding data={data} key={ob?.step + (ob?.mode || '')} />;
   else if (route === 'accounts' && arg) view = <AccountDetail data={data} id={arg.split('?')[0]} />;
   else if (route === 'accounts') view = <Accounts data={data} />;
   else if (route === 'reports') view = <Reports data={data} />;
@@ -666,9 +703,9 @@ function App() {
   return (
     <UI.Provider value={ui}>
       <div inert={sheet || whatsNew || menu ? true : undefined}>{view}</div>
-      {data && !['report', 'recap', 'budgets'].includes(route) && <BottomBar onMenu={() => setMenu(true)} />}
+      {data && !showOb && !['report', 'recap', 'budgets'].includes(route) && <BottomBar onMenu={() => setMenu(true)} />}
       {menu && <Menu data={data} onClose={() => setMenu(false)} />}
-      {data && !sheet && canAddPurchases() && !['report', 'recap', 'about', 'budgets', 'more', 'badges', 'history', 'setup'].includes(route) && <button class="fab" aria-label="Add transaction" onClick={() => ui.open({ account_id: route === 'accounts' && arg ? arg : undefined })}>+</button>}
+      {data && !sheet && !showOb && canAddPurchases() && !['report', 'recap', 'about', 'budgets', 'more', 'badges', 'history', 'setup'].includes(route) && <button class="fab" aria-label="Add transaction" onClick={() => ui.open({ account_id: route === 'accounts' && arg ? arg : undefined })}>+</button>}
       {data && sheet && <QuickAdd data={data} opts={sheet} onClose={ui.close} />}
       {whatsNew && <WhatsNew since={whatsNew} onClose={() => setWhatsNew(null)} />}
       <DialogHost />

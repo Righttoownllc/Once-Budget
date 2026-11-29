@@ -3,14 +3,15 @@
 // First connect: the phone's offline budget and the server's may both hold data. Before anything
 // changes, a safety copy of the phone's data is saved inside the app. Then either
 //   useServer — the phone takes the server's budget (its own is replaced), or
-//   merge     — the phone's rows are added to the server's. Starter categories, groups and
-//               accounts with the same name are matched up, so there's one "Groceries", not two.
-//               ("Upload", when the server budget is empty, is the same.) Rows the server budget
-//               doesn't have go up with fresh ids (idsForTarget), so a copy that came from another
-//               server budget isn't refused there.
-import { db, TABLES, setMeta, now, sync, resetSyncBackoff, uuid } from './store.js';
+//   merge     — the phone's rows are added to the server's. Groups, categories (by group and name)
+//               and accounts with the same name are matched up, so there's one "Everyday/Groceries",
+//               not two. ("Upload", when the server budget is empty, is the same.) Rows the server
+//               budget doesn't have go up with fresh ids (idsForTarget), so a copy that came from
+//               another server budget isn't refused there; rows it has (the copy came from it) go up
+//               when the phone changed or deleted them last (planMerge).
+import { db, TABLES, setMeta, now, sync, resetSyncBackoff, uuid, syncState } from './store.js';
 import { remapPref } from './features.js';
-import { apiFetch, callNative, hasServerBudgets, currentServerBudget, pinServerBudget, pinnedServerBudget, clearServerBudgetPin, isLocal, setPendingAction, budgetId } from './platform.js';
+import { apiFetch, callNative, hasServerBudgets, currentServerBudget, pinServerBudget, pinnedServerBudget, clearServerBudgetPin, isLocal, setPendingAction, budgetId, pairServer, serverBudgets } from './platform.js';
 import { ask, tell } from './dialog.js';
 import { BOUND_META, MOVED_META, pinMismatchText, mainMovedText } from './binding.js';
 import { missingBudgetText } from './synccard.js';
@@ -22,16 +23,60 @@ export const testServer = () => callNative('server.test');
 export const signIn = () => callNative('server.login');
 /** Sign-in through the phone's browser (works with Google); see CloudflareLogin.kt. */
 export const browserSignIn = () => callNative('server.browserLogin');
+
+// ---- shared by Settings › Sync & server (ServerCard) and the first-run screens (Onboarding.jsx) ----
+/** Cloudflare sign-in, 'browser' (the phone's browser, works with Google) or 'app' (in-app page): never rejects, {ok, email?, message?}. */
+export const signInWith = how => (how === 'browser' ? browserSignIn() : signIn()).catch(e => ({ ok: false, message: e.message }));
+/** server.test's answer: at least one address let this phone in. */
+export const reachable = t => !!t && ['home', 'away'].some(k => t[k]?.status === 200);
+/** One address of server.test's answer, as Settings shows it ("OK · v1.73.6", "Needs sign-in", "Refused", …). */
+export const statusText = r => (r.status === 200 ? `OK · v${r.version || '?'}${r.user ? ' · ' + r.user : ''}` : r.needsLogin ? 'Needs sign-in' : r.status === 401 || r.status === 403 ? 'Refused' : r.status ? `Error ${r.status}` : (r.error || 'Unreachable'));
+/** Its dot colour. */
+export const statusDot = r => (r.status === 200 ? 'green' : r.needsLogin ? 'amber' : 'red');
+/** A typed or linked pairing: an address and a 6-digit code (spaces and dashes allowed). */
+export const validPair = (url, code) => !!url && /\d{6}/.test((code || '').replace(/\D/g, ''));
+/** Pair with the server's one-time code (server.pair). Resolves the shell's answer ({home, away, otherServers}), rejects with its message. */
+export const pairWithCode = async (url, code, away, k) => (await pairServer(url.trim(), code.replace(/\D/g, ''), away, k)) || {};
+/** The server's budgets ({main, list}), or null when it can't say. */
+export const loadServerBudgets = () => serverBudgets().catch(() => null);
+/** Ask which server budget to use: there's more than one, or this phone budget isn't the main one. */
+export const asksForBudget = sb => !!sb && (sb.list.length > 1 || budgetId() !== 'main');
+/**
+ * First connect, after the budget is chosen (pick, already pinned by the caller; none: your main one, which
+ * bindNewLink pins by its id): both sides' data. { bound, boot, phone, phoneReal, serverReal }.
+ */
+export async function connectData(pick) {
+  const bound = await bindNewLink(pick);
+  const boot = await serverData();
+  const phone = await localData();
+  return { bound, boot, phone, phoneReal: hasRealData(phone), serverReal: hasRealData(boot.data) };
+}
+
+/**
+ * First run, "Which budget should this phone use?": this new phone takes server budget `id` (none: your
+ * main one), pinned by its id first (as Settings' save(pick) does), then bound and downloaded as Settings'
+ * connect does. A phone that has data of its own after all is left alone: { phoneReal: true } (Settings
+ * then asks merge or replace). Otherwise { bound }, connected (mode server; the page reloads next).
+ */
+export async function takeServerBudget(id) {
+  await forgetOldPin();
+  if (id) await pinServerBudget(id);
+  const { bound, boot, phoneReal } = await connectData(id || undefined);
+  if (phoneReal) return { phoneReal: true };
+  await useServer(boot, bound);
+  return { bound };
+}
+
 /** Sign in again the way the user did last time (banner when the session expired). */
 export async function reSignIn() {
   const s = await serverSettings();
-  const r = await (s.loginMethod === 'browser' ? browserSignIn() : signIn()).catch(e => ({ ok: false, message: e.message }));
+  const r = await signInWith(s.loginMethod === 'browser' ? 'browser' : 'app');
   if (!r.ok && r.message) await tell(r.message, { title: 'Sign in' });
   if (!r.ok) return false;
   // Signed in, but is the server actually letting us in now? If it still refuses, say why instead of
   // bouncing back to the same banner.
   const t = await testServer().catch(() => null);
-  const ok = t && ['home', 'away'].some(k => t[k]?.status === 200);
+  const ok = reachable(t);
   if (!ok) {
     await tell(t?.away?.needsLogin ? 'Cloudflare still asks for a sign-in. Try "Sign in with browser" under Settings › Sync & server.'
       : 'Signed in, but your server still refuses the connection. Open Settings › Sync & server and tap Save & test for details.');
@@ -97,36 +142,169 @@ export function idsForTarget(phone, server) {
   return out;
 }
 
-/** Phone rows rewritten to point at the server's matching groups/categories/accounts. Pure, for testing. */
+/** A category's target and goal (they go together), and its note: what a merge may carry over. */
+const GOAL_FIELDS = ['target', 'goal_type', 'goal_date'];
+const hasGoal = c => Number(c?.target) > 0;
+const cents = x => (Number.isFinite(x) ? x : 0);   // as budget.js safeCents: a bad stored amount counts as $0
+
+/**
+ * Merging into another budget adds both budgets' transactions, so assignments add too: for each
+ * category and month (HOLD and BORROW rows included) the server's row keeps its id and takes server +
+ * phone, and no second row goes up for that slot (the server keeps one per category per month and
+ * would retire its own). Slots only the phone has go up as they are (several phone rows for one slot,
+ * two categories matched to one, as one row with their sum). phoneRows: live, re-pointed to the
+ * server's categories. Pure.
+ */
+function addAssignments(phoneRows, serverRows) {
+  const slot = b => b.category_id + '|' + b.month;
+  const theirs = new Map();
+  for (const s of live(serverRows)) {
+    const had = theirs.get(slot(s));
+    if (had) had.sum += cents(s.assigned); else theirs.set(slot(s), { row: s, sum: cents(s.assigned) });
+  }
+  const mineBy = new Map();
+  for (const b of phoneRows) {
+    const had = mineBy.get(slot(b));
+    if (had) had.sum += cents(b.assigned); else mineBy.set(slot(b), { row: b, sum: cents(b.assigned) });
+  }
+  const out = [];
+  for (const [k, m] of mineBy) {
+    const s = theirs.get(k);
+    if (!s) out.push({ ...m.row, assigned: m.sum });
+    else if (m.sum) out.push({ ...s.row, assigned: s.sum + m.sum });   // nothing to add: the server's row stays
+  }
+  return out;
+}
+
+/**
+ * Merging into another budget, a setting both have that records money per month (it goes with the
+ * assignments added above): the server's row with the phone's added, or null to keep the server's.
+ *   rolled:M         what the month-end roll moved out of each category: summed per category.
+ *   covers:M, borrow:M  logs of covers and of money taken from next month: both kept, one list.
+ *   rolled_through   the earlier of the two months, so the roll looks again at the months only one side
+ *                    had rolled: on the merged budget it moves only card overspending still left there
+ *                    and adds to rolled:M (mergeRolled), so nothing either side rolled is rolled twice.
+ *                    ("Either rolled", the later month, would leave the other side's overspending in
+ *                    those months unrolled for good: a month is never rolled again once passed.)
+ * Other keys (closed_through, card:, payoff_category_id …) are choices, not amounts: the server's stays.
+ */
+function addPref(p, s) {
+  const json = v => { try { return JSON.parse(v || 'null'); } catch { return undefined; } };
+  const k = p.id;
+  if (k === 'rolled_through') return p.value && s.value && p.value < s.value ? { ...s, value: p.value } : null;
+  if (k.startsWith('rolled:')) {
+    const a = json(s.value), b = json(p.value);
+    const obj = v => v && typeof v === 'object' && !Array.isArray(v);
+    if (!obj(a) || !obj(b) || !Object.keys(b).length) return null;
+    const sum = { ...a };
+    for (const [cid, amt] of Object.entries(b)) sum[cid] = cents(sum[cid]) + cents(amt);
+    return { ...s, value: JSON.stringify(sum) };
+  }
+  if (k.startsWith('covers:') || k.startsWith('borrow:')) {
+    const a = json(s.value), b = json(p.value);
+    if (!Array.isArray(a) || !Array.isArray(b) || !b.length) return null;
+    return { ...s, value: JSON.stringify([...a, ...b]) };
+  }
+  return null;
+}
+
+/**
+ * What the phone sends up when it connects: its rows (idsForTarget's output, deleted ones included)
+ * set against the server budget's (bootstrap data, deleted ones included). Pure, for testing.
+ *
+ * Rows the server has under the same id came from this budget (reconnecting to the budget the copy came
+ * from). They follow the outbox's rule, newest change wins (as the server's upsert does): the phone's
+ * row goes up when it changed after the server's (an edit or a delete made while offline), else the
+ * server's stays. One the server deleted that's live on the phone goes up as well, so nothing on the
+ * phone is lost (Upload back into an emptied budget, as before).
+ *
+ * Other rows are new to this budget. Deleted ones don't apply (they were never there). Groups match by
+ * name, categories by group and name (so "Household Essentials/Groceries" stays apart from
+ * "Everyday/Groceries"), accounts by name and type, each only with a server row the phone doesn't have
+ * itself. A matched row keeps the server's version, with the phone's target and goal (or note) carried
+ * over when the server's category has none; everything pointing at it, settings too (PREF_IDS), is
+ * re-pointed. Unmatched rows go up. Assignments both budgets have for one category and month add up
+ * (addAssignments); reconnecting to the same budget they follow newest wins like every other row.
+ *
+ * Settings (keyed per budget): reconnecting to the same budget, newest wins as above; merging into
+ * another budget, the server's setting stays and the phone's goes up only for a key the server has none
+ * for, except the per-month money records, which combine (addPref).
+ */
 export function planMerge(phone, server) {
-  const sGroups = live(server.category_groups), sCats = live(server.categories), sAccts = live(server.accounts);
+  const rowTables = TABLES.filter(t => t !== 'household_prefs');
+  const byId = {};
+  for (const t of TABLES) byId[t] = new Map((server[t] || []).map(r => [String(r.id), r]));
+  const theirs = (t, r) => byId[t].get(String(r.id));
+  const mine = new Set();
+  for (const t of rowTables) for (const r of phone[t] || []) mine.add(t + ':' + r.id);
+  const sameOrigin = rowTables.some(t => (phone[t] || []).some(r => theirs(t, r)));
+  /** Server rows a phone row may be matched with by name: live, and not the phone's own under another name. */
+  const free = t => live(server[t]).filter(s => !mine.has(t + ':' + s.id));
+  const at = r => Number(r?.updated_at) || 0;
+  /** A row of the same origin goes up when the phone changed it last, or the server deleted what the phone still has. */
+  const goesUp = (t, r) => {
+    const s = theirs(t, r);
+    if (!s) return !r.deleted;
+    return (!r.deleted && !!s.deleted) || at(r) > at(s);
+  };
   const groupMap = {}, catMap = {}, acctMap = {};
+  const shared = { groups: 0, categories: 0, accounts: 0 };
+  const pairs = (t, n) => { for (const r of live(phone[t])) { const s = theirs(t, r); if (s && !s.deleted) shared[n]++; } };
+  pairs('category_groups', 'groups'); pairs('categories', 'categories'); pairs('accounts', 'accounts');
+
+  const sGroups = free('category_groups');
   for (const g of live(phone.category_groups)) {
+    if (theirs('category_groups', g)) continue;
     const m = sGroups.find(s => key(s.name) === key(g.name));
     if (m) groupMap[g.id] = m.id;
   }
+  const grp = id => (id && groupMap[id]) || id;
+  const sCats = free('categories');
+  const carried = new Map();   // server category id -> its row with what the phone carries over
   for (const c of live(phone.categories)) {
-    const inGroup = groupMap[c.group_id];
-    const same = sCats.filter(s => key(s.name) === key(c.name));
-    const m = same.find(s => s.group_id === inGroup) || (same.length === 1 ? same[0] : null);
-    if (m) catMap[c.id] = m.id;
+    if (theirs('categories', c)) continue;
+    const m = sCats.find(s => s.group_id === grp(c.group_id) && key(s.name) === key(c.name));
+    if (!m) continue;
+    catMap[c.id] = m.id;
+    const row = carried.get(m.id) || { ...m };
+    let changed = carried.has(m.id);
+    if (!hasGoal(row) && hasGoal(c)) { for (const f of GOAL_FIELDS) if (f in c) row[f] = c[f]; changed = true; }
+    if (!(row.note || '').trim() && (c.note || '').trim()) { row.note = c.note; changed = true; }
+    if (changed) carried.set(m.id, row);
   }
+  const sAccts = free('accounts');
   for (const a of live(phone.accounts)) {
+    if (theirs('accounts', a)) continue;
     const m = sAccts.find(s => key(s.name) === key(a.name) && s.type === a.type);
     if (m) acctMap[a.id] = m.id;
   }
   const cat = id => (id && catMap[id]) || id;
   const acct = id => (id && acctMap[id]) || id;
+  const anyId = id => (id && (catMap[id] || acctMap[id] || groupMap[id])) || id;
+  const rows = t => (phone[t] || []).filter(r => goesUp(t, r));
   const out = {};
-  out.category_groups = live(phone.category_groups).filter(g => !groupMap[g.id]);
-  out.categories = live(phone.categories).filter(c => !catMap[c.id]).map(c => ({ ...c, group_id: groupMap[c.group_id] || c.group_id }));
-  out.accounts = live(phone.accounts).filter(a => !acctMap[a.id]);
-  out.transactions = live(phone.transactions).map(t => ({ ...t, category_id: cat(t.category_id), account_id: acct(t.account_id) }));
-  out.budget_months = live(phone.budget_months).map(b => ({ ...b, category_id: cat(b.category_id) }));
-  out.scheduled = live(phone.scheduled).map(s => ({ ...s, category_id: cat(s.category_id), account_id: acct(s.account_id), ...(s.transfer_to ? { transfer_to: acct(s.transfer_to) } : {}) }));
-  out.payee_rules = live(phone.payee_rules).map(r => ({ ...r, category_id: cat(r.category_id) }));
-  out.household_prefs = live(phone.household_prefs).map(p => (p.id.startsWith('card:') ? { ...p, value: acct(p.value) } : p));
-  return { rows: out, matched: { groups: Object.keys(groupMap).length, categories: Object.keys(catMap).length, accounts: Object.keys(acctMap).length } };
+  out.category_groups = rows('category_groups').filter(g => !groupMap[g.id]);
+  out.categories = rows('categories').filter(c => !catMap[c.id]).map(c => ({ ...c, group_id: grp(c.group_id) }))
+    .concat([...carried.values()]);
+  out.accounts = rows('accounts').filter(a => !acctMap[a.id]);
+  out.transactions = rows('transactions').map(t => ({ ...t, category_id: cat(t.category_id), account_id: acct(t.account_id) }));
+  out.budget_months = rows('budget_months').map(b => ({ ...b, category_id: cat(b.category_id) }));
+  if (!sameOrigin) out.budget_months = addAssignments(out.budget_months, server.budget_months);
+  out.scheduled = rows('scheduled').map(s => ({ ...s, category_id: cat(s.category_id), account_id: acct(s.account_id), ...(s.transfer_to ? { transfer_to: acct(s.transfer_to) } : {}) }));
+  out.payee_rules = rows('payee_rules').map(r => ({ ...r, category_id: cat(r.category_id) }));
+  // Settings name rows by id (icon:<category>, debt:<account>, card:… -> account, …): re-pointed like
+  // Import JSON's, then the server's same key decides.
+  const settings = new Map();
+  for (const p of (phone.household_prefs || []).map(r => remapPref(r, anyId))) {
+    const s = theirs('household_prefs', p);
+    const up = sameOrigin ? (s ? at(p) > at(s) : !p.deleted) : !p.deleted && (!s || !!s.deleted);
+    const had = settings.get(p.id);   // two settings re-pointed to one key: the newer one
+    if (up && (!had || at(p) > at(had))) settings.set(p.id, p);
+    else if (!sameOrigin && !p.deleted && s && !s.deleted) { const sum = addPref(p, had || s); if (sum) settings.set(p.id, sum); }
+  }
+  out.household_prefs = [...settings.values()];
+  const n = o => Object.keys(o).length;
+  return { rows: out, matched: { groups: n(groupMap) + shared.groups, categories: n(catMap) + shared.categories, accounts: n(acctMap) + shared.accounts } };
 }
 
 /**
@@ -169,6 +347,7 @@ async function replaceWithServer(boot, extraRows = null, serverBudget = null) {
     await setMeta('seeded', ts);
     if (serverBudget) await setMeta(BOUND_META, serverBudget);
   });
+  syncState.conflicts = 0;   // the copy is made again (its meta, with the count, went above)
 }
 
 /** The phone takes the server's budget. */

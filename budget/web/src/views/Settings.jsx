@@ -11,11 +11,13 @@ import { setPref } from '../store.js';
 import { ym, addMonths, monthLabel, fmt } from '../budget.js';
 import { CatInput } from './CatInput.jsx';
 import { reminderSettings, saveReminderSettings, testReminder } from '../reminders.js';
-import { serverSettings, saveServerSettings, testServer, signIn, browserSignIn, serverData, localData, hasRealData, useServer, merge, disconnect, bindNewLink, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT } from '../connect.js';
+import { serverSettings, saveServerSettings, testServer, useServer, merge, disconnect, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, loadServerBudgets, asksForBudget, connectData } from '../connect.js';
 import { autoBackupOn, setAutoBackupOn } from '../autobackup.js';
+import { importBackupFile } from '../importjson.js';
+import { replayTour } from '../onboarding.js';
 import { hasAutoBackup, autoBackup, lastAutoBackup, listAutoBackups, restoreAutoBackup, backupFolder, pickBackupFolder, clearBackupFolder } from '../autobackup.js';
 import { tapHaptics, setTapHaptics, hasAppLock, lockSettings, setLock, moneyHidden, setMoneyHidden, hasWidget, pinWidget } from '../platform.js';
-import { hasServerBudgets, serverBudgets, createServerBudget, budgetId, hasBudgets, takePendingAction, hasPairing, pairServer, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing, BRIDGE_VERSION } from '../platform.js';
+import { hasServerBudgets, createServerBudget, hasBudgets, takePendingAction, hasPairing, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing, BRIDGE_VERSION } from '../platform.js';
 import { apiFetch, fetchMe, meLabel, meStateLabel, isLocal, isNative, saveFile, captureAccess, captureLog, openCaptureSettings, requestNotifications, openAppDetails, captureBudget, setCaptureBudget, hasCaptureBudget, listBudgets } from '../platform.js';
 import { Help } from './Info.jsx';
 import { HiddenTip } from './HiddenTip.jsx';
@@ -64,39 +66,10 @@ export function Settings({ data, section }) {
   const importFile = async e => {
     const file = e.target.files[0];
     if (!file) return;
-    // A file that isn't a backup (not JSON, cut short, some other app's) says so instead of doing nothing.
-    let json;
-    try { json = JSON.parse(await file.text()); } catch { json = null; }
-    if (!json || typeof json !== 'object' || !json.data || typeof json.data !== 'object' || !TABLES.some(t => Array.isArray(json.data[t]))) {
-      e.target.value = '';
-      const why = json ? "it doesn't hold a budget" : "it isn't a readable backup (it may be damaged or cut short)";
-      setMsg(`Couldn't import ${file.name}: ${why}. Nothing was changed. Choose a .json backup made with Export.`);
-      ui.toast(`Couldn't import ${file.name}`, { plain: true });
-      return;
-    }
-    // A backup from another budget gets fresh ids, so it can never collide with (or, on a server,
-    // be refused because of) the budget it came from. Restoring into the same budget keeps ids.
-    const ids = TABLES.flatMap(t => (json.data?.[t] || []).map(r => r.id)).filter(Boolean);
-    const overlap = ids.length && (await Promise.all(TABLES.map(t => db[t].bulkGet((json.data?.[t] || []).map(r => r.id))))).flat().some(Boolean);
-    const copied = ids.length > 0 && !overlap;
-    if (copied) json = { ...json, data: freshIds(json.data) };
-    let n = 0, replaced = false;
-    beginBatch(`Import ${file.name}`);
-    try {
-      // Restoring into an empty budget (fresh install or after Erase): the starter categories would
-      // end up next to the backup's own, so retire them first. Same batch, so Undo brings them back.
-      const empty = !data.accounts.length && !data.txs.length && !data.months.length;
-      if (empty && json.data?.category_groups?.length) {
-        for (const c of data.categories) await put('categories', { ...c, deleted: 1 });
-        for (const g of data.groups) await put('category_groups', { ...g, deleted: 1 });
-        replaced = data.groups.length > 0;
-      }
-      // One write per table (thousands of single writes took minutes on a phone).
-      for (const t of TABLES) { const rows = json.data?.[t] || []; if (rows.length) { await putMany(t, rows); n += rows.length; } }
-    }
-    finally { endBatch(); }
+    const r = await importBackupFile(file, data, local);
     e.target.value = '';
-    setMsg(`Imported ${n} rows${copied ? ' as a copy' : ''}${replaced ? ' (replacing the starter categories)' : ''}${local ? '' : '; syncing'}. Undo is under History if needed.`);
+    setMsg(r.msg);
+    if (!r.ok) ui.toast(r.toast, { plain: true });
   };
 
   // Same shape as the server's /api/export, so either file imports anywhere.
@@ -162,7 +135,7 @@ export function Settings({ data, section }) {
         </div>
         <ThemeCard />
         <TapFeedback />
-        <div class="card"><div class="row between"><span class="col"><b>Guided setup</b><span class="head">Accounts, paycheck, bills and everyday amounts, step by step</span></span><a class="link" href="#/setup" style="font-weight:600;color:var(--pos)">Run setup ›</a></div></div>
+        <div class="card"><div class="row between"><span class="col"><b>Guided setup</b><span class="head">Accounts, paycheck, bills and everyday amounts, step by step</span></span><a class="link" href="#/setup" style="font-weight:600;color:var(--pos-ink)">Run setup ›</a></div></div>
       </>}
 
       {show('privacy') && <Privacy />}
@@ -236,7 +209,11 @@ export function Settings({ data, section }) {
           {!local && <Integrity />}
           {updateAvailable() && <button class="primary" onClick={applyUpdate}>Update to v{syncState.serverVersion}</button>}
           {!isNative && <button class="ghost" onClick={applyUpdate}>Check for update</button>}
-          <a href="#/about" class="link" style="font-weight:600;color:var(--pos);text-decoration:none">Our rules, privacy and open-source licenses ›</a>
+          <a href="#/about" class="link" style="font-weight:600;color:var(--pos-ink);text-decoration:none">Our rules, privacy and open-source licenses ›</a>
+        </div>
+        <div class="card">
+          <div class="row between" style="flex-wrap:wrap;gap:8px"><span class="col" style="flex:1 1 auto;min-width:0"><b>Quick tour</b><span class="head">The budget, Quick add, accounts and reports{isNative ? ', and tap-to-pay' : ''}, in a few cards</span></span>
+            <button onClick={() => replayTour(location.hash || '#/more/about')}>Take the tour</button></div>
         </div>
         <div class="card">
           <span class="eyebrow">What's new</span>
@@ -450,7 +427,7 @@ function ServerCard({ data }) {
   /** Pair with the server's one-time code, then carry on with the usual connect steps. */
   // k: the server's screens-key fingerprint, only on a pairing link (typed codes have none).
   async function doPair(url, code, away, fromLink, k) {
-    if (!url || !/\d{6}/.test((code || '').replace(/\D/g, ''))) return ui.toast('Enter the server address and the 6-digit code from its Pair a phone page');
+    if (!validPair(url, code)) return ui.toast('Enter the server address and the 6-digit code from its Pair a phone page');
     if (fromLink) {
       // A link from outside the app for a budget with a server saved (connected or not) could be someone
       // moving it to their server.
@@ -461,7 +438,7 @@ function ServerCard({ data }) {
     setBusy('Pairing…');
     let r;
     try {
-      r = (await pairServer(url.trim(), code.replace(/\D/g, ''), away, k)) || {};
+      r = await pairWithCode(url, code, away, k);
     } catch (e) {
       // The app's message says what to do (a changed key: trust it in Settings, then pair again).
       setBusy(''); dispatchEvent(new Event('budget:uiinfo'));   // a changed key shows its note
@@ -527,7 +504,7 @@ function ServerCard({ data }) {
   };
   const doSignIn = async how => {
     if (how === 'browser') setBusy('Finish signing in in your browser, then come back here…');
-    const r = await (how === 'browser' ? browserSignIn() : signIn()).catch(e => ({ ok: false, message: e.message }));
+    const r = await signInWith(how);
     setBusy('');
     if (!r.ok && r.message) ui.toast(r.message);
     else if (r.ok && r.email) ui.toast('Signed in as ' + r.email);
@@ -548,20 +525,17 @@ function ServerCard({ data }) {
       else await forgetOldPin();   // a pin from before would answer 404 if its budget was deleted since
       // Check the addresses first (also covers a sign-in that just reloaded the page).
       const t = await testServer(); setTest(t);
-      if (!['home', 'away'].some(k => t[k]?.status === 200)) {
+      if (!reachable(t)) {
         setBusy('');
         return ui.toast(t.away?.needsLogin ? 'Sign in to your away address first' : 'Couldn\'t reach your server. Check the addresses and tap Test.');
       }
       if (pick === undefined && hasServerBudgets()) {
-        const sb = await serverBudgets().catch(() => null);
-        if (sb && (sb.list.length > 1 || budgetId() !== 'main')) { setPickFrom(sb); setBusy(''); return; }
+        const sb = await loadServerBudgets();
+        if (asksForBudget(sb)) { setPickFrom(sb); setBusy(''); return; }
       }
       setPickFrom(null);
       // Tied to that one server budget by its id, your main one too: never "whatever is main" later.
-      const bound = await bindNewLink(pick);
-      const boot = await serverData();
-      const phone = await localData();
-      const phoneReal = hasRealData(phone), serverReal = hasRealData(boot.data);
+      const { bound, boot, phone, phoneReal, serverReal } = await connectData(pick);
       if (phoneReal && serverReal) { setChoice({ boot, phone, bound }); setBusy(''); return; }
       if (!phoneReal) {
         if (!(await ask('Load the budget from your server onto this phone?', { ok: 'Load it' }))) return setBusy('');
@@ -594,7 +568,7 @@ function ServerCard({ data }) {
     setOpen(true); setBusy('Checking your server…');
     await forgetOldPin().catch(() => {});
     const t = await testServer().catch(() => ({})); setTest(t);
-    if (!['home', 'away'].some(k => t[k]?.status === 200)) {
+    if (!reachable(t)) {
       setBusy('');
       return tell(t.away?.needsLogin ? 'Your server needs a sign-in first. Tap Sign in below, then Connect.' : "Couldn't reach your server, so this budget is still offline. Try again when you're connected, or check the addresses below.", { title: 'Put on your server' });
     }
@@ -609,11 +583,11 @@ function ServerCard({ data }) {
 
   const Status = ({ name, r }) => !r ? null : (
     <div class="row between"><span>{name}</span><span class="row">
-      <span class={'dot ' + (r.status === 200 ? 'green' : r.needsLogin ? 'amber' : 'red')} />
-      {r.status === 200 ? `OK · v${r.version || '?'}${r.user ? ' · ' + r.user : ''}` : r.needsLogin ? 'Needs sign-in' : r.status === 401 || r.status === 403 ? 'Refused' : r.status ? `Error ${r.status}` : (r.error || 'Unreachable')}
+      <span class={'dot ' + statusDot(r)} />
+      {statusText(r)}
     </span></div>
   );
-  const anyOk = test && ['home', 'away'].some(k => test[k]?.status === 200);
+  const anyOk = reachable(test);
   const needsLogin = test?.away?.needsLogin;
 
   const fields = (

@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.74.0",
+    "date": "2026-11-29",
+    "changes": [
+      "New welcome for first-time users: choose \"On this phone\" or \"With my own server\". On this phone, a short tour leads into setting up your budget; with a server, pairing, an optional away-from-home sign-in and picking a budget take you straight to your data",
+      "In the browser, new users get the same quick tour before setup",
+      "Settings › About › Take the tour shows the tour again any time",
+      "Merge both keeps offline changes to categories the server also has (targets, notes), keeps same-named categories in different groups apart, and adds both budgets' assigned amounts together",
+      "Transactions deleted while disconnected stay deleted when you reconnect, and another device's newer edits are no longer overwritten",
+      "Icons and other settings follow their category or account when budgets are merged, and your server's own settings are kept",
+      "\"Some changes weren't uploaded\" stays visible until you've dealt with it, even after a restart",
+      "Easier-to-read grey, green and red text in the light theme",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.73.6",
     "date": "2026-11-28",
     "changes": [

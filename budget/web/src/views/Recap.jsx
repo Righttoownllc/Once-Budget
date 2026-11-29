@@ -117,7 +117,7 @@ export function Recap({ data, month: m0 }) {
             <div class="rfact"><span class="ico">{icon}</span><span class="col"><span class="lbl">{label}</span><b class={/\$/.test(value) ? 'money' : ''}>{value}</b>{note && <span class="note">{note}</span>}</span></div>
           ))}</div>
         </>}
-        <a class="link no-print" href={'#/recap?year=' + month.slice(0, 4)} style="text-align:center;font-weight:600;color:var(--pos)">🎆 See your whole {month.slice(0, 4)} ›</a>
+        <a class="link no-print" href={'#/recap?year=' + month.slice(0, 4)} style="text-align:center;font-weight:600;color:var(--pos-ink)">🎆 See your whole {month.slice(0, 4)} ›</a>
         <p class="muted rfoot">{s.count} purchase{s.count === 1 ? '' : 's'} · made with Once Budget by RightToOwn · {new Date().toLocaleDateString()}</p>
       </div>
     </div>
