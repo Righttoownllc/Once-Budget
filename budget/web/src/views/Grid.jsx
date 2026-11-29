@@ -6,6 +6,7 @@ import { monthView, ym, addMonths, monthLabel, fmt, readMoney } from '../budget.
 import { assign } from '../store.js';
 import { isClosedMonth } from '../features.js';
 import { Select } from './Pick.jsx';
+import { moneyMask } from '../money.jsx';
 
 /** Classic budget table: categories down, months across (assigned / spent / available). */
 export function Grid({ data }) {
@@ -101,7 +102,7 @@ function PhoneGrid({ data, months, views, groups, cell }) {
                 {g.rows.map(c => (
                   <tr key={c.id}>
                     <td class="sticky">{c.name}</td>
-                    {months.map(m => { const r = cell(m, c.id); const v = val(r); return <td class={'money tap ' + cls(v)} title={r ? fmt(v) : ''} onClick={() => r && setEdit({ c, month: m })}>{r ? whole(v) : ''}</td>; })}
+                    {months.map(m => { const r = cell(m, c.id); const v = val(r); return <td class={'money tap ' + cls(v)} title={moneyMask(r ? fmt(v) : '')} onClick={() => r && setEdit({ c, month: m })}>{r ? whole(v) : ''}</td>; })}
                   </tr>
                 ))}
               </>
@@ -137,9 +138,9 @@ function CellSheet({ data, c, month, r, onClose }) {
         {locked ? <span class="head">{monthLabel(month)} is closed. Reopen it under Settings › Budget rules to change it.</span> : <>
           <label class="field"><span class="lbl">Assigned</span><input class="num" inputMode="decimal" autofocus value={v} onFocus={e => e.target.select()} onInput={e => setV(e.target.value)} onKeyDown={e => e.key === 'Enter' && save(typed)} /></label>
           <div class="chips">
-            {prev && prev.assigned > 0 && <button class="chip" onClick={() => setV((prev.assigned / 100).toFixed(2))}>Same as {monthLabel(addMonths(month, -1)).split(' ')[0]}: {fmt(prev.assigned)}</button>}
-            {c.target > 0 && <button class="chip" onClick={() => setV((c.target / 100).toFixed(2))}>Target: {fmt(c.target)}</button>}
-            {r && r.activity < 0 && <button class="chip" onClick={() => setV((-r.activity / 100).toFixed(2))}>What was spent: {fmt(-r.activity)}</button>}
+            {prev && prev.assigned > 0 && <button class="chip" onClick={() => setV((prev.assigned / 100).toFixed(2))}>Same as {monthLabel(addMonths(month, -1)).split(' ')[0]}: <span class="money">{fmt(prev.assigned)}</span></button>}
+            {c.target > 0 && <button class="chip" onClick={() => setV((c.target / 100).toFixed(2))}>Target: <span class="money">{fmt(c.target)}</span></button>}
+            {r && r.activity < 0 && <button class="chip" onClick={() => setV((-r.activity / 100).toFixed(2))}>What was spent: <span class="money">{fmt(-r.activity)}</span></button>}
           </div>
           <button class="primary" disabled={typed === null} onClick={() => save(typed)}>Save</button>
         </>}

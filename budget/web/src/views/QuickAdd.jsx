@@ -13,6 +13,7 @@ import { catIcon } from '../icons.jsx';
 import { tipWaiting, TIP_PCTS } from '../tips.js';
 import { Help } from './Info.jsx';
 import { useAuthors } from '../authors.js';
+import { moneyText } from '../money.jsx';
 
 const ACCT_TYPE = { checking: 'Checking', savings: 'Savings', cash: 'Cash', credit: 'Credit card', loan: 'Loan' };
 const acctOptions = list => list.map(a => ({ value: a.id, label: a.name, sub: (ACCT_TYPE[a.type] || a.type) + (a.on_budget ? '' : ' · off budget') }));
@@ -423,11 +424,11 @@ export function QuickAdd({ data, opts, onClose }) {
             <div class="row between" style="gap:6px"><span class="lbl">Tip <Help k="tips" /></span><span class="row" style="gap:10px">{tip > 0 && <span class="tiptotal">Total <b class="money">{fmt(cents + tip)}</b></span>}<button type="button" class="ghost tiphide" aria-expanded="true" onClick={() => setTipOpen(false)}>Hide ▴</button></span></div>
             <div class="chips tipchips">
               <button class={'chip' + (tipMode === 'none' ? ' on' : '')} onClick={() => { setTipMode('none'); setTipOpen(false); }}>No tip</button>
-              {TIP_PCTS.map(p => <button class={'chip' + (tipMode === p ? ' on' : '')} onClick={() => { setTipMode(p); setTipOpen(false); }}>{p}%{cents ? <span class="tipamt"> {fmt(Math.round((cents * p) / 100))}</span> : ''}</button>)}
+              {TIP_PCTS.map(p => <button class={'chip' + (tipMode === p ? ' on' : '')} onClick={() => { setTipMode(p); setTipOpen(false); }}>{p}%{cents ? <span class="tipamt"> <span class="money">{fmt(Math.round((cents * p) / 100))}</span></span> : ''}</button>)}
               <button class={'chip' + (tipMode === 'custom' ? ' on' : '')} onClick={() => setTipMode('custom')}>Other</button>
             </div>
             {tipMode === 'custom' && <input class="num tipinput" inputMode="decimal" placeholder="Tip amount, e.g. 8.00" value={tipText} onInput={e => setTipText(e.target.value)} aria-label="Tip amount" />}
-            {tip > 0 && <span class="head">{cleared ? `Cleared: your bank already shows the full ${fmt(cents + tip)}.` : `Budget counts ${fmt(cents + tip)} now · bank shows ${fmt(cents)} until the tip posts`}</span>}
+            {tip > 0 && <span class="head">{moneyText(cleared ? `Cleared: your bank already shows the full ${fmt(cents + tip)}.` : `Budget counts ${fmt(cents + tip)} now · bank shows ${fmt(cents)} until the tip posts`)}</span>}
           </div>
         )}
 
@@ -459,7 +460,7 @@ export function QuickAdd({ data, opts, onClose }) {
             </div>
             {splits ? (
               <div class="col" style="gap:6px;padding:8px;border:1px solid var(--line);border-radius:12px">
-                <div class="row between"><b style="font-size:13px">Split {fmt(cents)}</b><button class="ghost" style="min-height:30px;padding:4px 8px" onClick={() => setSplits(null)}>Un-split</button></div>
+                <div class="row between"><b style="font-size:13px">Split <span class="money">{fmt(cents)}</span></b><button class="ghost" style="min-height:30px;padding:4px 8px" onClick={() => setSplits(null)}>Un-split</button></div>
                 {splits.map((x, i) => (
                   <div class="row" key={i}>
                     <div style="flex:1;min-width:0"><CatInput data={data} value={x.category_id} onChange={id => setSplits(ss => ss.map((y, j) => j === i ? { ...y, category_id: id } : y))} income={kind === 'in'} spending={kind !== 'in'} small placeholder="Category…" suggest={frequent} month={date.slice(0, 7)} /></div>
@@ -469,8 +470,8 @@ export function QuickAdd({ data, opts, onClose }) {
                   </div>
                 ))}
                 <div class="row between">
-                  <button class="chip" onClick={() => setSplits(ss => [...ss, { category_id: null, amount: Math.max(0, splitRest) }])}>+ line{splitRest > 0 ? ` (${fmt(splitRest)} left)` : ''}</button>
-                  <span class={'head ' + (splitRest === 0 ? 'pos' : 'neg')}>{splitRest === 0 ? '✓ adds up' : splitRest > 0 ? `${fmt(splitRest)} unassigned` : `${fmt(-splitRest)} over`}</span>
+                  <button class="chip" onClick={() => setSplits(ss => [...ss, { category_id: null, amount: Math.max(0, splitRest) }])}>+ line{moneyText(splitRest > 0 ? ` (${fmt(splitRest)} left)` : '')}</button>
+                  <span class={'head ' + (splitRest === 0 ? 'pos' : 'neg')}>{moneyText(splitRest === 0 ? '✓ adds up' : splitRest > 0 ? `${fmt(splitRest)} unassigned` : `${fmt(-splitRest)} over`)}</span>
                 </div>
               </div>
             ) : (
@@ -483,7 +484,7 @@ export function QuickAdd({ data, opts, onClose }) {
               {!editing?.split_id && !tip && <button class="memo-link" style="align-self:center" onClick={() => setSplits([{ category_id: category || null, amount: cents }, { category_id: null, amount: 0 }])}>Split</button>}
             </div>
             )}
-            {siblings.length > 0 && <span class="head">Part of a {siblings.length + 1}-way split: {siblings.map(t => `${catById[t.category_id]?.name || '—'} ${fmt(t.amount)}`).join(' · ')}</span>}
+            {siblings.length > 0 && <span class="head">Part of a {siblings.length + 1}-way split: {moneyText(siblings.map(t => `${catById[t.category_id]?.name || '—'} ${fmt(t.amount)}`).join(' · '))}</span>}
           </>
         ) : loanPay ? (
           <>
@@ -552,7 +553,7 @@ export function QuickAdd({ data, opts, onClose }) {
         ) : guard?.bill ? (
           <div class="card" style="background:var(--chip);border:1px solid var(--line)">
             <b>Is this your {guard.bill.payee || 'scheduled'} {guard.bill.amount > 0 ? 'payment' : 'bill'} due {dueWhen(guard.bill.next_date)}?</b>
-            <span class="head">It's scheduled for {fmt(Math.abs(guard.bill.amount))}{acctOf(guard.bill.account_id) ? ` ${guard.bill.amount > 0 ? 'into' : 'from'} ${acctOf(guard.bill.account_id).name}` : ''}. If this is it, it's saved as you entered it and the schedule moves on to {dayLabel(advance(guard.bill.next_date, guard.bill.frequency))}, so it isn't posted a second time.</span>
+            <span class="head">It's scheduled for <span class="money">{fmt(Math.abs(guard.bill.amount))}</span>{acctOf(guard.bill.account_id) ? ` ${guard.bill.amount > 0 ? 'into' : 'from'} ${acctOf(guard.bill.account_id).name}` : ''}. If this is it, it's saved as you entered it and the schedule moves on to {dayLabel(advance(guard.bill.next_date, guard.bill.frequency))}, so it isn't posted a second time.</span>
             <div class="row" style="flex-wrap:wrap">
               <button class="primary" onClick={() => { const g = guard; setGuard(null); save(g.another, true, g.bill); }}>{guard.bill.amount > 0 ? "That's the payment" : "That's the bill"}</button>
               <button onClick={() => { const g = guard; setGuard(null); save(g.another, true); }}>No, it's separate</button>

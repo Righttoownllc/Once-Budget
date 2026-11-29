@@ -15,6 +15,7 @@ import { tipWaiting, tipPosted } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
 import { Select } from './Pick.jsx';
 import { NetWorthSheet, ACCOUNT_TYPES } from './NetWorthSheet.jsx';
+import { moneyMask, moneyText } from '../money.jsx';
 
 export { NetWorthSheet };   // the "what counts in net worth" sheet, also opened from Reports and the recaps
 
@@ -62,7 +63,7 @@ export function Accounts({ data }) {
       <div>
         {list.map(a => (
           <a class={'acct ' + acctTone(a.type) + (a.id === defId ? ' def' : '')} href={'#/accounts/' + a.id} key={a.id}>
-            <div class="col"><span style="font-weight:500">{a.name}{a.id === defId && <span class="defchip">Default</span>} <ReconBadge acct={a} /></span><span class="head">{a.type === 'credit' && a.balance < 0 ? <CoverTag acct={a} data={data} /> : <>{TYPES[a.type]}{a.cleared_balance !== a.balance ? ` · ${fmt(a.balance - a.cleared_balance)} uncleared` : ''}</>}{a.tips_pending > 0 && <span class="tiptag"> · bank shows {fmt(Math.abs(a.balance + a.tips_pending))}{a.balance + a.tips_pending < 0 && isLiability(a.type) ? ' owed' : ''} until {fmt(a.tips_pending)} in tips post</span>}</span></div>
+            <div class="col"><span style="font-weight:500">{a.name}{a.id === defId && <span class="defchip">Default</span>} <ReconBadge acct={a} /></span><span class="head">{a.type === 'credit' && a.balance < 0 ? <CoverTag acct={a} data={data} /> : <>{TYPES[a.type]}{moneyText(a.cleared_balance !== a.balance ? ` · ${fmt(a.balance - a.cleared_balance)} uncleared` : '')}</>}{a.tips_pending > 0 && <span class="tiptag"> · bank shows <span class="money">{fmt(Math.abs(a.balance + a.tips_pending))}</span>{a.balance + a.tips_pending < 0 && isLiability(a.type) ? ' owed' : ''} until <span class="money">{fmt(a.tips_pending)}</span> in tips post</span>}</span></div>
             <Roll class={'money ' + (a.balance < 0 ? 'neg' : '')} style="font-weight:600" value={a.balance} />
           </a>
         ))}
@@ -105,8 +106,8 @@ function ReadyToPay({ data, cards }) {
         <div class="col" key={a.id} style="gap:4px">
           <div class="row between">
             <button type="button" class="col linkish" style="text-align:left;background:none;padding:0" aria-expanded={open === a.id} onClick={() => setOpen(open === a.id ? null : a.id)}>
-              <span style="font-weight:500">{a.name} <span class="head">{open === a.id ? '▴' : '▾'}</span></span><span class="head">{fmt(c.ready)} of {fmt(c.debt)} covered{c.uncovered ? ` · ${fmt(c.uncovered)} not yet` : ''}</span></button>
-            {canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={() => ui.open({ account_id: from, pay_to: a.id, amount: c.ready })}>Pay {fmt(c.ready)}</button>}
+              <span style="font-weight:500">{a.name} <span class="head">{open === a.id ? '▴' : '▾'}</span></span><span class="head"><span class="money">{fmt(c.ready)}</span> of <span class="money">{fmt(c.debt)}</span> covered{moneyText(c.uncovered ? ` · ${fmt(c.uncovered)} not yet` : '')}</span></button>
+            {canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={() => ui.open({ account_id: from, pay_to: a.id, amount: c.ready })}>Pay <span class="money">{fmt(c.ready)}</span></button>}
           </div>
           {open === a.id && <ReadySources acct={a} data={data} c={c} payoff={payoff} />}
         </div>
@@ -126,8 +127,8 @@ function ReconBadge({ acct }) {
 function CoverTag({ acct, data }) {
   const c = cardCoverage(acct, data, ym());
   return c.uncovered > 0
-    ? <><span class="cover">{fmt(c.ready)} ready</span> <span class="uncov">{fmt(c.uncovered)} not covered</span></>
-    : <span class="cover">{fmt(c.ready)} ready to pay</span>;
+    ? <><span class="cover"><span class="money">{fmt(c.ready)}</span> ready</span> <span class="uncov"><span class="money">{fmt(c.uncovered)}</span> not covered</span></>
+    : <span class="cover"><span class="money">{fmt(c.ready)}</span> ready to pay</span>;
 }
 
 function NewAccount({ count, onDone, data }) {
@@ -314,7 +315,7 @@ export function AccountDetail({ data, id }) {
                   <div class="s">{sort !== 'date' ? `${dayLabel(t.date)} · ` : ''}{other ? (t.category_id ? `${catName[t.category_id]} · loan payment` : other.category_id ? `Loan payment · from ${catName[other.category_id]}` : 'Transfer · no budget effect') : t.category_id ? catName[t.category_id] || 'Uncategorized' : t.amount > 0 ? 'Ready to assign' : 'Uncategorized'}{t.memo ? ` · ${t.memo}` : ''}</div>
                 </div>
                 <span class={'money txamt ' + (t.amount > 0 ? 'pos' : '')} style="font-weight:600" onClick={() => sel ? toggleSel(t.id) : ui.open({ tx: t })}>{t.amount > 0 ? '+' : ''}{fmt(t.amount)}
-                  {tipWaiting(t) ? <span class="tipwait" title={`Your bank shows ${fmt(Math.abs(t.amount + t.tip_pending))} until the tip posts`}>+ tip waiting</span> : null}</span>
+                  {tipWaiting(t) ? <span class="tipwait" title={moneyMask(`Your bank shows ${fmt(Math.abs(t.amount + t.tip_pending))} until the tip posts`)}>+ tip waiting</span> : null}</span>
                 {multiUser && t.created_by && (() => { const w = who(t.created_by); return (
                   <button type="button" class={'who' + (w.color ? ' tinted' : '')} style={w.color ? `background:${w.color}` : ''} aria-label={`Entered by ${w.name}`}
                     onClick={e => { e.stopPropagation(); ui.toast(`Entered by ${w.name} · ${stampLabel(t)}`, { plain: true }); }}>{w.initials}</button>
@@ -329,7 +330,7 @@ export function AccountDetail({ data, id }) {
       </>}
       {sel && sel.size > 0 && (
         <div class="selbar">
-          <b>{sel.size} selected · {fmt(selected.reduce((x, t) => x + t.amount, 0))}</b>
+          <b>{sel.size} selected · <span class="money">{fmt(selected.reduce((x, t) => x + t.amount, 0))}</span></b>
           <button onClick={async () => {
             const tips = selected.filter(t => tipWaiting(t));
             const posted = !tips.length || await ask(`${tips.length === 1 ? '1 of these has a tip' : `${tips.length} of these have tips`} your bank may not have posted yet. Does your bank show the full amount${tips.length === 1 ? '' : 's'}, with the tip${tips.length === 1 ? '' : 's'}?`, { title: 'Tips', ok: 'Yes, clear them', cancel: 'Leave those uncleared' });
@@ -423,21 +424,21 @@ function CoverageCard({ acct, data, onPay }) {
       <div class="row between">
         <div class="col"><span class="eyebrow">Ready to pay <Help k="readytopay" /></span><b class="money pos" style="font-size:20px">{fmt(c.ready)}</b></div>
         <div class="col" style="text-align:right"><span class="eyebrow">Of balance</span><span class="money" style="font-weight:600">{fmt(c.debt)}</span></div>
-        {canChangeAll() && <button class="primary" disabled={c.ready === 0} onClick={() => onPay(c.ready)}>Pay {fmt(c.ready)}</button>}
+        {canChangeAll() && <button class="primary" disabled={c.ready === 0} onClick={() => onPay(c.ready)}>Pay <span class="money">{fmt(c.ready)}</span></button>}
       </div>
       <div class="bar"><i style={`width:${Math.round(c.ready / c.debt * 100)}%`} /></div>
       {c.ready > 0 && <ReadySources acct={acct} data={data} c={c} payoff={payoff} />}
       {c.uncovered > 0 ? (
         <div class="head">
-          <b class="neg">{fmt(c.uncovered)} not covered by the budget.</b>{' '}
-          {c.overspent > 0 && <>{fmt(c.overspent)} is in overspent categories — cover them on the Budget tab. </>}
-          {c.rolled > 0 && <>{fmt(c.rolled)} is card overspending rolled into {payoff?.name || 'your payoff category'}: fund it on the Budget tab. </>}
+          <b class="neg"><span class="money">{fmt(c.uncovered)}</span> not covered by the budget.</b>{' '}
+          {c.overspent > 0 && <><span class="money">{fmt(c.overspent)}</span> is in overspent categories — cover them on the Budget tab. </>}
+          {c.rolled > 0 && <><span class="money">{fmt(c.rolled)}</span> is card overspending rolled into {payoff?.name || 'your payoff category'}: fund it on the Budget tab. </>}
           {c.uncategorized > 0 && (payoff
-            ? <>{fmt(c.uncategorized)} is uncategorized (often the starting balance). <button class="link" onClick={async () => {
+            ? <><span class="money">{fmt(c.uncategorized)}</span> is uncategorized (often the starting balance). <button class="link" onClick={async () => {
                 beginBatch(`Starting debt → ${payoff.name}`);
                 try { for (const t of data.txs.filter(t => t.account_id === acct.id && !t.transfer_id && !t.category_id && t.amount < 0)) await put('transactions', { ...t, category_id: payoff.id }); } finally { endBatch(); }
               }}>Put it in {payoff.name}</button></>
-            : <>{fmt(c.uncategorized)} is uncategorized (often the starting balance): give it a category like "Card payoff", then assign money to it. <a href="#/more/rules" class="link">Set up a payoff category</a> to roll card overspending there too.</>)}
+            : <><span class="money">{fmt(c.uncategorized)}</span> is uncategorized (often the starting balance): give it a category like "Card payoff", then assign money to it. <a href="#/more/rules" class="link">Set up a payoff category</a> to roll card overspending there too.</>)}
         </div>
       ) : <div class="head">Every dollar on this card already came out of a category. Paying it won't touch the budget.</div>}
     </div>
@@ -470,7 +471,7 @@ function ReadySources({ acct, data, c, payoff }) {
   if (left > 0) rows.push({ label: 'Earlier purchases', amt: left, sub: 'already paid for out of their categories' });
   return (
     <div class="readysrc">
-      <span class="eyebrow">Where the {fmt(c.ready)} comes from</span>
+      <span class="eyebrow">Where the <span class="money">{fmt(c.ready)}</span> comes from</span>
       {rows.map(r => <div class="row between" key={r.label}><span>{r.label} <span class="head">· {r.sub}</span></span><b class="money">{fmt(r.amt)}</b></div>)}
     </div>
   );
@@ -509,13 +510,13 @@ function Reconcile({ account, txs, onDone }) {
       <b>Reconcile {account.name}</b>
       <label><span>Balance on your bank's site right now</span><input class="num" inputMode="decimal" value={stmt} onInput={e => setStmt(e.target.value)} placeholder="0.00" autoFocus /></label>
       <div class="head">Cleared in app: <b class="money">{fmt(account.cleared_balance)}</b></div>
-      {account.tips_pending > 0 && <div class="head">💵 {fmt(account.tips_pending)} in tips hasn't posted at your bank yet. Those purchases stay uncleared: tap the circle on each once your bank shows the full amount.</div>}
+      {account.tips_pending > 0 && <div class="head">💵 <span class="money">{fmt(account.tips_pending)}</span> in tips hasn't posted at your bank yet. Those purchases stay uncleared: tap the circle on each once your bank shows the full amount.</div>}
       {diff !== null && (diff === 0
         ? <div class="pos">Matches. Finishing locks all cleared transactions.</div>
         : <div class="neg">Off by <span class="money">{fmt(diff)}</span>. Tap the circles below to clear/unclear until it matches, or add an adjustment.</div>)}
       <div class="row" style="flex-wrap:wrap">
         <button class="primary" disabled={diff !== 0 || busy} onClick={finish}>Finish</button>
-        {diff !== null && diff !== 0 && <button disabled={adjusting} onClick={adjust}>Add {fmt(diff)} adjustment</button>}
+        {diff !== null && diff !== 0 && <button disabled={adjusting} onClick={adjust}>Add <span class="money">{fmt(diff)}</span> adjustment</button>}
         <button class="ghost" onClick={onDone}>Cancel</button>
       </div>
     </div>

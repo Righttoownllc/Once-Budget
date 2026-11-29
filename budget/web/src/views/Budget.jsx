@@ -22,6 +22,7 @@ import { Help } from './Info.jsx';
 import { staleTips, TIP_REMIND_DAYS } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
 import { Select } from './Pick.jsx';
+import { moneyMask, moneyText } from '../money.jsx';
 
 // Which categories and in what order: 'remaining' (lowest left first, default), 'spent' (most first)
 // or 'groups' (everything, by group). The first two flatten groups into one list and hide unused ones.
@@ -130,10 +131,10 @@ export function Budget({ data }) {
           <button type="button" class="rtabtn" onClick={() => setHoldOpen(true)} aria-label="Ready to assign: money in your budget, and hold for next month">
             <Roll class={'rta money ' + (v.ready_to_assign < 0 ? 'bad' : 'ok')} value={v.ready_to_assign} ms={900} /><span class="rtainfo" aria-hidden="true">›</span>
           </button>
-          {v.held_from_prev > 0 && <span class="head" style="color:var(--head-muted)">includes {fmt(v.held_from_prev)} held from {prevName}</span>}
-          {v.held_for_next > 0 && <span class="head" style="color:var(--head-muted)">holding {fmt(v.held_for_next)} for {nextName}</span>}
-          {v.borrowed_by_prev > 0 && <span class="head" style="color:var(--head-muted)">after {fmt(v.borrowed_by_prev)} that covered {prevName}'s overspending</span>}
-          {v.borrowed_from_next > 0 && <span class="head" style="color:var(--head-muted)">{fmt(v.borrowed_from_next)} of {nextName}'s money covered overspending</span>}
+          {v.held_from_prev > 0 && <span class="head" style="color:var(--head-muted)">includes <span class="money">{fmt(v.held_from_prev)}</span> held from {prevName}</span>}
+          {v.held_for_next > 0 && <span class="head" style="color:var(--head-muted)">holding <span class="money">{fmt(v.held_for_next)}</span> for {nextName}</span>}
+          {v.borrowed_by_prev > 0 && <span class="head" style="color:var(--head-muted)">after <span class="money">{fmt(v.borrowed_by_prev)}</span> that covered {prevName}'s overspending</span>}
+          {v.borrowed_from_next > 0 && <span class="head" style="color:var(--head-muted)"><span class="money">{fmt(v.borrowed_from_next)}</span> of {nextName}'s money covered overspending</span>}
           <AomLine data={data} ui={ui} />
         </div>
         {month < ym() ? <button class="white" onClick={() => setReview(month)}>Review</button> : <button class="white" onClick={() => setHoldOpen('hold')}>Hold for {nextName}</button>}
@@ -156,8 +157,8 @@ export function Budget({ data }) {
       {q.trim() ? <BudgetSearch view={view} data={data} q={q} v={v} month={month} rta={v.ready_to_assign} openCat={openCat} setOpenCat={setOpenCat} ui={ui} /> : <>
       {roll && (
         <div class="card" style="background:var(--neg-bg)">
-          <b class="neg">{monthLabel(roll.month)} ended {fmt(-roll.total)} overspent in {roll.over.length} categor{roll.over.length === 1 ? 'y' : 'ies'}.</b>
-          <span class="head">{roll.over.map(r => `${r.name} ${fmt(r.available)}`).join(' · ')}</span>
+          <b class="neg">{monthLabel(roll.month)} ended <span class="money">{fmt(-roll.total)}</span> overspent in {roll.over.length} categor{roll.over.length === 1 ? 'y' : 'ies'}.</b>
+          <span class="head">{moneyText(roll.over.map(r => `${r.name} ${fmt(r.available)}`).join(' · '))}</span>
           <span class="head">Left alone, those categories stay in the red until you cover them. Taking it from {monthLabel(addMonths(roll.month, 1)).split(' ')[0]}'s money starts them at $0 and lowers this month's Ready to assign instead.</span>
           {isClosedMonth(data, roll.month) && <span class="head">🔒 {monthLabel(roll.month)} is closed, so it can't be covered. Reopen it under Settings › Budget rules if you need to.</span>}
           <div class="row" style="flex-wrap:wrap">
@@ -192,7 +193,7 @@ export function Budget({ data }) {
         {mc.overspent.length > 0 && (
           <>
             <div class="warn" onClick={() => setOverOpen(o => !o)}>
-              <span>{mc.overspent.length} overspent · {fmt(mc.overspent.reduce((s, r) => s + r.available, 0))}</span><span>{overOpen ? 'Hide' : 'Fix ›'}</span>
+              <span>{mc.overspent.length} overspent · <span class="money">{fmt(mc.overspent.reduce((s, r) => s + r.available, 0))}</span></span><span>{overOpen ? 'Hide' : 'Fix ›'}</span>
             </div>
             {overOpen && (
               <div>
@@ -200,14 +201,14 @@ export function Budget({ data }) {
                   <div class="due" key={r.id}>
                     <div class="main" onClick={() => { setOpenCat(r.id); setTimeout(() => document.getElementById('cat-' + r.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50); }} style="cursor:pointer">
                       <div class="p">{r.name}</div>
-                      <div class="s">{r.group_name} · {fmt(r.assigned)} assigned, {fmt(-Math.min(0, r.activity))} spent</div>
+                      <div class="s">{r.group_name} · <span class="money">{fmt(r.assigned)}</span> assigned, <span class="money">{fmt(-Math.min(0, r.activity))}</span> spent</div>
                     </div>
                     <span class="money neg" style="font-weight:600">{fmt(r.available)}</span>
                     <button class="primary" style="min-height:34px;padding:5px 10px" disabled={closed} onClick={() => setCovering({ month, ids: [r.id] })}>Cover</button>
                   </div>
                 ))}
                 {mc.overspent.length > 1 && !closed && (
-                  <button class="primary" style="margin-top:6px" onClick={() => setCovering({ month, ids: mc.overspent.map(r => r.id) })}>Cover all · {fmt(-mc.overspent.reduce((s, r) => s + r.available, 0))}</button>
+                  <button class="primary" style="margin-top:6px" onClick={() => setCovering({ month, ids: mc.overspent.map(r => r.id) })}>Cover all · <span class="money">{fmt(-mc.overspent.reduce((s, r) => s + r.available, 0))}</span></button>
                 )}
               </div>
             )}
@@ -218,7 +219,7 @@ export function Budget({ data }) {
           return (
             <>
               <div class="warn info" onClick={() => setTipsOpen(o => !o)}>
-                <span>💵 {st.length} tip{st.length === 1 ? '' : 's'} not posted yet · {fmt(st.reduce((s, t) => s + t.tip_pending, 0))}</span><span>{tipsOpen ? 'Hide' : 'Show ›'}</span>
+                <span>💵 {st.length} tip{st.length === 1 ? '' : 's'} not posted yet · <span class="money">{fmt(st.reduce((s, t) => s + t.tip_pending, 0))}</span></span><span>{tipsOpen ? 'Hide' : 'Show ›'}</span>
               </div>
               {tipsOpen && (
                 <div>
@@ -227,7 +228,7 @@ export function Budget({ data }) {
                     <div class="txrow" key={t.id}>
                       <div class="main" onClick={() => setTipAsk(t)}>
                         <div class="p">{t.payee || '(no payee)'}</div>
-                        <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]} · bank shows {fmt(Math.abs(t.amount + t.tip_pending))}</div>
+                        <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]} · bank shows <span class="money">{fmt(Math.abs(t.amount + t.tip_pending))}</span></div>
                       </div>
                       <span class="money" style="font-weight:600" onClick={() => setTipAsk(t)}>{fmt(t.amount)}</span>
                     </div>
@@ -241,7 +242,7 @@ export function Budget({ data }) {
         {mc.uncategorized.length > 0 && (
           <>
             <div class="warn amber" onClick={() => setUncatOpen(o => !o)}>
-              <span>{mc.uncategorized.length} uncategorized · {fmt(mc.uncategorized.reduce((s, t) => s + t.amount, 0))}</span><span>{uncatOpen ? 'Hide' : 'Show ›'}</span>
+              <span>{mc.uncategorized.length} uncategorized · <span class="money">{fmt(mc.uncategorized.reduce((s, t) => s + t.amount, 0))}</span></span><span>{uncatOpen ? 'Hide' : 'Show ›'}</span>
             </div>
             {uncatOpen && (
               <div>
@@ -289,17 +290,17 @@ export function Budget({ data }) {
               if (!(await ask(`Assign ${fmt(add)} to ${mc.payoffDebt.cat.name}?${all ? `\n\nThat's all of your Ready to assign: nothing will be left for other categories this month.` : `\n\n${fmt(v.ready_to_assign - add)} stays in Ready to assign.`}`, { title: all ? 'Use all of Ready to assign?' : 'Fund card debt?', ok: `Assign ${fmt(add)}` }))) return;
               await assign(mc.payoffDebt.cat.id, month, mc.payoffDebt.cat.assigned + add);
               ui.toast(`Funded ${fmt(add)} toward ${mc.payoffDebt.cat.name}`);
-            }}>Fund {fmt(Math.min(v.ready_to_assign, mc.payoffDebt.amount))}</button>}
+            }}>Fund <span class="money">{fmt(Math.min(v.ready_to_assign, mc.payoffDebt.amount))}</span></button>}
           </div>
         )}
         {mc.cardDebt.map(({ a, uncovered }) => (
           <a class="warn amber" key={a.id} href={'#/accounts/' + a.id} style="text-decoration:none">
-            <span>{a.name}: {fmt(-uncovered)} starting debt not budgeted</span><span>View ›</span>
+            <span>{a.name}: <span class="money">{fmt(-uncovered)}</span> starting debt not budgeted</span><span>View ›</span>
           </a>
         ))}
         {mc.staleBorrow && (
           <div class="warn amber">
-            <span>{fmt(mc.staleBorrow.extra)} taken from {monthLabel(mc.staleBorrow.month).split(' ')[0]}'s money no longer covers anything (not counted)</span>
+            <span><span class="money">{fmt(mc.staleBorrow.extra)}</span> taken from {monthLabel(mc.staleBorrow.month).split(' ')[0]}'s money no longer covers anything (not counted)</span>
             <button class="ghost" style="min-height:32px;padding:4px 10px" onClick={async () => { await clearStaleBorrow(mc.staleBorrow, data); ui.toast('Cleared'); }}>Clear</button>
           </div>
         )}
@@ -329,7 +330,7 @@ export function Budget({ data }) {
             const list = fills.slice(0, 5).map(f => `• ${f.name}: +${fmt(f.add)}`).join('\n') + (fills.length > 5 ? `\n• …and ${fills.length - 5} more` : '');
             const short = total > v.ready_to_assign ? `\n\nThat's ${fmt(total - v.ready_to_assign)} more than you have in Ready to Assign (${fmt(v.ready_to_assign)}).` : '';
             if (!(await ask(`Assign ${fmt(total)} to ${fills.length} categor${fills.length === 1 ? 'y' : 'ies'} to reach their targets?\n\n${list}${short}`, { title: 'Fill to targets', ok: 'Fill' }))) return;
-            beginBatch('Fill to targets'); try { for (const f of fills) await assign(f.id, month, f.assigned); } finally { endBatch(); } ui.toast(`Filled ${fills.length} categories to target`); }}>Fill to targets · {fmt(fillTotal)}</button>}
+            beginBatch('Fill to targets'); try { for (const f of fills) await assign(f.id, month, f.assigned); } finally { endBatch(); } ui.toast(`Filled ${fills.length} categories to target`); }}>Fill to targets · <span class="money">{fmt(fillTotal)}</span></button>}
           {copyLast.length > 0 && <button class="chip" onClick={async () => { beginBatch('Assign like last month'); try { for (const c of copyLast) await assign(c.id, month, c.assigned); } finally { endBatch(); } ui.toast(`Assigned like ${prevName}`); }}>Assign like {prevName}</button>}
         </div>
       )}
@@ -431,7 +432,7 @@ export function Budget({ data }) {
                 </div>
               );
             })}
-            {list.length > 0 && free < total && <span class="head">{free > 0 ? `Ready to Assign has ${fmt(free)}: buttons fund what they can.` : 'Ready to Assign is empty, so there\'s nothing to fund these with yet.'}</span>}
+            {list.length > 0 && free < total && <span class="head">{moneyText(free > 0 ? `Ready to Assign has ${fmt(free)}: buttons fund what they can.` : 'Ready to Assign is empty, so there\'s nothing to fund these with yet.')}</span>}
           </div>
         );
       })()}
@@ -558,7 +559,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   // Secondary details under a list row: cover hint, daily pace, goal progress.
   const extra = [
     over && (c.id === data.prefs?.payoff_category_id ? `Card debt to fund: ${fmt(-c.available)} · tap to assign` : `Overspent by ${fmt(-c.available)} · tap to cover`),
-    overPlan(c) > 0 && <span class="overplan">▲ <span class="overamt">{fmt(overPlan(c))}</span> over plan (spent {fmt(spentOf(c))} of {fmt(c.target)})</span>,
+    overPlan(c) > 0 && <span class="overplan">▲ <span class="overamt"><span class="money">{fmt(overPlan(c))}</span></span> over plan (spent <span class="money">{fmt(spentOf(c))}</span> of <span class="money">{fmt(c.target)}</span>)</span>,
     pc && !over && `${fmt(pc.perDay)}/day for ${pc.daysLeft} day${pc.daysLeft === 1 ? '' : 's'}`,
     c.target > 0 && !over && (c.goal_type === 'by_date' && c.goal_date
       ? (c.available >= c.target ? 'goal reached' : `${fmt(goalNeed(c, month))} this month → ${fmt(c.target)} by ${new Date(c.goal_date + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}`)
@@ -592,7 +593,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
               <input class="num" inputMode="decimal" value={val ?? (c.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
                 onInput={e => setVal(e.target.value)} onBlur={commit} onKeyDown={e => e.key === 'Enter' && e.target.blur()} aria-label="Assigned this month" />
             </label>
-            {over && <button class="primary" onClick={() => setCovering(true)}>Cover {fmt(-c.available)}</button>}
+            {over && <button class="primary" onClick={() => setCovering(true)}>Cover <span class="money">{fmt(-c.available)}</span></button>}
             {c.assigned > 0 && <button class="ghost" onClick={() => assign(c.id, month, 0)}>Zero</button>}
             <button onClick={() => setMoving(true)}>Move…</button>
           </div>
@@ -602,7 +603,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
             <span class="lbl">Add</span>
             <input class="num" inputMode="decimal" placeholder="0.00" value={add} onInput={e => setAdd(e.target.value)} aria-label="Amount to add"
               onKeyDown={e => { if (e.key === 'Enter') doAdd(); }} />
-            <button class="primary" disabled={!parseMoney(add)} onClick={doAdd}>+ {fmt(parseMoney(add) || 0)}</button>
+            <button class="primary" disabled={!parseMoney(add)} onClick={doAdd}>+ <span class="money">{fmt(parseMoney(add) || 0)}</span></button>
           </div>
           <div class="head">{rta > 0 ? <>Ready to assign: <b class="money">{fmt(rta)}</b> · <button class="link" style="font-size:12px" onClick={() => setAdd((rta / 100).toFixed(2))}>use all</button></> : 'Nothing left in Ready to Assign'}</div>
           <div class="trendwrap"><Trend c={c} data={data} month={month} /></div>
@@ -617,13 +618,13 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
             <label class="head">{c.goal_type === 'by_date' ? 'Save up' : 'Monthly target'}<input class="num" inputMode="decimal" value={target ?? (c.target ? (c.target / 100).toFixed(2) : '')} placeholder="none" onInput={e => setTarget(e.target.value)} onBlur={saveMeta} /></label>
           </div>
           {c.target > 0 && c.goal_type !== 'by_date' && !data.scheduled.some(s => s.category_id === c.id && !s.deleted) && (
-            <button class="link schedlink" onClick={() => setScheduling({ payee: c.name.replace(/^\p{Extended_Pictographic}\s*/u, ''), amount: -c.target, category_id: c.id, frequency: 'monthly' })}>⟳ Schedule {fmt(c.target)} as a monthly bill</button>
+            <button class="link schedlink" onClick={() => setScheduling({ payee: c.name.replace(/^\p{Extended_Pictographic}\s*/u, ''), amount: -c.target, category_id: c.id, frequency: 'monthly' })}>⟳ Schedule <span class="money">{fmt(c.target)}</span> as a monthly bill</button>
           )}
           {scheduling && <Editor data={data} row={scheduling} onClose={() => setScheduling(null)} />}
           {c.goal_type === 'by_date' && (
             <div class="grid2">
               <label class="head">By<input type="date" value={c.goal_date || ''} onChange={e => saveCat({ goal_date: e.target.value || null })} /></label>
-              <span class="head" style="align-self:end">{c.goal_date && c.target ? `${fmt(goalNeed(c, month))}/month for ${Math.max(1, monthsUntil(month, c.goal_date) + 1)} months` : 'Set amount and date'}</span>
+              <span class="head" style="align-self:end">{moneyText(c.goal_date && c.target ? `${fmt(goalNeed(c, month))}/month for ${Math.max(1, monthsUntil(month, c.goal_date) + 1)} months` : 'Set amount and date')}</span>
             </div>
           )}
           <NameField data={data} c={c} ui={ui} />
@@ -638,7 +639,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   return (
     <div class={'cat ' + view + (open ? ' open' : '') + (picked ? ' picked' : '') + (pour ? ' pour' : '')} id={'cat-' + c.id}>
         <div class="crow" onClick={onToggle}>
-          <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
+          <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={moneyMask(`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`)}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
           <span class="amts"><span class="arow">
             <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
             <Roll class={'s money ' + (over ? 'neg' : '') + (long(spent) ? ' long' : '')} value={spent} />
@@ -646,8 +647,8 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
           </span></span>
           <div class={'thin ' + (over ? 'over' : '')}><i style={`width:${over ? 100 : pct}%`} /></div>
         </div>
-      {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{extra}</div>}
-      {refill && <div class="catnote later" onClick={onToggle}><span aria-hidden="true">↻</span> {fmt(refill.need)} to put back by {shortDay(refill.by)}</div>}
+      {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{moneyText(extra)}</div>}
+      {refill && <div class="catnote later" onClick={onToggle}><span aria-hidden="true">↻</span> <span class="money">{fmt(refill.need)}</span> to put back by {shortDay(refill.by)}</div>}
       {c.note && !open && <div class="note" onClick={onToggle}>{c.note}</div>}
       {open && (inline ? details : <CatSheet c={c} data={data} month={month} onClose={onToggle}>{details}</CatSheet>)}
     </div>
@@ -690,7 +691,7 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
         <div class="row between"><b>Money in your budget</b><button class="ghost" onClick={onClose}>Close</button></div>
         <div class="seg" role="tablist">
           <button role="tab" aria-selected={tab === 'check'} class={tab === 'check' ? 'on' : ''} onClick={() => setTab('check')}>Bank check</button>
-          <button role="tab" aria-selected={tab === 'hold'} class={tab === 'hold' ? 'on' : ''} onClick={() => setTab('hold')}>Hold for {nextName}{v.held_for_next ? ` · ${fmt(v.held_for_next)}` : ''}</button>
+          <button role="tab" aria-selected={tab === 'hold'} class={tab === 'hold' ? 'on' : ''} onClick={() => setTab('hold')}>Hold for {nextName}{moneyText(v.held_for_next ? ` · ${fmt(v.held_for_next)}` : '')}</button>
         </div>
         {tab === 'check' && <>
         <div class="card inner">
@@ -707,22 +708,22 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
           </div>
           {mc.staleBorrow && (
             <div class="warn amber col" style="align-items:stretch;gap:6px">
-              <span><b>Something doesn't add up.</b> {fmt(mc.staleBorrow.extra)} "taken from {monthLabel(mc.staleBorrow.month).split(' ')[0]}'s money" no longer covers anything: the overspending it covered was deleted or covered another way. It's not counted, so your figures here are right; clear it to tidy up.</span>
-              <button class="primary" onClick={async () => { await clearStaleBorrow(mc.staleBorrow, data); ui.toast('Cleared'); }}>Clear the leftover {fmt(mc.staleBorrow.extra)}</button>
+              <span><b>Something doesn't add up.</b> <span class="money">{fmt(mc.staleBorrow.extra)}</span> "taken from {monthLabel(mc.staleBorrow.month).split(' ')[0]}'s money" no longer covers anything: the overspending it covered was deleted or covered another way. It's not counted, so your figures here are right; clear it to tidy up.</span>
+              <button class="primary" onClick={async () => { await clearStaleBorrow(mc.staleBorrow, data); ui.toast('Cleared'); }}>Clear the leftover <span class="money">{fmt(mc.staleBorrow.extra)}</span></button>
             </div>
           )}
           {diff === 0
             ? <span class="matchok">✓ Matches your bank accounts</span>
-            : <span class="matchoff">{diff > 0 ? `${fmt(diff)} more in the bank than budgeted` : `${fmt(-diff)} less in the bank than budgeted`}: usually overspending on a card, card debt not budgeted yet, or uncategorized money. Money check shows which.</span>}
+            : <span class="matchoff">{moneyText(diff > 0 ? `${fmt(diff)} more in the bank than budgeted` : `${fmt(-diff)} less in the bank than budgeted`)}: usually overspending on a card, card debt not budgeted yet, or uncategorized money. Money check shows which.</span>}
           <span class="head">Compare "Your bank accounts" with what your bank's app shows. Overspending isn't taken off the categories here.</span>
-          {bank.some(a => a.tips_pending > 0) && <span class="head tipnote">💵 Your bank's app may show {fmt(bank.reduce((s, a) => s + a.tips_pending, 0))} more for now: tips it hasn't posted yet. They're already counted here.</span>}
+          {bank.some(a => a.tips_pending > 0) && <span class="head tipnote">💵 Your bank's app may show <span class="money">{fmt(bank.reduce((s, a) => s + a.tips_pending, 0))}</span> more for now: tips it hasn't posted yet. They're already counted here.</span>}
         </div>
         {debts.length > 0 && (
           <div class="card inner">
             <span class="eyebrow">Debts</span>
             {debts.map(a => (
               <div class="rl">
-                <span>{a.name}<span class="head">{a.type === 'credit' ? ` · ${fmt(cov[a.id]?.ready || 0)} ready to pay${cov[a.id]?.uncovered > 0 ? `, ${fmt(cov[a.id].uncovered)} not covered` : ''}` : a.on_budget ? '' : ' · loan'}{a.tips_pending > 0 ? ` · statement shows ${fmt(Math.abs(a.balance + a.tips_pending))} until ${fmt(a.tips_pending)} in tips post` : ''}</span></span>
+                <span>{a.name}<span class="head">{moneyText(a.type === 'credit' ? ` · ${fmt(cov[a.id]?.ready || 0)} ready to pay${cov[a.id]?.uncovered > 0 ? `, ${fmt(cov[a.id].uncovered)} not covered` : ''}` : a.on_budget ? '' : ' · loan')}{moneyText(a.tips_pending > 0 ? ` · statement shows ${fmt(Math.abs(a.balance + a.tips_pending))} until ${fmt(a.tips_pending)} in tips post` : '')}</span></span>
                 <b class="money neg">{fmt(a.balance)}</b>
               </div>
             ))}
@@ -734,12 +735,12 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
         <p class="head" style="margin:0">Money you hold leaves this month's Ready to Assign and reappears in {nextName}'s. Use it for next month's rent when you get paid at the end of this one.</p>
         <label class="field"><span class="lbl">Amount to hold</span><input class="num" inputMode="decimal" value={val} onInput={e => setVal(e.target.value)} onFocus={e => e.target.select()} disabled={closed} /></label>
         <div class="row" style="flex-wrap:wrap">
-          <button class="chip" onClick={() => setVal((max / 100).toFixed(2))}>All {fmt(max)}</button>
+          <button class="chip" onClick={() => setVal((max / 100).toFixed(2))}>All <span class="money">{fmt(max)}</span></button>
           <button class="chip" onClick={() => setVal((Math.max(0, max) / 200).toFixed(2))}>Half</button>
           <button class="chip" onClick={() => setVal('0.00')}>Release all</button>
         </div>
-        {cents > max && <div class="neg head">That's {fmt(cents - max)} more than you have available.</div>}
-        <div class="row"><button class="primary" style="flex:1" disabled={closed || cents === null || cents === v.held_for_next} onClick={save}>{cents ? `Hold ${fmt(cents)}` : v.held_for_next ? 'Release the hold' : 'Hold'}</button></div>
+        {cents > max && <div class="neg head">That's <span class="money">{fmt(cents - max)}</span> more than you have available.</div>}
+        <div class="row"><button class="primary" style="flex:1" disabled={closed || cents === null || cents === v.held_for_next} onClick={save}>{moneyText(cents ? `Hold ${fmt(cents)}` : v.held_for_next ? 'Release the hold' : 'Hold')}</button></div>
         </>}
       </div>
     </div>
@@ -783,10 +784,10 @@ function RefillCards({ data, ui }) {
     const to = (e.to || []).map(nameOf).filter(Boolean);
     return (
       <div class="nudge" role="region" aria-label={`Refill ${e.name}`} key={e.id}>
-        <span class="t"><span aria-hidden="true">💵</span> Payday's here: put {fmt(e.need)} back in {e.name} before {shortDay(e.by)}</span>
-        <span class="s">{e.created ? `On ${shortDay(e.created)} you` : 'You'} covered {to.length ? to.join(' and ') : 'overspending'} with {fmt(e.covered ?? e.amount)} of {e.name}.{e.bill ? ` ${e.name}'s ${fmt(e.bill)} bill is on ${weekDay(e.by)}.` : ''}</span>
+        <span class="t"><span aria-hidden="true">💵</span> Payday's here: put <span class="money">{fmt(e.need)}</span> back in {e.name} before {shortDay(e.by)}</span>
+        <span class="s">{e.created ? `On ${shortDay(e.created)} you` : 'You'} covered {to.length ? to.join(' and ') : 'overspending'} with <span class="money">{fmt(e.covered ?? e.amount)}</span> of {e.name}.{moneyText(e.bill ? ` ${e.name}'s ${fmt(e.bill)} bill is on ${weekDay(e.by)}.` : '')}</span>
         <div class="row">
-          <button class="primary" disabled={busy} onClick={() => refill(e)}>Refill {e.name} · {fmt(e.need)}</button>
+          <button class="primary" disabled={busy} onClick={() => refill(e)}>Refill {e.name} · <span class="money">{fmt(e.need)}</span></button>
           <button class="later" onClick={() => hide(e)}>Later</button>
         </div>
       </div>
@@ -805,7 +806,7 @@ function Borrows({ data, month, ui }) {
   const out = borrowItems(data, month), back = borrowItems(data, prev);
   const Row = ({ m, b, label, sub }) => (
     <button type="button" class="borrowrow" onClick={() => setOpen(m)} aria-label={`${label}: ${fmt(b.owed)}. Show details`}>
-      <span class="col" style="min-width:0;flex:1;text-align:left"><b>{label}</b><span class="head">{sub}</span></span>
+      <span class="col" style="min-width:0;flex:1;text-align:left"><b>{label}</b><span class="head">{moneyText(sub)}</span></span>
       <b class="money neg">−{fmt(b.owed)}</b><span class="head" aria-hidden="true">›</span>
     </button>
   );
@@ -829,12 +830,12 @@ function BorrowSheet({ data, month, ui, onClose }) {
     <div class="scrim" onClick={e => e.target === e.currentTarget && onClose()}>
       <div class="sheet" role="dialog" aria-modal="true" aria-label={`Owed to ${shortMonth(next)}`}>
         <div class="handle" />
-        <div class="row between"><b>{shortMonth(month)} owes {shortMonth(next)} {fmt(b.owed)}</b><button class="ghost" onClick={onClose}>Close</button></div>
-        <span class="head">Overspending in {shortMonth(month)} was covered with {shortMonth(next)}'s money. {shortMonth(next)}'s Ready to assign starts {fmt(b.owed)} lower to pay it back.{total > b.owed ? ` Money that came in during ${shortMonth(month)} has already paid back ${fmt(total - b.owed)}.` : ` Money that comes in during ${shortMonth(month)} pays it back first, by itself.`}</span>
+        <div class="row between"><b>{shortMonth(month)} owes {shortMonth(next)} <span class="money">{fmt(b.owed)}</span></b><button class="ghost" onClick={onClose}>Close</button></div>
+        <span class="head">Overspending in {shortMonth(month)} was covered with {shortMonth(next)}'s money. {shortMonth(next)}'s Ready to assign starts <span class="money">{fmt(b.owed)}</span> lower to pay it back.{moneyText(total > b.owed ? ` Money that came in during ${shortMonth(month)} has already paid back ${fmt(total - b.owed)}.` : ` Money that comes in during ${shortMonth(month)} pays it back first, by itself.`)}</span>
         <div class="col" style="gap:6px">
           {b.items.filter(x => x.owed > 0).map(x => (
             <div class="borrowitem row between">
-              <span class="col" style="min-width:0">{x.cat ? <button type="button" class="link catlink" onClick={() => { onClose(); goCat(x.cat, month); }}>{x.name} ›</button> : <b>{x.name}</b>}<span class="head">{x.date ? `Covered ${dayOf(x.date)}` : 'Covered earlier'}{x.amount !== x.owed ? ` · ${fmt(x.amount)}, ${fmt(x.amount - x.owed)} paid back` : ''}</span></span>
+              <span class="col" style="min-width:0">{x.cat ? <button type="button" class="link catlink" onClick={() => { onClose(); goCat(x.cat, month); }}>{x.name} ›</button> : <b>{x.name}</b>}<span class="head">{x.date ? `Covered ${dayOf(x.date)}` : 'Covered earlier'}{moneyText(x.amount !== x.owed ? ` · ${fmt(x.amount)}, ${fmt(x.amount - x.owed)} paid back` : '')}</span></span>
               <span class="row" style="gap:8px;flex:none"><b class="money neg">−{fmt(x.owed)}</b>
                 {x.cat && <button class="ghost small" onClick={async () => { await undoBorrow(data, month, x); ui.toast(`${x.name} is overspent again`); }}>Undo</button>}</span>
             </div>
@@ -866,15 +867,15 @@ function BorrowNote({ data, month, c }) {
     : <button type="button" class="link catlink" onClick={e => { e.stopPropagation(); goCat(x.other, month); }}>{x.otherName} ›</button>);
   return (
     <div class="covernotes">
-      {older.length > 0 && <div class="head borrownote">↪ Covered {older.map(x => `${fmt(x.owed)} on ${dayOf(x.date)}`).join(' and ')} with {nextM}'s money.</div>}
+      {older.length > 0 && <div class="head borrownote">↪ Covered {moneyText(older.map(x => `${fmt(x.owed)} on ${dayOf(x.date)}`).join(' and '))} with {nextM}'s money.</div>}
       {fromNext.map(x => {
         const owed = owedFor(x);
-        if (owed === null || owed <= 0) return <div class="head">Covered {fmt(x.amount)} from this month's income on {dayOf(x.date)} (first taken from {nextM}'s money, now paid back)</div>;
-        if (owed < x.amount) return <div class="head borrownote">↪ Covered {fmt(x.amount)} on {dayOf(x.date)}: {fmt(owed)} is still from {nextM}'s money, the rest is paid back from this month's income.</div>;
-        return <div class="head borrownote">↪ Covered {fmt(x.amount)} on {dayOf(x.date)} with {nextM}'s money.</div>;
+        if (owed === null || owed <= 0) return <div class="head">Covered <span class="money">{fmt(x.amount)}</span> from this month's income on {dayOf(x.date)} (first taken from {nextM}'s money, now paid back)</div>;
+        if (owed < x.amount) return <div class="head borrownote">↪ Covered <span class="money">{fmt(x.amount)}</span> on {dayOf(x.date)}: <span class="money">{fmt(owed)}</span> is still from {nextM}'s money, the rest is paid back from this month's income.</div>;
+        return <div class="head borrownote">↪ Covered <span class="money">{fmt(x.amount)}</span> on {dayOf(x.date)} with {nextM}'s money.</div>;
       })}
-      {got.map(x => <div class="head">Covered {fmt(x.amount)} from <Link x={x} /> on {dayOf(x.date)}</div>)}
-      {gave.map(x => <div class="head">Gave {fmt(x.amount)} to <Link x={x} /> on {dayOf(x.date)}</div>)}
+      {got.map(x => <div class="head">Covered <span class="money">{fmt(x.amount)}</span> from <Link x={x} /> on {dayOf(x.date)}</div>)}
+      {gave.map(x => <div class="head">Gave <span class="money">{fmt(x.amount)}</span> to <Link x={x} /> on {dayOf(x.date)}</div>)}
     </div>
   );
 }
@@ -914,10 +915,10 @@ function PaidWith({ data, month, c }) {
     <div class="paidwith">
       <div class="pwbar" aria-hidden="true"><i class="pwcard" style={`width:${Math.round(p.card / p.spent * 100)}%`} /></div>
       <div class="row between head">
-        <span><span class="pwdot pwcard" /> On cards <b class="money">{fmt(p.card)}</b>{p.cards.length > 1 || (p.cards.length === 1 && p.cash) ? <> ({p.cards.map(x => `${x.name} ${fmt(x.amount)}`).join(', ')})</> : p.cards.length === 1 ? <> ({p.cards[0].name})</> : null}</span>
+        <span><span class="pwdot pwcard" /> On cards <b class="money">{fmt(p.card)}</b>{p.cards.length > 1 || (p.cards.length === 1 && p.cash) ? <> ({moneyText(p.cards.map(x => `${x.name} ${fmt(x.amount)}`).join(', '))})</> : p.cards.length === 1 ? <> ({p.cards[0].name})</> : null}</span>
         <span><span class="pwdot" /> Cash or debit <b class="money">{fmt(p.cash)}</b></span>
       </div>
-      {card > 0 && <span class="head">{fmt(card)} of the overspending is on a card. Cover it now to set money aside for that card, or leave it: at month end it moves to your payoff category.</span>}
+      {card > 0 && <span class="head"><span class="money">{fmt(card)}</span> of the overspending is on a card. Cover it now to set money aside for that card, or leave it: at month end it moves to your payoff category.</span>}
     </div>
   );
 }
@@ -954,18 +955,18 @@ function MoveSheet({ c, data, month, rta, ui, onClose }) {
         </div>
         <div class="field"><span class="lbl">{dir === 'out' ? 'To' : 'From'}</span>
           <Select value={other} onChange={e => setOther(e.target.value)}>
-            <option value="">Ready to assign ({fmt(rta)})</option>
-            {rows.filter(r => r.id !== c.id).map(r => <option value={r.id}>{r.group_name}: {r.name} ({fmt(r.available)})</option>)}
+            <option value="">{moneyMask(`Ready to assign (${fmt(rta)})`)}</option>
+            {rows.filter(r => r.id !== c.id).map(r => <option value={r.id}>{moneyMask(`${r.group_name}: ${r.name} (${fmt(r.available)})`)}</option>)}
           </Select>
         </div>
         <div class="field"><span class="lbl">Amount</span><input class="num" inputMode="decimal" value={val} placeholder="0.00" onInput={e => setVal(e.target.value)} autoFocus /></div>
         <div class="row" style="flex-wrap:wrap">
-          <button class="chip" onClick={() => setVal((Math.max(0, srcAvail) / 100).toFixed(2))}>All {fmt(Math.max(0, srcAvail))}</button>
-          {dir === 'in' && c.available < 0 && <button class="chip" onClick={() => setVal((-c.available / 100).toFixed(2))}>Cover {fmt(-c.available)}</button>}
-          {c.target > 0 && dir === 'in' && goalNeed(c, month) > 0 && <button class="chip" onClick={() => setVal((goalNeed(c, month) / 100).toFixed(2))}>To target {fmt(c.target - c.available)}</button>}
+          <button class="chip" onClick={() => setVal((Math.max(0, srcAvail) / 100).toFixed(2))}>All <span class="money">{fmt(Math.max(0, srcAvail))}</span></button>
+          {dir === 'in' && c.available < 0 && <button class="chip" onClick={() => setVal((-c.available / 100).toFixed(2))}>Cover <span class="money">{fmt(-c.available)}</span></button>}
+          {c.target > 0 && dir === 'in' && goalNeed(c, month) > 0 && <button class="chip" onClick={() => setVal((goalNeed(c, month) / 100).toFixed(2))}>To target <span class="money">{fmt(c.target - c.available)}</span></button>}
         </div>
-        {cents > srcAvail && <span class="head neg">Only {fmt(srcAvail)} available there.</span>}
-        <div class="row"><button class="primary" style="flex:1" disabled={!cents || cents > srcAvail} onClick={go}>Move {fmt(cents || 0)}</button><button onClick={onClose}>Cancel</button></div>
+        {cents > srcAvail && <span class="head neg">Only <span class="money">{fmt(srcAvail)}</span> available there.</span>}
+        <div class="row"><button class="primary" style="flex:1" disabled={!cents || cents > srcAvail} onClick={go}>Move <span class="money">{fmt(cents || 0)}</span></button><button onClick={onClose}>Cancel</button></div>
       </div>
     </div>
   ), document.body);
@@ -1000,10 +1001,10 @@ function Trend({ c, data, month }) {
   if (!spent.some(x => x > 0)) return null;
   return (
     <div>
-      <div class="row between"><span class="eyebrow">Spending · 6 months</span><span class="head">avg {fmt(Math.round(spent.reduce((a, b) => a + b, 0) / spent.length))}/mo{c.target ? ` · target ${fmt(c.target)}` : ''}</span></div>
+      <div class="row between"><span class="eyebrow">Spending · 6 months</span><span class="head">avg <span class="money">{fmt(Math.round(spent.reduce((a, b) => a + b, 0) / spent.length))}</span>/mo{moneyText(c.target ? ` · target ${fmt(c.target)}` : '')}</span></div>
       <div class="trend">
         {months.map((m, i) => (
-          <div class="b" key={m} title={`${monthLabel(m)}: ${fmt(spent[i])}`}>
+          <div class="b" key={m} title={moneyMask(`${monthLabel(m)}: ${fmt(spent[i])}`)}>
             {c.target > 0 && <span class="tgt" style={`bottom:${Math.round(c.target / max * 100)}%`} />}
             <i class={c.target && spent[i] > c.target ? 'over' : ''} style={`height:${Math.max(2, Math.round(spent[i] / max * 100))}%`} />
             <span>{m.slice(5)}</span>
@@ -1070,7 +1071,7 @@ function MergeCategory({ c, data, ui, onDone }) {
     <div class="col" style="gap:6px;padding:8px;border-radius:10px;background:var(--chip)">
       {hasStuff ? (
         <>
-          <span class="head">This category has {txs.length} transaction{txs.length === 1 ? '' : 's'}, {fmt(months.reduce((s, b) => s + b.assigned, 0))} assigned{sched.length ? `, ${sched.length} scheduled` : ''}{rules.length ? `, ${rules.length} rule${rules.length === 1 ? '' : 's'}` : ''}. Move everything to:</span>
+          <span class="head">This category has {txs.length} transaction{txs.length === 1 ? '' : 's'}, <span class="money">{fmt(months.reduce((s, b) => s + b.assigned, 0))}</span> assigned{sched.length ? `, ${sched.length} scheduled` : ''}{rules.length ? `, ${rules.length} rule${rules.length === 1 ? '' : 's'}` : ''}. Move everything to:</span>
           <Select aria-label="Move them to" value={target} onChange={e => setTarget(e.target.value)}>
             <option value="">Choose a category…</option>
             {others.map(x => <option value={x.id}>{groupName[x.group_id]}: {x.name}</option>)}
@@ -1126,7 +1127,7 @@ function PlanCheck({ data, month, ui, closed, onOpen }) {
     ...charges.map(x => (
       <div class="planrow tap" role="button" tabIndex={0} onClick={e => { if (!e.target.closest('button')) nav('#/scheduled'); }}>
         <span class="col" style="flex:1;min-width:0"><b>{x.s.payee} costs more now</b><span class="head">Charged <span class="money">{fmt(x.charged)}</span> {/^(Today|Yesterday)$/.test(dayLabel(x.t.date)) ? dayLabel(x.t.date).toLowerCase() : 'on ' + dayLabel(x.t.date)}, scheduled <span class="money">{fmt(x.planned)}</span></span></span>
-        <button class="chip" disabled={closed} onClick={() => update(x)}>Update to {fmt(x.charged)}</button>
+        <button class="chip" disabled={closed} onClick={() => update(x)}>Update to <span class="money">{fmt(x.charged)}</span></button>
       </div>
     )),
     ...cats.map(x => (

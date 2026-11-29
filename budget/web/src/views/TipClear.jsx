@@ -25,11 +25,11 @@ export function TipClear({ tx, onClose }) {
     <div class="scrim">
       <div class="sheet tipclear" role="dialog" aria-modal="true" aria-label="Did the bank post the tip?">
         <div class="handle" />
-        <b style="font-size:18px">Did the bank post {fmt(total)}?</b>
-        <span class="head">{tx.payee || 'This purchase'} · {dayLabel(tx.date)}. You recorded {fmt(total - tip)} plus a {fmt(tip)} tip. Check the amount your bank shows now.</span>
+        <b style="font-size:18px">Did the bank post <span class="money">{fmt(total)}</span>?</b>
+        <span class="head">{tx.payee || 'This purchase'} · {dayLabel(tx.date)}. You recorded <span class="money">{fmt(total - tip)}</span> plus a <span class="money">{fmt(tip)}</span> tip. Check the amount your bank shows now.</span>
         {!other ? (
           <>
-            <button class="primary" onClick={yes}>Yes, it shows {fmt(total)}</button>
+            <button class="primary" onClick={yes}>Yes, it shows <span class="money">{fmt(total)}</span></button>
             <button onClick={() => { setOther(true); setText(''); }}>It shows a different amount</button>
             <button class="ghost" onClick={onClose}>Not yet</button>
           </>

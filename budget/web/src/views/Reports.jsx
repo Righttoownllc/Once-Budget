@@ -11,6 +11,7 @@ import { addMonths } from '../budget.js';
 import { setPref } from '../store.js';
 import { Help } from './Info.jsx';
 import { Select } from './Pick.jsx';
+import { moneyMask } from '../money.jsx';
 
 // Reports on a computer: cards on a board (move, resize, remove, add back), remembered per device.
 const REPORT_WIDGETS = {
@@ -110,7 +111,7 @@ export function Reports({ data: all }) {
         </div>
         <div class="nw" role="img" aria-label="Net worth by month">
           {nw.map(p => (
-            <div class="b" title={`${monthLabel(p.month)}: ${fmt(p.net)} (cash ${fmt(p.cash)}, debt ${fmt(p.debt)})`}>
+            <div class="b" title={moneyMask(`${monthLabel(p.month)}: ${fmt(p.net)} (cash ${fmt(p.cash)}, debt ${fmt(p.debt)})`)}>
               <i class={p.net < 0 ? 'neg' : ''} style={`height:${Math.max(2, Math.round(Math.abs(p.net) / nwMax * 100))}%`} />
               <span>{p.month.slice(5)}</span>
             </div>
@@ -129,7 +130,7 @@ export function Reports({ data: all }) {
       <div class="card">
         <div class="row between"><span class="eyebrow">Income vs spending · 12 months</span><span class="head"><span class="dot green" /> income · <span class="dot grey" /> spending</span></div>
         <div class="ivs" role="img" aria-label="Income versus spending by month">
-          {ivs.map(p => <div class="m" key={p.month} title={`${monthLabel(p.month)}: income ${fmt(p.inc)}, spent ${fmt(p.sp)}`}><i class="in" style={`height:${Math.round(p.inc / ivsMax * 100)}%`} /><i class="out" style={`height:${Math.round(p.sp / ivsMax * 100)}%`} /><span>{p.month.slice(5)}</span></div>)}
+          {ivs.map(p => <div class="m" key={p.month} title={moneyMask(`${monthLabel(p.month)}: income ${fmt(p.inc)}, spent ${fmt(p.sp)}`)}><i class="in" style={`height:${Math.round(p.inc / ivsMax * 100)}%`} /><i class="out" style={`height:${Math.round(p.sp / ivsMax * 100)}%`} /><span>{p.month.slice(5)}</span></div>)}
         </div>
         <div style="height:14px" />
         <div class="row between head amtrow"><span>Last 12 months: in <span class="money">{fmt(ivs.reduce((s, p) => s + p.inc, 0))}</span> · out <span class="money">{fmt(ivs.reduce((s, p) => s + p.sp, 0))}</span></span><b class={'money rowamt ' + (ivs.reduce((s, p) => s + p.inc - p.sp, 0) >= 0 ? 'pos' : 'neg')}>{fmt(ivs.reduce((s, p) => s + p.inc - p.sp, 0))}</b></div>

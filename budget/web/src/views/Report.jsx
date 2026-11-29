@@ -38,11 +38,11 @@ export function Report({ data, month: m0 }) {
         <h2>Summary</h2>
         <div class="tscroll"><table>
           <tbody>
-            <tr><td>Income</td><td class="num">{fmt(v.income_total)}</td></tr>
-            <tr><td>Spent from categories</td><td class="num">{fmt(-spent)}</td></tr>
-            <tr><td>Assigned this month</td><td class="num">{fmt(v.totals.assigned)}</td></tr>
-            <tr><td>Available in categories</td><td class="num">{fmt(v.totals.available)}</td></tr>
-            <tr><td>Ready to assign</td><td class="num">{fmt(v.ready_to_assign)}</td></tr>
+            <tr><td>Income</td><td class="num"><span class="money">{fmt(v.income_total)}</span></td></tr>
+            <tr><td>Spent from categories</td><td class="num"><span class="money">{fmt(-spent)}</span></td></tr>
+            <tr><td>Assigned this month</td><td class="num"><span class="money">{fmt(v.totals.assigned)}</span></td></tr>
+            <tr><td>Available in categories</td><td class="num"><span class="money">{fmt(v.totals.available)}</span></td></tr>
+            <tr><td>Ready to assign</td><td class="num"><span class="money">{fmt(v.ready_to_assign)}</span></td></tr>
           </tbody>
         </table></div>
 
@@ -51,17 +51,17 @@ export function Report({ data, month: m0 }) {
           <thead><tr><th>Category</th><th class="num">Assigned</th><th class="num">Activity</th><th class="num">Available</th></tr></thead>
           <tbody>
             {v.groups.filter(g => g.rows.length).map(g => [
-              <tr class="grp"><td>{g.name}</td><td class="num">{fmt(g.assigned)}</td><td class="num">{fmt(g.activity)}</td><td class="num">{fmt(g.available)}</td></tr>,
-              ...g.rows.map(r => <tr><td class="indent">{r.name}</td><td class="num">{fmt(r.assigned)}</td><td class="num">{fmt(r.activity)}</td><td class={'num' + (r.available < 0 ? ' neg' : '')}>{fmt(r.available)}</td></tr>),
+              <tr class="grp"><td>{g.name}</td><td class="num"><span class="money">{fmt(g.assigned)}</span></td><td class="num"><span class="money">{fmt(g.activity)}</span></td><td class="num"><span class="money">{fmt(g.available)}</span></td></tr>,
+              ...g.rows.map(r => <tr><td class="indent">{r.name}</td><td class="num"><span class="money">{fmt(r.assigned)}</span></td><td class="num"><span class="money">{fmt(r.activity)}</span></td><td class={'num' + (r.available < 0 ? ' neg' : '')}><span class="money">{fmt(r.available)}</span></td></tr>),
             ])}
-            <tr class="grp"><td>Total</td><td class="num">{fmt(v.totals.assigned)}</td><td class="num">{fmt(v.totals.activity)}</td><td class="num">{fmt(v.totals.available)}</td></tr>
+            <tr class="grp"><td>Total</td><td class="num"><span class="money">{fmt(v.totals.assigned)}</span></td><td class="num"><span class="money">{fmt(v.totals.activity)}</span></td><td class="num"><span class="money">{fmt(v.totals.available)}</span></td></tr>
           </tbody>
         </table></div>
 
         <h2>Accounts at end of {monthLabel(month)}</h2>
         <div class="tscroll"><table>
           <thead><tr><th>Account</th><th>Type</th><th class="num">Balance</th></tr></thead>
-          <tbody>{accts.map(a => <tr><td>{a.name}</td><td>{a.type}{a.on_budget ? '' : ' (off budget)'}</td><td class="num">{fmt(a.balance)}</td></tr>)}</tbody>
+          <tbody>{accts.map(a => <tr><td>{a.name}</td><td>{a.type}{a.on_budget ? '' : ' (off budget)'}</td><td class="num"><span class="money">{fmt(a.balance)}</span></td></tr>)}</tbody>
         </table></div>
 
         <h2>Transactions ({txs.length})</h2>
@@ -74,7 +74,7 @@ export function Report({ data, month: m0 }) {
                 <td>{t.transfer_id ? 'Transfer' : t.payee}{t.memo ? <span class="muted"> · {t.memo}</span> : null}</td>
                 <td>{acctName[t.account_id] || ''}</td>
                 <td>{t.category_id ? catName[t.category_id] || '' : t.transfer_id ? '' : t.amount > 0 ? 'Ready to assign' : 'Uncategorized'}</td>
-                <td class={'num' + (t.amount < 0 ? '' : ' pos')}>{fmt(t.amount)}</td>
+                <td class={'num' + (t.amount < 0 ? '' : ' pos')}><span class="money">{fmt(t.amount)}</span></td>
               </tr>
             ))}
             {!txs.length && <tr><td colspan="5" class="muted">No transactions in {monthLabel(month)}.</td></tr>}

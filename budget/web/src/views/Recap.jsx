@@ -4,6 +4,7 @@ import { isNative, callNative } from '../platform.js';
 import { nav } from '../main.jsx';
 import { catIcon } from '../icons.jsx';
 import { HiddenNetWorthNote } from './NetWorthSheet.jsx';
+import { moneyText } from '../money.jsx';
 
 /**
  * Monthly recap: the month as a short, shareable story. Full screen like the monthly report, and
@@ -114,7 +115,7 @@ export function Recap({ data, month: m0 }) {
         {facts.length > 0 && <>
           <h2>Highlights</h2>
           <div class="rfacts">{facts.map(([icon, label, value, note]) => (
-            <div class="rfact"><span class="ico">{icon}</span><span class="col"><span class="lbl">{label}</span><b class={/\$/.test(value) ? 'money' : ''}>{value}</b>{note && <span class="note">{note}</span>}</span></div>
+            <div class="rfact"><span class="ico">{icon}</span><span class="col"><span class="lbl">{label}</span><b>{moneyText(value)}</b>{note && <span class="note">{moneyText(note)}</span>}</span></div>
           ))}</div>
         </>}
         <a class="link no-print" href={'#/recap?year=' + month.slice(0, 4)} style="text-align:center;font-weight:600;color:var(--pos-ink)">🎆 See your whole {month.slice(0, 4)} ›</a>

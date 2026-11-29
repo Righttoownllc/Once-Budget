@@ -10,6 +10,7 @@ import { Accounts } from './Accounts.jsx';
 import { Reports } from './Reports.jsx';
 import { Grid } from './Grid.jsx';
 import { Roll } from './Roll.jsx';
+import { moneyMask } from '../money.jsx';
 
 /**
  * Wide screens (unfolded phones, tablets, computers): the Budget tab becomes a dashboard of widgets
@@ -70,7 +71,7 @@ function NetWorth({ data }) {
       <span class="eyebrow">Net worth · 12 months</span>
       <div class="row between amtrow"><Roll class={'money rowamt ' + (last.net < 0 ? 'neg' : 'pos')} style="font-size:22px;font-weight:800" value={last.net} />
         {prev && <span class={'head rowamt ' + (last.net - prev.net >= 0 ? 'pos' : 'neg')}><span class="money">{last.net - prev.net >= 0 ? '+' : ''}{fmt(last.net - prev.net)}</span> this month</span>}</div>
-      <div class="spark">{s.map(p => <i title={`${monthLabel(p.month)}: ${fmt(p.net)}`} class={p.net < 0 ? 'neg' : ''} style={`height:${Math.max(4, Math.round(Math.abs(p.net) / max * 100))}%`} />)}</div>
+      <div class="spark">{s.map(p => <i title={moneyMask(`${monthLabel(p.month)}: ${fmt(p.net)}`)} class={p.net < 0 ? 'neg' : ''} style={`height:${Math.max(4, Math.round(Math.abs(p.net) / max * 100))}%`} />)}</div>
     </div>
   );
 }
@@ -106,7 +107,7 @@ function CardPay({ data, month }) {
   return (
     <div class="card">
       <span class="eyebrow">Ready to pay</span>
-      {cards.map(a => <a href={'#/accounts/' + a.id} class="row between" style="text-decoration:none;color:inherit"><span>{a.name}</span><span><Roll class="money pos" value={all[a.id].ready} /> <span class="head">of {fmt(all[a.id].debt)}</span></span></a>)}
+      {cards.map(a => <a href={'#/accounts/' + a.id} class="row between" style="text-decoration:none;color:inherit"><span>{a.name}</span><span><Roll class="money pos" value={all[a.id].ready} /> <span class="head">of <span class="money">{fmt(all[a.id].debt)}</span></span></span></a>)}
       {!cards.length && <span class="head">No card balances to pay.</span>}
     </div>
   );

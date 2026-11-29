@@ -5,6 +5,7 @@ import { fmt, ym, addMonths, dayLabel, newestFirst } from '../budget.js';
 import { catIcon } from '../icons.jsx';
 import { setPref } from '../store.js';
 import { Help } from './Info.jsx';
+import { moneyMask, moneyText } from '../money.jsx';
 
 /**
  * Reports › Where it went: spending by category (or group) for a period, as a donut you can tap.
@@ -105,7 +106,7 @@ export function SpendPie({ data, hide = new Set() }) {
           <svg viewBox="0 0 180 180" class="donut" role="img" aria-label={`Spending ${label}: ${fmt(total)}`}>
             {arcs.map(x => (
               <circle cx="90" cy="90" r={R} fill="none" stroke={x.color} stroke-width={open === x.a.key ? W + 8 : W} stroke-dasharray={x.dash} stroke-dashoffset={x.off}
-                transform="rotate(-90 90 90)" class="slice" onClick={() => setOpen(x.a.key)}><title>{x.a.name}: {fmt(x.a.spent)}</title></circle>
+                transform="rotate(-90 90 90)" class="slice" onClick={() => setOpen(x.a.key)}><title>{moneyMask(`${x.a.name}: ${fmt(x.a.spent)}`)}</title></circle>
             ))}
             <text x="90" y="86" text-anchor="middle" class="dlabel">Spent</text>
             <text x="90" y="106" text-anchor="middle" class="dtotal money">{fmt(total)}</text>
@@ -121,7 +122,7 @@ export function SpendPie({ data, hide = new Set() }) {
         </div>
       )}
       {offList.length > 0 && (
-        <span class="head pieoff">Not shown: {(() => { const sp = offList.filter(x => x.spent > 0).sort((x, y) => y.spent - x.spent); if (!sp.length) return `${offList.length} categor${offList.length === 1 ? 'y' : 'ies'} (nothing spent)`; const names = sp.slice(0, 3).map(x => `${x.c.name} ${fmt(x.spent)}`).join(', '); return sp.length > 3 ? `${names} and ${sp.length - 3} more (${fmt(offTotal)} in all)` : names; })()} · <button class="link" onClick={() => saveOff(new Set())}>Show all</button></span>
+        <span class="head pieoff">Not shown: {moneyText((() => { const sp = offList.filter(x => x.spent > 0).sort((x, y) => y.spent - x.spent); if (!sp.length) return `${offList.length} categor${offList.length === 1 ? 'y' : 'ies'} (nothing spent)`; const names = sp.slice(0, 3).map(x => `${x.c.name} ${fmt(x.spent)}`).join(', '); return sp.length > 3 ? `${names} and ${sp.length - 3} more (${fmt(offTotal)} in all)` : names; })())} · <button class="link" onClick={() => saveOff(new Set())}>Show all</button></span>
       )}
       {shown && <SliceSheet onHide={() => hideSlice(shown)} slice={shown} data={data} label={label} onClose={() => setOpen(null)} onEdit={t => { setOpen(null); ui.open({ tx: t }); }} />}
     </div>

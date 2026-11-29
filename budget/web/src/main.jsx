@@ -11,6 +11,7 @@ import { captures, onCaptures, refreshCaptures, captureDraft, captureSummary, se
 import { reSignIn, serverSettings } from './connect.js';
 import { ask, tell, setDialogHost } from './dialog.js';
 import { DialogCard } from './DialogCard.jsx';
+import { moneyText } from './money.jsx';
 import { subscribe, bootstrapIfEmpty, sync, syncState, APP_VERSION, CHANGELOG, updateAvailable, historyList, undoBatch, redo, redoable, reloadApp, access, canChangeAll, canAddPurchases, dataVersion, lastLocalTx } from './store.js';
 import { loadAll, monthView, ym, fmt } from './budget.js';
 import { catIcon } from './icons.jsx';
@@ -307,7 +308,7 @@ function CaptureBanner() {
   return (
     <div class="banner" onClick={() => (mineToLog ? ui.openCapture(c) : ui.toast(`Someone else caught this purchase. They, or an owner, can log it.`, { plain: true }))}>
       <b>{list.length === 1 ? 'Log tap-to-pay purchase' : `${list.length} tap-to-pay purchases to log`}{!mineToLog ? <span class="head"> · caught by someone else</span> : c.shared ? <span class="head"> · caught on another phone</span> : null}</b>
-      <span class="head">{captureSummary(c)}</span>
+      <span class="head">{moneyText(captureSummary(c))}</span>
     </div>
   );
 }
@@ -329,7 +330,7 @@ function BottomBar({ onMenu }) {
       onTouchStart={e => { swipe.y = e.touches[0].clientY; swipe.done = false; }}
       onTouchMove={e => { if (!swipe.done && swipe.y - e.touches[0].clientY > 24) { swipe.done = true; onMenu(); } }}>
       <span class="grip" />
-      <span class="blast">{last ? <><span class="head">Last:</span> {last.label}</> : <span class="head">Menu</span>}</span>
+      <span class="blast">{last ? <><span class="head">Last:</span> {moneyText(last.label)}</> : <span class="head">Menu</span>}</span>
     </button>
   );
 }
@@ -372,8 +373,8 @@ function Menu({ onClose: done, data }) {
       <div class={'sheet menu' + (closing ? ' closing' : '')} role="dialog" aria-modal="true" aria-label="Menu"
         ref={sheetRef} onTouchStart={dragStart} onTouchMove={dragMove} onTouchEnd={dragEnd}>
         <div class="handle" />
-        <button class="mitem" onClick={undo} disabled={!last}><span class="micon">↶</span><span class="col" style="flex:1;text-align:left"><b>Undo</b><span class="head">{last ? last.label : 'Nothing to undo'}</span></span></button>
-        {rd && <button class="mitem" onClick={doRedo}><span class="micon">↷</span><span class="col" style="flex:1;text-align:left"><b>Redo</b><span class="head">{rd.label}</span></span></button>}
+        <button class="mitem" onClick={undo} disabled={!last}><span class="micon">↶</span><span class="col" style="flex:1;text-align:left"><b>Undo</b><span class="head">{last ? moneyText(last.label) : 'Nothing to undo'}</span></span></button>
+        {rd && <button class="mitem" onClick={doRedo}><span class="micon">↷</span><span class="col" style="flex:1;text-align:left"><b>Redo</b><span class="head">{moneyText(rd.label)}</span></span></button>}
         <div class="mgrid">
         <Item h="#/grid" icon="▦" label="Budget table" sub="Categories × months" />
         <Item h="#/scheduled" icon="⟳" label="Scheduled" sub={data ? `${data.scheduled.length} recurring${due ? ` · ${due} due` : ''}` : ''} />
@@ -536,6 +537,9 @@ function App() {
   const [sheet, setSheet] = useState(null);
   const [whatsNew, setWhatsNew] = useState(null);
   const [toast, setToast] = useState(null);
+  // Hide balances switched: draw again so hover titles (money.jsx moneyMask) follow it; the blur itself is CSS.
+  const [, setPrivacy] = useState(0);
+  useEffect(() => { const f = () => setPrivacy(n => n + 1); addEventListener('budget:privacy', f); return () => removeEventListener('budget:privacy', f); }, []);
   useEffect(() => {
     const f = e => showToast(e.detail, { plain: true });
     const quiet = e => { if (e.reason?.limited) e.preventDefault(); };   // already explained by the toast above
@@ -716,7 +720,7 @@ function App() {
       )}
       {toast && (
         <div class={'toast' + (toast.undoBatch ? ' tappable' : '') + (toast.win ? ' win' : '')} role="status" onClick={async () => { if (toast.undoBatch) { const b = toast.undoBatch; if (!(await confirmUndo(b.label))) return; setToast(null); const n = await undoBatch(b.batch); undoToast({ toast: showToast }, b.label, n); } }}>
-          <span>{toast.msg}{toast.undoBatch ? <span class="head" style="color:#b9c3d3;margin-left:8px">tap to undo</span> : null}</span>
+          <span>{moneyText(toast.msg)}{toast.undoBatch ? <span class="head" style="color:#b9c3d3;margin-left:8px">tap to undo</span> : null}</span>
           {toast.undo && <button class="link" style="color:#8fe0b0" onClick={async e => { e.stopPropagation(); if (!(await confirmUndo(toast.msg))) return; await toast.undo(); setToast(null); }}>Undo</button>}
           {toast.action && <button class="link" style="color:#8fe0b0" onClick={async () => { await toast.action.fn(); setToast(null); }}>{toast.action.label}</button>}
         </div>
@@ -743,12 +747,12 @@ function CatPill({ icon, name, from, to }) {
     <div class={'catpill ' + (up ? 'up' : 'down')}>
       <span class="ic" aria-hidden="true">{icon || '•'}</span>
       <span class="nm">{name}</span>
-      <span class={'roll' + (to < 0 ? ' neg' : '')} aria-label={b}>
+      <span class={'roll money' + (to < 0 ? ' neg' : '')} aria-label={b}>
         {[...B].map((ch, i) => A[i] === ch
           ? (ch === ' ' ? null : <span class="ch">{ch}</span>)
           : <span class="col" style={`animation-delay:${(n - i) * 35}ms`}>{up ? <><b>{A[i].trim() || '\u00a0'}</b><b>{ch.trim() || '\u00a0'}</b></> : <><b>{ch.trim() || '\u00a0'}</b><b>{A[i].trim() || '\u00a0'}</b></>}</span>)}
       </span>
-      <span class="tag">{up ? '+' : '−'}{fmt(Math.abs(to - from))}</span>
+      <span class="tag money">{up ? '+' : '−'}{fmt(Math.abs(to - from))}</span>
     </div>
   );
 }

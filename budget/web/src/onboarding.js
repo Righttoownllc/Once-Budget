@@ -191,6 +191,81 @@ export function addressAfterGiveUp(before, saved) {
 /** The sign-in or token worked: server.test lets this phone in through the away address. */
 export const awaySignedIn = test => test?.away?.status === 200;
 
+// ---- putting back what the server steps saved ---------------------------------------------------------
+// Kept with the stage (STAGE_KEY's undo), so a restart (force-stop) can put it back too:
+//   start       server.get's answer before onboarding saved anything ({ home, away, cfClientId, hasSecret, … })
+//   awayBefore  the away address known when the home address worked (pairing's answer or typed with it)
+//   addr        Test / Connect on "Set up by address" saved the typed addresses
+//   away        "Sign in for away" saved an away address (a sign-in tried, or Save token)
+//   token       Save token saved a service token
+//   signedIn    the away step signed in (keepAway): its away address stays, even past the address step
+//   kept        what it signed in with (keepAway): { away, tok }, the "before" for any later away attempt
+/** What onboarding saved and may still have to put back (null: nothing kept). */
+export const obUndo = () => stage?.undo || null;
+/** Remembers what onboarding saved (or has put back), with the stage. Not a step change: no one is told. */
+export function noteUndo(patch) {
+  if (!stage) return;
+  stage = { ...stage, undo: { ...(stage.undo || {}), ...patch } };
+  write(STAGE_KEY, JSON.stringify(stage));
+}
+/**
+ * Signed in for away ("Your away address works"): the away step's address and token are the user's now,
+ * never put back. The native side keeps the sign-in (loginMethod, cfAppToken), which the web can't put
+ * back, so taking the address away would leave a sign-in with no address. signedIn keeps it past the
+ * address step too (that put-back still restores home).
+ * away: the address it signed in with; tokenId: the Client ID of the service token that let it in (Save
+ * token). Both become the "before" for a later attempt (Back, "Yes, I use Cloudflare", another address
+ * or token that fails): leaving that puts this address (and token) back, not what came before signing in.
+ * Without tokenId, a token saved on this attempt stays as it is (it was in place when the sign-in worked);
+ * one kept from an earlier sign-in stays the baseline. No away (older callers): the address saved now stays.
+ */
+export function keepAway(away, tokenId) {
+  const u = stage?.undo || {};
+  const tok = tokenId ? { cfClientId: tokenId, hasSecret: true } : u.token ? { keep: true } : u.kept?.tok;
+  const kept = away ? { away, ...(tok ? { tok } : {}) } : null;
+  noteUndo({ away: false, token: false, signedIn: true, ...(kept ? { kept } : {}) });
+}
+/**
+ * Leaving a server step without finishing it: the server.set patch that puts back what it saved, and the
+ * marks that clears, or null (nothing to do). leaving.addr: out past "Set up by address" (that takes the
+ * away step with it); leaving.away: out of "Sign in for away" without being signed in (Back, Skip for
+ * now, "No, just at home"). saved: server.get's answer now. Leaving past the address step takes the away
+ * step's marks with it: server.set rewrites cfClientId each time, so a token saved here would otherwise
+ * ride along on the address step's own put-back. Once signed in (u.kept), what it signed in with is the
+ * "before" for the away address and token; home still goes back to u.start.
+ */
+export function undoPatch(u, saved = {}, leaving = {}) {
+  if (!u) return null;
+  const addr = !!(leaving.addr && u.addr), away = !!((leaving.addr || leaving.away) && u.away), token = !!((leaving.addr || leaving.away) && u.token);
+  if (!addr && !away && !token) return null;
+  const patch = {};
+  const keptAway = u.kept?.away ?? (u.signedIn ? saved.away : undefined);
+  if (addr) { const a = addressAfterGiveUp(keptAway !== undefined ? { ...u.start, away: keptAway } : u.start, saved); if (a) Object.assign(patch, a); }
+  if (away && !('away' in patch)) { const a = awayAfterSkip(u.kept ? u.kept.away : addr ? u.start?.away : u.awayBefore, saved.away); if (a !== null) patch.away = a; }
+  // The token that signed in: its Client ID back (the secret is the caller's to add, it can't be read back).
+  const tok = u.kept?.tok;
+  if (token && !tok?.keep) Object.assign(patch, tokenAfterSkip(tok || u.start, true));
+  return { patch: Object.keys(patch).length ? patch : null, clear: { ...(addr ? { addr: false } : {}), ...(away ? { away: false } : {}), ...(token ? { token: false } : {}) } };
+}
+/**
+ * undoPatch, for the stage kept now: only while a new install is still in onboarding's own steps. Never
+ * once the flag is set (onboarding finished, or an existing user), nor after connecting (the last screens
+ * or the setup wizard): then what's saved is the user's.
+ */
+export function undoNow(saved, leaving) {
+  if (onboarded() || !stage || stage.mode === 'replay' || ['connected', 'ready', 'awaitSetup'].includes(stage.step)) return null;
+  return undoPatch(stage.undo, saved, leaving);
+}
+/**
+ * Connecting without the setup wizard reloads the page into "You're connected". Android's WebView only
+ * goes Back to entries a tap added, and the page's first entry has none below it, so Back there closed
+ * the app. So the reload happens one entry up, on onboarding's first (a tap's), made the app's Budget
+ * entry ({ page, depth 0 }, main.jsx): Back from "You're connected" then lands on the first entry, Budget.
+ * From onboarding depth `d`: the depth to go back to first, and that entry's new state and address, or
+ * null (no entry of a tap's to keep: the first entry, as before).
+ */
+export const connectedEntry = d => (d >= 1 ? { to: 1, state: { page: true, depth: 0 }, hash: '#/budget' } : null);
+
 /** A message that runs into another sentence: ends with a full stop ("…answered 404" → "…answered 404."). */
 export const sentence = m => { const t = String(m || '').trim(); return !t || /[.!?…]$/.test(t) ? t : t + '.'; };
 /** "http://192.168.1.20:8085" → "192.168.1.20:8085" (the busy line and summaries). */

@@ -27,6 +27,7 @@ import { useSyncValue } from '../useSync.js';
 import { learnedCards, cardKey } from '../captures.js';
 import { syncCardError, syncCardKey, conflictsText } from '../synccard.js';
 import { THEMES, THEME_LABELS, themePref, setThemePref } from '../theme.js';
+import { moneyText } from '../money.jsx';
 
 export function Settings({ data, section }) {
   const ui = useUI();
@@ -311,7 +312,7 @@ function History({ alwaysOpen }) {
           {list.map(b => (
             <div class="due" key={b.batch} style={b.undone ? 'opacity:.5' : ''}>
               <div class="main">
-                <div class="p" style="font-size:14px">{b.label || 'Change'}{b.count > 1 ? <span class="pill" style="margin-left:6px">{b.count}</span> : null}</div>
+                <div class="p" style="font-size:14px">{moneyText(b.label) || 'Change'}{b.count > 1 ? <span class="pill" style="margin-left:6px">{b.count}</span> : null}</div>
                 <div class="s">{when(b.ts)}{b.undone ? ' · undone' : ''}</div>
               </div>
               {!b.undone && <button style="min-height:34px;padding:5px 10px" onClick={async () => { if (!(await confirmUndo(b.label))) return; const n = await undoBatch(b.batch); undoToast(ui, b.label, n); refresh(); }}>Undo</button>}
@@ -1078,7 +1079,7 @@ function CardOrder({ data }) {
     <ol class="cardorder">
       {list.map((a, i) => (
         <li key={a.id} class="row between">
-          <span><b>{i + 1}.</b> {a.name} <span class="head">{fmt(bal(a.id))}</span></span>
+          <span><b>{i + 1}.</b> {a.name} <span class="head"><span class="money">{fmt(bal(a.id))}</span></span></span>
           <span class="row" style="gap:4px">
             <button class="ghost small" aria-label={`Move ${a.name} up`} disabled={i === 0} onClick={() => move(i, -1)}>▲</button>
             <button class="ghost small" aria-label={`Move ${a.name} down`} disabled={i === list.length - 1} onClick={() => move(i, 1)}>▼</button>

@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.74.2",
+    "date": "2026-11-29",
+    "changes": [
+      "Hide balances now hides every amount: pop-up messages, dialogs, Undo labels, chart labels, the category pill and every sheet (press and hold an amount to peek). Printed reports and PDFs still show amounts",
+      "Pairing tells you where to find Pair a phone: in your server's browser page, Settings › Sync & server › Pair a phone (or add /pair to its address)",
+      "Setup no longer leaves half-saved settings when you go back, skip or the app closes mid-way, and keeps an away-from-home sign-in that worked",
+      "Going back while setup is still checking your server no longer jumps you ahead",
+      "Back on \"You're connected\" opens your budget instead of closing the app",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.74.1",
     "date": "2026-11-29",
     "changes": [

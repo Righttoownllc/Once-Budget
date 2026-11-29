@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'preact/hooks';
+import { moneyText } from './money.jsx';
 
 /**
  * The card ask()/tell() draw (dialog.js; hosted by DialogHost in main.jsx). The default answer gets the
@@ -12,8 +13,8 @@ export function DialogCard({ d, done }) {
   return (
     <div class="scrim center">
       <div class="dialog" role="alertdialog" aria-modal="true" aria-label={d.title || 'Once Budget'}>
-        {d.title && <b class="dtitle">{d.title}</b>}
-        <div class="dmsg">{d.message}</div>
+        {d.title && <b class="dtitle">{moneyText(d.title)}</b>}
+        <div class="dmsg">{moneyText(d.message)}</div>
         <div class="row dbtns">
           {/* safe: Cancel is the default (focused) answer, for confirmations that mustn't be waved through */}
           {d.cancel && <button class="ghost" ref={cancelRef} onClick={() => done(false)}>{d.cancel}</button>}

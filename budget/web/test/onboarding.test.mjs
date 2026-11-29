@@ -179,7 +179,8 @@ test('Cloudflare screens: the three answers, and every sign-in uses the existing
   assert.match(s, /onClick=\{\(\) => signInAway\('browser'\)\}/);
   assert.match(s, /onClick=\{\(\) => signInAway\('app'\)\}>Sign in here/);
   assert.match(s, /const r = await signInWith\(how\);/);
-  assert.match(s, /cfClientId: away\.id\.trim\(\), cfClientSecret: away\.secret/);
+  assert.match(s, /const at = here\(\), url = away\.url\.trim\(\), id = away\.id\.trim\(\), secret = away\.secret;/);
+  assert.match(s, /saveCfg\(\{ away: url, cfClientId: id, cfClientSecret: secret \}\)/);
   assert.match(s, /Settings<\/span><b aria-hidden="true">›<\/b><span>Sync &amp; server<\/span><b aria-hidden="true">›<\/b><span>Away address/);
   // signInWith is ServerCard's: browser → server.browserLogin, here → server.login.
   const c = src('connect.js');
@@ -265,8 +266,8 @@ test('Skip for now: a service token saved in onboarding goes; one saved before o
   // One from before: its ID back; its secret (which server.get can't read back) isn't overwritten with ''.
   assert.deepEqual(OB.tokenAfterSkip({ cfClientId: 'old-id.access', hasSecret: true }, true), { cfClientId: 'old-id.access' });
   const s = src('views/Onboarding.jsx');
-  assert.match(s, /cfClientSecret: away\.secret \}\);\s*tokenSaved\.current = true;/, 'Save token marks it as saved here');
-  assert.match(s, /const token = tokenAfterSkip\(startCfg\.current, tokenSaved\.current\);/);
+  assert.match(s, /await queued\(\(\) => \{ noteUndo\(\{ away: true, token: true \}\); return saveCfg\(\{ away: url, cfClientId: id, cfClientSecret: secret \}\); \}\);/, 'Save token marks it as saved here, before saving');
+  assert.match(s, /const skipAway = async \(\) => \{\s*const at = here\(\);\s*await undoSaved\(\{ away: true \}\);/);
 });
 test('giving up on "Set up by address": addresses typed only in onboarding go; ones from before stay', () => {
   const none = { home: '', away: '' };
@@ -279,7 +280,7 @@ test('giving up on "Set up by address": addresses typed only in onboarding go; o
   assert.deepEqual(OB.addressAfterGiveUp(before, { home: before.home, away: 'https://typed.example.test' }), before, 'only the typed one changes');
   const s = src('views/Onboarding.jsx');
   assert.match(s, /const phoneOnly = \(\) => \{ forgetAddress\(\);/, '"Use this phone only for now" forgets them');
-  assert.match(s, /if \(addrSaved\.current && !stack\.some\(s => s\.step === 'address' \|\| PAST_HOME\.includes\(s\.step\)\)\) forgetAddress\(\);/, 'and so does Back past the address step');
+  assert.match(s, /const addr = !stack\.some\(s => s\.step === 'address' \|\| PAST_HOME\.includes\(s\.step\)\);\s*undoSaved\(\{ addr,/, 'and so does Back past the address step');
 });
 test('"Your budget is ready": reaching it counts as onboarded, and Back goes into the app', () => {
   OB.setStage({ step: 'ready' });
@@ -314,4 +315,220 @@ test('tour pictures: the + sits above the Quick add sheet (in its flow); landsca
   assert.match(s, /<div class="in quickin">\s*<div class="obplus">\+<\/div>\s*<div class="sheet">/);
   assert.doesNotMatch(css, /\.obplus \{[^}]*position: absolute/);
   assert.match(css, /@media \(orientation: landscape\) and \(max-height: 560px\) \{\s*\.ob\.obtour \{ height: 100vh; height: 100dvh;/);
+});
+
+// ---- QA 1.74.1: what the server steps saved goes again however you leave them (D1), even after a
+// force-stop (D2); Back on "You're connected" after the reload goes into the app (D3) ----------------------
+const HOME = 'http://192.168.1.20:8085', AWAY = 'https://budget.example.test', TYPED = 'https://typed.example.test';
+const NEW = { home: '', away: '', cfClientId: '', hasSecret: false, loginMethod: '' };
+test('D1: leaving "Sign in for away" unsigned (Back, Skip, "No, just at home") puts back the away address and token', () => {
+  // Paired (no away from the server), then typed an away address, saved a token, the sign-in failed.
+  const u = { start: NEW, awayBefore: '', away: true, token: true };
+  const saved = { home: HOME, away: TYPED, cfClientId: 'typed-id.access', hasSecret: true };
+  const r = OB.undoPatch(u, saved, { away: true });
+  assert.deepEqual(r.patch, { away: '', cfClientId: '', cfClientSecret: '' }, 'address, Client ID and secret from onboarding go');
+  assert.deepEqual(r.clear, { away: false, token: false }, 'and are no longer marked');
+  assert.equal(OB.undoPatch({ ...u, ...r.clear }, { ...saved, ...r.patch }, { away: true }), null, 'a second way out (Back, then "No, just at home") does nothing more');
+  // Only a sign-in tried (no token): the typed address goes, the token fields aren't touched.
+  assert.deepEqual(OB.undoPatch({ start: NEW, awayBefore: '', away: true }, saved, { away: true }).patch, { away: '' });
+  // Pairing gave the away address: it stays; one typed over it goes back to pairing's.
+  assert.equal(OB.undoPatch({ start: NEW, awayBefore: AWAY, away: true }, { home: HOME, away: AWAY }, { away: true }).patch, null);
+  assert.deepEqual(OB.undoPatch({ start: NEW, awayBefore: AWAY, away: true }, { home: HOME, away: TYPED }, { away: true }).patch, { away: AWAY });
+  // A token from before onboarding: its Client ID back; its secret (unreadable) not blanked.
+  assert.deepEqual(OB.undoPatch({ start: { ...NEW, cfClientId: 'old-id.access', hasSecret: true }, awayBefore: '', away: true, token: true }, saved, { away: true }).patch,
+    { away: '', cfClientId: 'old-id.access' });
+  // Nothing saved on the away step, or staying on it: nothing to do.
+  assert.equal(OB.undoPatch({ start: NEW, awayBefore: '' }, saved, { away: true }), null);
+  assert.equal(OB.undoPatch(u, saved, {}), null);
+  assert.equal(OB.undoPatch(null, saved, { away: true, addr: true }), null);
+});
+test('D1: backing out past "Set up by address" also takes the token saved on the away step (none rides along)', () => {
+  const u = { start: NEW, awayBefore: TYPED, addr: true, away: true, token: true };
+  const saved = { home: HOME, away: TYPED, cfClientId: 'typed-id.access', hasSecret: true };
+  const r = OB.undoPatch(u, saved, { addr: true });
+  assert.deepEqual(r.patch, { home: '', away: '', cfClientId: '', cfClientSecret: '' }, 'addresses and token all as before onboarding');
+  assert.deepEqual(r.clear, { addr: false, away: false, token: false });
+  // Addresses saved before onboarding stay; only the typed away goes.
+  const before = { ...NEW, home: HOME };
+  assert.deepEqual(OB.undoPatch({ start: before, awayBefore: TYPED, addr: true, away: true }, { home: HOME, away: TYPED }, { addr: true }).patch, { home: HOME, away: '' });
+});
+test('D1: signed in for away, then backing out past "Set up by address": home goes back, the away address stays', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  // Typed both addresses on "Set up by address", then signed in on the away step.
+  OB.noteUndo({ start: NEW, addr: true, awayBefore: TYPED });
+  OB.noteUndo({ away: true });
+  const saved = { home: HOME, away: TYPED };
+  assert.deepEqual(OB.undoNow(saved, { addr: true }).patch, { home: '', away: '' }, 'unsigned, both go');
+  OB.keepAway();
+  assert.equal(JSON.parse(store.get(OB.STAGE_KEY)).undo.signedIn, true, 'kept with the stage, so it holds after a restart');
+  const r = OB.undoNow(saved, { addr: true });
+  assert.deepEqual(r.patch, { home: '', away: TYPED }, 'home as before onboarding; the signed-in away address left alone');
+  assert.deepEqual(r.clear, { addr: false });
+  // Home saved before onboarding too: nothing to put back.
+  assert.equal(OB.undoPatch({ start: { ...NEW, home: HOME }, addr: true, signedIn: true }, saved, { addr: true }).patch, null);
+});
+test('D1: signed in for away ("Your away address works"): Back out of it never takes the away address or token', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo({ start: NEW, awayBefore: '', away: true, token: true });
+  const saved = { home: HOME, away: TYPED, cfClientId: 'typed-id.access', hasSecret: true };
+  assert.ok(OB.undoNow(saved, { away: true }).patch, 'unsigned, they would go');
+  OB.keepAway();
+  assert.equal(OB.undoNow(saved, { away: true }), null, 'the native side keeps the sign-in: the address and token stay with it');
+  assert.equal(JSON.parse(store.get(OB.STAGE_KEY)).undo.away, false, 'kept with the stage, so a restart keeps them too');
+  // The home-address step's own put-back is as before.
+  OB.noteUndo({ addr: true });
+  assert.deepEqual(OB.undoNow({ home: HOME, away: '' }, { addr: true, away: true }).patch, { home: '', away: '' });
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /if \(awaySignedIn\(t\)\) \{ keepAway\(url\);[^\n]*replace\(\{ step: 'awayOk'/, 'sign-in keeps its address on reaching awayOk');
+  assert.match(s, /if \(awaySignedIn\(t\)\) \{ keepAway\(url, id\); goodToken\.current = \{ id, secret \};[^\n]*replace\(\{ step: 'awayOk'/, 'Save token keeps its address and token');
+});
+test('D1: every way out goes through one put-back; sign-in and Save token mark what they save first', () => {
+  const s = src('views/Onboarding.jsx');
+  assert.doesNotMatch(s, /startCfg|addrSaved|tokenSaved/, 'no in-memory copies left');
+  assert.match(s, /const AWAY_STEPS = \['awaySignIn', 'awayOk', 'choose', 'emptyServer'\];/);
+  assert.match(s, /undoSaved\(\{ addr, away: addr \|\| top === 'awayLater' \|\| !stack\.some\(s => AWAY_STEPS\.includes\(s\.step\)\) \}\);/, 'Back out of the away step, or on to "That\'s fine"');
+  assert.match(s, /await queued\(\(\) => \{ noteUndo\(\{ away: true \}\); return saveCfg\(\{ away: url \}\); \}\);\s*if \(!still\(at\)\) return setBusy\(''\);\s*const r = await signInWith\(how\);/);
+  assert.match(s, /onClick=\{\(\) => go\(\{ step: 'awayLater' \}\)\}>.*No, just at home/, '"No, just at home" opens "That\'s fine" (the effect puts back)');
+  assert.match(s, /const r = undoNow\(\(await serverSettings\(\)\.catch\(\(\) => null\)\) \|\| \{\}, leaving\);\s*if \(!r\) return;\s*if \(r\.patch\) await saveCfg\(withSecret\(r\.patch\)\)/);
+  assert.match(s, /const connect = async \(id, setupAfter\) => \{\s*setBusy\('Connecting…'\); setConnErr\(''\);\s*try \{\s*await undoQ\.current;/, 'connecting waits for any put-back');
+});
+test('D2: the snapshot and the marks are kept with the progress (budget.onboard), so a restart puts them back', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo({ start: NEW });
+  OB.noteUndo({ addr: true, awayBefore: TYPED });
+  const kept = JSON.parse(store.get(OB.STAGE_KEY));
+  assert.equal(kept.step, 'welcome', 'still the welcome step');
+  assert.deepEqual(kept.undo, { start: NEW, addr: true, awayBefore: TYPED });
+  // Force-stopped on "Set up by address" after Test: the relaunch opens the welcome with the marks still there.
+  OB.resetForTest();
+  assert.deepEqual(OB.obUndo(), { start: NEW, addr: true, awayBefore: TYPED });
+  const r = OB.undoNow({ home: HOME, away: TYPED, cfClientId: '' }, { addr: true, away: true });
+  assert.deepEqual(r.patch, { home: '', away: '' }, 'the typed addresses go');
+  OB.noteUndo(r.clear);
+  assert.equal(JSON.parse(store.get(OB.STAGE_KEY)).undo.addr, false, 'and that is kept too');
+  assert.deepEqual(OB.obUndo().start, NEW, 'the snapshot from before onboarding stays (not taken again)');
+  // noteUndo isn't a step change.
+  let told = 0; OB.onObChange(() => told++); OB.noteUndo({ away: true });
+  assert.equal(told, 0);
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /if \(isNative && !onboarded\(\) && !obUndo\(\)\?\.start\) noteUndo\(\{ start: c \|\| \{\} \}\);/, 'snapshot taken once, never for an onboarded device');
+});
+test('D2: the snapshot never overwrites a device that finished onboarding or an existing user', async () => {
+  const saved = { home: HOME, away: TYPED, cfClientId: 'mine.access', hasSecret: true };
+  const marks = { start: NEW, awayBefore: '', addr: true, away: true, token: true };
+  const all = { addr: true, away: true };
+  // An existing user (flag set), even with a stale stage and marks left in storage.
+  store.set(OB.FLAG_KEY, '1'); store.set(OB.STAGE_KEY, JSON.stringify({ step: 'welcome', undo: marks })); OB.resetForTest();
+  assert.equal(OB.undoNow(saved, all), null, 'flag set: nothing put back');
+  // Finished: the last screens and the wizard in between keep no marks, and are never undone.
+  store.clear();
+  for (const step of ['connected', 'ready', 'awaitSetup']) {
+    store.set(OB.STAGE_KEY, JSON.stringify({ step, undo: marks })); OB.resetForTest();
+    assert.equal(OB.undoNow(saved, all), null, step);
+  }
+  store.set(OB.STAGE_KEY, JSON.stringify({ step: 'tour', mode: 'replay', i: 0, undo: marks })); OB.resetForTest();
+  assert.equal(OB.undoNow(saved, all), null, 'the tour replayed from Settings');
+  // Connecting replaces the stage: the marks go with it.
+  store.clear(); OB.resetForTest();
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo(marks);
+  OB.setStage({ step: 'connected', name: 'Household' });
+  assert.equal(OB.obUndo(), null);
+  OB.settleOnboarding(); OB.resetForTest();
+  assert.equal(OB.obUndo(), null);
+  assert.equal(OB.undoNow(saved, all), null, 'a restart after connecting');
+  // No stage at all (an existing user's normal start).
+  store.clear(); OB.resetForTest();
+  assert.equal(OB.undoNow(saved, all), null);
+  OB.noteUndo(marks);
+  assert.equal(store.has(OB.STAGE_KEY), false, 'noteUndo never starts a stage');
+});
+test('D3: "You\'re connected" after the reload sits on an entry a tap added, with Budget\'s entry below', () => {
+  assert.deepEqual(OB.connectedEntry(3), { to: 1, state: { page: true, depth: 0 }, hash: '#/budget' });
+  assert.deepEqual(OB.connectedEntry(1), { to: 1, state: { page: true, depth: 0 }, hash: '#/budget' });
+  assert.equal(OB.connectedEntry(0), null, 'no entry of a tap\'s: the first entry, as before');
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /const keep = setupAfter \? null : connectedEntry\(depth\(\)\);/, 'only without the setup wizard (that path already has Budget\'s entries)');
+  assert.match(s, /if \(setupAfter\) history\.replaceState\(null, '', '#\/setup'\);\s*else if \(keep\) history\.replaceState\(keep\.state, '', keep\.hash\);\s*reloadApp\(\);\s*\}, keep \? keep\.to : 0\);/);
+  assert.match(s, /const unwind = \(then, to = 0\) => \{ const n = depth\(\) - to \+ \(based\(\) && !outside\(\) \? 1 : 0\); if \(n <= 0\) return then\(\); leaving\.current = \{ then, to \}; history\.go\(-n\); \};/);
+  assert.match(s, /d === leaving\.current\.to\)/);
+  // main.jsx keeps that state as the Budget entry (no "root" replace on load), and doesn't add one more.
+  const m = src('main.jsx');
+  assert.match(m, /if \(!history\.state \|\| !\(history\.state\.root \|\| history\.state\.page \|\| history\.state\.modal \|\| history\.state\.sub\)\) \{/);
+});
+
+// ---- QA 1.74.1 round 19: Back while a check is still out (A); a second away attempt after signing in (B);
+// where Pair a phone is (C) ------------------------------------------------------------------------------
+const SIGNED = 'https://signed.example.test';
+test('B: signed in for away, then a second away address that fails and is backed out of: the signed-in one comes back', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo({ start: NEW, addr: true, awayBefore: '' });   // home typed on "Set up by address", no away yet
+  OB.noteUndo({ away: true });                               // Sign in here, with SIGNED…
+  OB.keepAway(SIGNED);                                       // …worked: "Your away address works"
+  assert.deepEqual(OB.obUndo().kept, { away: SIGNED }, 'kept with the stage, so a restart still knows it');
+  OB.noteUndo({ away: true });                               // Back, "Yes, I use Cloudflare", TYPED, sign-in fails
+  const r = OB.undoNow({ home: HOME, away: TYPED }, { away: true });
+  assert.deepEqual(r.patch, { away: SIGNED }, 'the address the native sign-in belongs to, not the one from before it');
+  assert.deepEqual(r.clear, { away: false });
+  // Back out past the address step from there: home as before onboarding, the signed-in away stays.
+  OB.noteUndo({ away: true });
+  assert.deepEqual(OB.undoNow({ home: HOME, away: TYPED }, { addr: true, away: true }).patch, { home: '', away: SIGNED });
+  // Signed in and nothing tried since: nothing to put back.
+  OB.noteUndo({ away: false, addr: false });
+  assert.equal(OB.undoNow({ home: HOME, away: SIGNED }, { addr: true, away: true }), null);
+});
+test('B: a token that signed in is the baseline: a later failed token is put back to its Client ID, not cleared', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo({ start: NEW, awayBefore: SIGNED });
+  OB.noteUndo({ away: true, token: true }); OB.keepAway(SIGNED, 'good-id.access');   // Save token worked
+  assert.deepEqual(OB.obUndo().kept, { away: SIGNED, tok: { cfClientId: 'good-id.access', hasSecret: true } });
+  OB.noteUndo({ away: true, token: true });                   // a second Save token, fails
+  const saved = { home: HOME, away: TYPED, cfClientId: 'bad-id.access', hasSecret: true };
+  assert.deepEqual(OB.undoNow(saved, { away: true }).patch, { away: SIGNED, cfClientId: 'good-id.access' }, 'its secret (unreadable) is the page\'s to add');
+  // Then a browser sign-in on another address that fails: the token is left as the good one.
+  OB.noteUndo({ away: false, token: false });
+  OB.noteUndo({ away: true });
+  assert.deepEqual(OB.undoNow({ ...saved, cfClientId: 'good-id.access' }, { away: true }).patch, { away: SIGNED });
+  // The page puts the good secret back with its Client ID (withSecret).
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /const withSecret = p => \(goodToken\.current && p\.cfClientId && p\.cfClientId === goodToken\.current\.id \? \{ \.\.\.p, cfClientSecret: goodToken\.current\.secret \} : p\);/);
+});
+test('B: QA19 as written: keepAway(address) alone, after a token saved on that attempt, never clears it later', async () => {
+  OB.setStage({ step: 'welcome' });
+  OB.noteUndo({ start: NEW, addr: true, awayBefore: SIGNED });
+  OB.noteUndo({ away: true, token: true }); OB.keepAway(SIGNED);
+  OB.noteUndo({ away: true, token: true });
+  const r = OB.undoNow({ home: HOME, away: SIGNED, cfClientId: 'bad-id.access', hasSecret: true }, { away: true });
+  assert.notEqual(r?.patch?.cfClientId, '', 'clearing the token leaves the signed-in away address with no way in');
+  assert.deepEqual(r.clear, { away: false, token: false });
+  // keepAway() with no address (as before): signed in, the address saved now stays.
+  OB.setStage({ step: 'welcome' });
+  OB.noteUndo({ start: NEW, addr: true, awayBefore: '', away: true }); OB.keepAway();
+  assert.equal(OB.obUndo().kept, undefined);
+  assert.deepEqual(OB.undoNow({ home: HOME, away: TYPED }, { addr: true }).patch, { home: '', away: TYPED });
+});
+test('A: an answer that comes after Back is dropped (sign-in, Save token, Connect, pairing, Skip, the budget list)', () => {
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /const here = \(\) => stackRef\.current;\s*const still = at => stackRef\.current === at;/);
+  const body = name => { const i = s.indexOf(`const ${name} = async`); assert.ok(i > 0, name); return s.slice(i, s.indexOf('\n  };', i)); };
+  for (const f of ['signInAway', 'saveToken', 'connectAddress', 'doPair', 'skipAway', 'runTest', 'afterHome']) assert.match(body(f), /still\(at\)/, f);
+  // Each check's answer is looked at only if the screen it was asked from is still the one showing.
+  assert.match(body('signInAway'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n\s*setTest\(t\);\s*if \(awaySignedIn\(t\)\) \{ keepAway/);
+  assert.match(body('saveToken'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n\s*setTest\(t\);\s*if \(awaySignedIn\(t\)\) \{ keepAway/);
+  assert.match(body('connectAddress'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n[\s\S]*go\(\{ step: next \}\);/);
+  assert.match(body('afterHome'), /if \(!still\(at\)\) return;\s*if \(t\) setTest\(t\);\s*replace\(\{ step: awayStep\(a, t\), paired \}\);/);
+  assert.match(body('doPair'), /if \(still\(at\)\) \{ setVia\('pair'\); await afterHome\(true, r, at\); \}/);
+  assert.match(body('skipAway'), /if \(still\(at\)\) go\(\{ step: 'awayLater' \}\);/);
+  assert.match(s, /loadServerBudgets\(\)\.then\(r => \{\s*if \(!still\(at\)\) return;/);
+  // Saves go in turn with the put-backs, so Back mid-save puts back what that save wrote.
+  assert.match(s, /const queued = fn => \{ const p = undoQ\.current\.then\(fn\); undoQ\.current = p\.catch\(\(\) => \{\}\); return p; \};/);
+  assert.equal((s.match(/await queued\(\(\) => \{ noteUndo\(/g) || []).length, 4, 'Test, Connect, sign-in and Save token');
+  assert.doesNotMatch(s, /await undoQ\.current;\s*noteUndo/, 'no save marked outside the queue');
+});
+test('C: the pairing screens say where Pair a phone is', () => {
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /On a computer, open your Once Budget server in a browser and go to <b>Settings › Sync &amp; server › Pair a phone<\/b> \(or add <b>\/pair<\/b> to its address\)\./);
+  assert.equal((s.match(/Pair a phone/g) || []).length, 5);
+  for (const line of s.split('\n').filter(l => /Pair a phone/.test(l))) assert.match(line, /Settings › Sync (&amp;|&) server/, line.trim().slice(0, 80));
+  assert.doesNotMatch(s, /On your server, open <b>Pair a phone<\/b>/);
 });

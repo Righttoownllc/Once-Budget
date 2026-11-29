@@ -159,7 +159,7 @@ export function CsvImport({ acct, data, onDone }) {
             <div class="due" key={p.key}>
               <div class="main">
                 <div class="p">{p.payee}</div>
-                <div class="s">{p.count}× · {fmt(p.total)}{p.fromRule ? ' · from rule' : ''}</div>
+                <div class="s">{p.count}× · <span class="money">{fmt(p.total)}</span>{p.fromRule ? ' · from rule' : ''}</div>
                 {learn[p.key]?.category_id && <label class="check head" style="margin-top:2px"><input type="checkbox" checked={learn[p.key].save} onChange={() => toggleSave(p.key)} /> remember as rule</label>}
               </div>
               <div style="flex:0 0 48%">{catSelect(p.category_id, cid => setPayeeCat(p, cid), true, p.total > 0)}</div>

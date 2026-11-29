@@ -6,6 +6,7 @@ import { monthView, monthLabel, addMonths, fmt, ym } from '../budget.js';
 import { netWorthSeries, fillToTargets, ageOfMoney, isClosedMonth } from '../features.js';
 import { assign, beginBatch, endBatch } from '../store.js';
 import { CoverSheet } from './Cover.jsx';
+import { moneyText } from '../money.jsx';
 
 /** One-page look back at a month, offered on the first open of a new month and from Reports. */
 export function Review({ data, month, onClose }) {
@@ -46,7 +47,7 @@ export function Review({ data, month, onClose }) {
           <Line l="Income" v={fmt(v.income_total)} cls="pos" />
           <Line l="Spent" v={fmt(-spent)} />
           {rolled && (
-            <div class="ln"><span>{rolled.label.replace(/^Rolled (\S+) overspending → (.*) \(\d{4}-\d{2}\)$/, 'Rolled $1 of card overspending into $2')}</span>
+            <div class="ln"><span>{moneyText(rolled.label.replace(/^Rolled (\S+) overspending → (.*) \(\d{4}-\d{2}\)$/, 'Rolled $1 of card overspending into $2'))}</span>
               <button class="link" onClick={async () => { if (!(await confirmUndo(rolled.label))) return; await undoBatch(rolled.batch); setRolled(null); ui.toast('Roll undone'); }}>Undo</button></div>
           )}
           <Line l="Saved (income − spent)" v={fmt(v.income_total - spent)} cls={v.income_total - spent >= 0 ? 'pos' : 'neg'} />
@@ -67,12 +68,12 @@ export function Review({ data, month, onClose }) {
           </div>
         )}
         {over.length > 0 && (
-          <div class="warn"><span>{over.length} overspent · {fmt(over.reduce((s, r) => s + r.available, 0))}</span>{closed ? <span class="head">🔒 Month closed</span> : <button class="primary" style="min-height:32px;padding:4px 10px" onClick={coverAll}>Cover all</button>}</div>
+          <div class="warn"><span>{over.length} overspent · <span class="money">{fmt(over.reduce((s, r) => s + r.available, 0))}</span></span>{closed ? <span class="head">🔒 Month closed</span> : <button class="primary" style="min-height:32px;padding:4px 10px" onClick={coverAll}>Cover all</button>}</div>
         )}
         {isPast && (
           <div class="col" style="gap:6px">
             <span class="eyebrow">Start {monthLabel(next).split(' ')[0]}</span>
-            <span class="head">Ready to assign in {monthLabel(next).split(' ')[0]}: <b class="money">{fmt(vNext.ready_to_assign)}</b>{fills.length ? ` · targets need ${fmt(fillTotal)}` : ''}</span>
+            <span class="head">Ready to assign in {monthLabel(next).split(' ')[0]}: <b class="money">{fmt(vNext.ready_to_assign)}</b>{moneyText(fills.length ? ` · targets need ${fmt(fillTotal)}` : '')}</span>
             <div class="row" style="flex-wrap:wrap">
               {fills.length > 0 && <button class="primary" onClick={fillNext} disabled={vNext.ready_to_assign <= 0}>Fill to targets</button>}
               <button onClick={onClose}>I'll assign by hand</button>

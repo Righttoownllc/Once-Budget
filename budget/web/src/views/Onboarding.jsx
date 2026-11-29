@@ -12,7 +12,7 @@ import { reloadApp } from '../store.js';
 import { isNative, isLocal, budgetId, hasPairing, hasServerBudgets, listBudgets, createServerBudget, setPendingAction, movePairWarning, otherServersNotice, hideUpdateBanner, captureAccess, openCaptureSettings, requestNotifications } from '../platform.js';
 import { serverSettings, saveServerSettings, testServer, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, loadServerBudgets, takeServerBudget } from '../connect.js';
 import { importBackupFile } from '../importjson.js';
-import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awayAfterSkip, tokenAfterSkip, addressAfterGiveUp, awaySignedIn, settleOnboarding } from '../onboarding.js';
+import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awaySignedIn, settleOnboarding, onboarded, obUndo, noteUndo, undoNow, keepAway, connectedEntry } from '../onboarding.js';
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const depth = () => (history.state && typeof history.state.ob === 'number' ? history.state.ob : 0);
@@ -20,6 +20,9 @@ const depth = () => (history.state && typeof history.state.ob === 'number' ? his
 const isLast = st => st === 'ready' || st === 'connected';
 // The server steps that come after a home address works (connected by address or paired).
 const PAST_HOME = ['away', 'awaySignIn', 'awayOk', 'awayLater', 'choose', 'emptyServer'];
+// "Sign in for away" and its signed-in answer: leaving both without Next (Back), or for "That's fine"
+// (Skip for now, "No, just at home", "Not sure"), puts back what it saved.
+const AWAY_STEPS = ['awaySignIn', 'awayOk', 'choose', 'emptyServer'];
 const niceDate = d => { try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }); } catch { return d; } };
 
 /** How much the phone's font size enlarges text (Android's text zoom): 1 normally, 2 at the largest. */
@@ -189,7 +192,7 @@ export function Onboarding({ data }) {
   const big = zoom >= 1.3;
 
   // Back: one screen (history entry) at a time. leaving: walking back over them before going on.
-  const leaving = useRef(null);
+  const leaving = useRef(null);   // { then, to }: run `then` once Back reaches depth `to`
   const pendingEntry = useRef(false);   // goLater: the top step has no history entry yet
   // The replayed tour sits on an entry of its own ({ob: 0}, replayTour): below it is Settings.
   const based = () => !!obStage()?.based;
@@ -197,7 +200,7 @@ export function Onboarding({ data }) {
   useEffect(() => {
     const pop = () => {
       const d = depth();
-      if (leaving.current) { if (based() ? outside() : d === 0) { const f = leaving.current; leaving.current = null; f(); } return; }
+      if (leaving.current) { if (based() ? outside() : d === leaving.current.to) { const f = leaving.current.then; leaving.current = null; f(); } return; }
       if (based() && outside()) { endOnboarding(); return; }   // Back from its first card
       // Back on "Your budget is ready" / "You're connected": into the app (Budget), not the setup steps.
       const s = stackRef.current;
@@ -222,9 +225,16 @@ export function Onboarding({ data }) {
   const commitEntry = () => { if (!pendingEntry.current) return; pendingEntry.current = false; history.pushState({ ob: stackRef.current.length - 1 }, '', location.hash); };
   /** In place (after a wait, no tap of its own): Back skips it. */
   const replace = next => setStack(s => [...s.slice(0, -1), next]);
+  /**
+   * The screens as they are now, taken before a wait (a sign-in, a check, pairing): `still(at)` after it
+   * says the user hasn't left (Back) or moved on meanwhile. If they have, the answer is dropped: no screen
+   * of its own over the one they went to, and nothing marked for one they've left.
+   */
+  const here = () => stackRef.current;
+  const still = at => stackRef.current === at;
   const back = () => { if (depth() > 0 || based()) history.back(); else if (cur.mode === 'replay' || cur.mode === 'server') leave(); };
   /** Out of the first run: back over its entries, then `then` (default: done, Budget). */
-  const unwind = then => { const n = depth() + (based() && !outside() ? 1 : 0); if (!n) return then(); leaving.current = then; history.go(-n); };
+  const unwind = (then, to = 0) => { const n = depth() - to + (based() && !outside() ? 1 : 0); if (n <= 0) return then(); leaving.current = { then, to }; history.go(-n); };
   const leave = (target = '#/budget') => unwind(() => {
     const from = obStage()?.from;
     endOnboarding();
@@ -248,11 +258,9 @@ export function Onboarding({ data }) {
   // ---- server state, shared by the connect steps ----
   const [cfg, setCfg] = useState(null);
   const loadCfg = () => (isNative ? serverSettings().then(c => { setCfg(c); return c; }).catch(() => null) : Promise.resolve(null));
-  // What was saved before onboarding typed anything: giving up or skipping puts that back.
-  const startCfg = useRef(null);
-  const addrSaved = useRef(false);    // Test / Connect on "Set up by address" saved the typed addresses
-  const tokenSaved = useRef(false);   // Save token on "Sign in for away" saved a service token
-  useEffect(() => { loadCfg().then(c => { startCfg.current = c || {}; }); }, []);
+  // What was saved before onboarding typed anything (kept with the stage, onboarding.js obUndo): giving
+  // up or skipping puts that back. Taken once: after a restart the one from before it still counts.
+  useEffect(() => { loadCfg().then(c => { if (isNative && !onboarded() && !obUndo()?.start) noteUndo({ start: c || {} }); }); }, []);
   const [pf, setPf] = useState({ url: '', code: '' });
   const [pairErr, setPairErr] = useState(null);   // { kind, message, url }
   const [busy, setBusy] = useState('');
@@ -276,18 +284,21 @@ export function Onboarding({ data }) {
   };
 
   // After the home address works: the away question, or straight to signing in when an away address is known.
-  const afterHome = async (paired, r = {}) => {
+  const afterHome = async (paired, r = {}, at = here()) => {
     const c = (await loadCfg()) || {};
+    if (!still(at)) return;
     const a = r.away || c.away || '';
+    noteUndo({ awayBefore: a });
     setAway(w => ({ ...w, url: a, before: a, err: false, email: '' }));
     const t = a ? await testServer().catch(() => null) : null;
+    if (!still(at)) return;
     if (t) setTest(t);
     replace({ step: awayStep(a, t), paired });
   };
 
   // ---- 03a pairing ----
   const doPair = async (url, code, linkAway, fromLink, k) => {
-    if (!validPair(url, code)) return ui.toast('Enter the server address and the 6-digit code from its Pair a phone page');
+    if (!validPair(url, code)) return ui.toast("Enter the server address and the 6-digit code from Pair a phone (Settings › Sync & server in your server's browser page)");
     if (fromLink) {
       const c = cfg || (await loadCfg()) || {};
       const move = movePairWarning({ linked: !isLocal(), home: c.home, away: c.away }, url, linkAway);
@@ -297,19 +308,20 @@ export function Onboarding({ data }) {
       if (!yes) return;
     }
     setPairErr(null); setPf({ url, code }); setBusy(`Pairing with ${shortAddress(url).replace(/:\d+$/, '')}…`);
+    const at = here();
     let r;
     try { r = await pairWithCode(url, code, linkAway, k); }
     catch (e) {
       setBusy(''); dispatchEvent(new Event('budget:uiinfo'));
       const message = e.message || "Couldn't pair with your server.";
-      setPairErr({ kind: pairErrorKind(message), message, url });
+      if (still(at)) setPairErr({ kind: pairErrorKind(message), message, url });
       return;
     }
     hideUpdateBanner(null); dispatchEvent(new Event('budget:uiinfo'));
     const other = otherServersNotice(r, url);
     if (other) await tell(other, { title: 'Screens from this server' }).catch(() => {});
-    setVia('pair'); setPf({ url: '', code: '' });
-    await afterHome(true, r);
+    setPf({ url: '', code: '' });
+    if (still(at)) { setVia('pair'); await afterHome(true, r, at); }
     setBusy('');
   };
   // A pairing link (QR scanned with the camera app) while the first run is open: main.jsx hands it here.
@@ -328,77 +340,109 @@ export function Onboarding({ data }) {
   // ---- 03d by address ----
   const runTest = async () => {
     setBusy('Testing…'); setTest(null); setAddrErr(null);
-    try { await saveCfg({ home: form.home, away: form.away }); addrSaved.current = true; setTest(await testServer()); } catch (e) { ui.toast(e.message); }
+    const at = here();
+    try { await queued(() => { noteUndo({ addr: true }); return saveCfg({ home: form.home, away: form.away }); }); const t = await testServer(); if (still(at)) setTest(t); } catch (e) { if (still(at)) ui.toast(e.message); }
     setBusy('');
   };
   const connectAddress = async () => {
     setBusy('Connecting…'); setAddrErr(null);
+    const at = here();
     try {
-      await saveCfg({ home: form.home, away: form.away });
-      addrSaved.current = true;
-      const t = await testServer(); setTest(t);
+      await queued(() => { noteUndo({ addr: true }); return saveCfg({ home: form.home, away: form.away }); });
+      const t = await testServer();
       const a = (await loadCfg())?.away || '';
-      const next = addressOutcome(a, t);
       setBusy('');
+      if (!still(at)) return;   // Back meanwhile: the put-back already ran; no screen over the one they went to
+      setTest(t);
+      const next = addressOutcome(a, t);
       if (next === 'reach' || next === 'refused') return setAddrErr(next);
       setVia('address');
+      noteUndo({ awayBefore: a });
       setAway(w => ({ ...w, url: a, before: a, err: false, email: '' }));
       go({ step: next });
-    } catch (e) { setBusy(''); ui.toast(e.message); }
+    } catch (e) { setBusy(''); if (still(at)) ui.toast(e.message); }
   };
-  /** Gave up on the address step: addresses typed only there don't stay saved (ones from before do). */
-  const forgetAddress = async () => {
-    if (!addrSaved.current) return;
-    addrSaved.current = false;
-    const patch = addressAfterGiveUp(startCfg.current, (await serverSettings().catch(() => null)) || {});
-    if (patch) await saveCfg(patch).catch(() => {});
+  /**
+   * Left a server step without finishing it (undoNow): what it saved goes again, what was saved before
+   * onboarding stays. One at a time, so a save never carries forward what another is putting back.
+   * leaving: { addr } out past "Set up by address" (and with it the away step), { away } out of "Sign in for away".
+   */
+  const undoQ = useRef(Promise.resolve());
+  /** A save a step makes (and marks first), in turn with the put-backs: one never reads past the other. */
+  const queued = fn => { const p = undoQ.current.then(fn); undoQ.current = p.catch(() => {}); return p; };
+  // The service token that signed in for away (Save token): putting it back after a later token fails
+  // needs its secret, which server.get can't read back. This page only: after a restart, only its Client ID.
+  const goodToken = useRef(null);
+  const withSecret = p => (goodToken.current && p.cfClientId && p.cfClientId === goodToken.current.id ? { ...p, cfClientSecret: goodToken.current.secret } : p);
+  const undoSaved = leaving => {
+    const u = obUndo();
+    if (!isNative || !u || !(u.addr || u.away || u.token)) return undoQ.current;
+    return (undoQ.current = undoQ.current.then(async () => {
+      const r = undoNow((await serverSettings().catch(() => null)) || {}, leaving);
+      if (!r) return;
+      if (r.patch) await saveCfg(withSecret(r.patch)).catch(() => {});
+      noteUndo(r.clear);
+    }));
   };
-  useEffect(() => { if (addrSaved.current && !stack.some(s => s.step === 'address' || PAST_HOME.includes(s.step))) forgetAddress(); }, [stack]);
+  const forgetAddress = () => undoSaved({ addr: true });
+  // Back past them (and, on the first screen after a restart, anything a force-stop left saved).
+  useEffect(() => {
+    const top = stack[stack.length - 1].step;
+    const addr = !stack.some(s => s.step === 'address' || PAST_HOME.includes(s.step));
+    undoSaved({ addr, away: addr || top === 'awayLater' || !stack.some(s => AWAY_STEPS.includes(s.step)) });
+  }, [stack]);
 
   // ---- 04b signing in for away ----
   const signInAway = async how => {
     if (!away.url.trim()) return ui.toast('Enter your away address first');
     setAway(w => ({ ...w, err: false }));
     setBusy(how === 'browser' ? 'Finish signing in in your browser, then come back here…' : 'Signing in…');
+    const at = here(), url = away.url.trim();
     try {
-      await saveCfg({ away: away.url.trim() });
+      await queued(() => { noteUndo({ away: true }); return saveCfg({ away: url }); });
+      if (!still(at)) return setBusy('');
       const r = await signInWith(how);
-      const t = await testServer().catch(() => null); setTest(t);
+      const t = await testServer().catch(() => null);
       setBusy('');
-      if (awaySignedIn(t)) { setAway(w => ({ ...w, email: r.email || t.away.user || '' })); return replace({ step: 'awayOk', paired: cur.paired }); }
+      if (!still(at)) return;   // Back meanwhile: its put-back ran; signed in or not, this answer is for a screen that's gone
+      setTest(t);
+      if (awaySignedIn(t)) { keepAway(url); setAway(w => ({ ...w, email: r.email || t.away.user || '' })); return replace({ step: 'awayOk', paired: cur.paired }); }
       setAway(w => ({ ...w, err: true }));
-    } catch (e) { setBusy(''); setAway(w => ({ ...w, err: true })); }
+    } catch (e) { setBusy(''); if (still(at)) setAway(w => ({ ...w, err: true })); }
   };
   const saveToken = async () => {
     if (!away.id.trim() || !away.secret) return ui.toast('Enter the Client ID and the Client secret');
     setBusy('Checking the token…');
+    const at = here(), url = away.url.trim(), id = away.id.trim(), secret = away.secret;
     try {
-      await saveCfg({ away: away.url.trim(), cfClientId: away.id.trim(), cfClientSecret: away.secret });
-      tokenSaved.current = true;
-      const t = await testServer().catch(() => null); setTest(t);
+      await queued(() => { noteUndo({ away: true, token: true }); return saveCfg({ away: url, cfClientId: id, cfClientSecret: secret }); });
+      const t = await testServer().catch(() => null);
       setBusy('');
-      if (awaySignedIn(t)) { setAway(w => ({ ...w, email: '' })); return replace({ step: 'awayOk', paired: cur.paired }); }
+      if (!still(at)) return;   // Back meanwhile: the put-back cleared the token; a late 200 doesn't sign in
+      setTest(t);
+      if (awaySignedIn(t)) { keepAway(url, id); goodToken.current = { id, secret }; setAway(w => ({ ...w, email: '' })); return replace({ step: 'awayOk', paired: cur.paired }); }
       setAway(w => ({ ...w, err: true }));
-    } catch (e) { setBusy(''); ui.toast(e.message); }
+    } catch (e) { setBusy(''); if (still(at)) ui.toast(e.message); }
   };
   /**
    * Skip for now: home only. An away address typed here goes again (one from pairing stays, as in
-   * Settings), and so does a service token saved here (one from before onboarding stays).
+   * Settings), and so does a service token saved here (one from before onboarding stays). Back and
+   * "No, just at home" do the same (undoSaved's effect above).
    */
   const skipAway = async () => {
-    const c = (await loadCfg()) || {};
-    const restore = awayAfterSkip(away.before, c.away);
-    const token = tokenAfterSkip(startCfg.current, tokenSaved.current);
-    if (restore !== null || token) await saveCfg({ ...(restore !== null ? { away: restore } : {}), ...token }).catch(() => {});
-    tokenSaved.current = false;
-    go({ step: 'awayLater' });
+    const at = here();
+    await undoSaved({ away: true });
+    await loadCfg();
+    if (still(at)) go({ step: 'awayLater' });
   };
 
   // ---- 05 which budget ----
   useEffect(() => {
     if (cur.step !== 'choose') return;
     setSb(undefined); setConnErr('');
+    const at = here();
     loadServerBudgets().then(r => {
+      if (!still(at)) return;   // left "Choose a budget" before the list came
       setSb(r);
       if (!r) return;
       const main = r.list.find(b => b.id === r.main) || r.list[0];
@@ -410,6 +454,7 @@ export function Onboarding({ data }) {
   const connect = async (id, setupAfter) => {
     setBusy('Connecting…'); setConnErr('');
     try {
+      await undoQ.current;
       let name = sb?.list?.find(b => b.id === id)?.name || cur.name || '';
       if (id === 'new') {
         name = (await listBudgets().then(r => (r.list.find(b => b.id === r.active) || {}).name).catch(() => '')) || 'My budget';
@@ -421,12 +466,15 @@ export function Onboarding({ data }) {
         setPendingAction(budgetId(), 'connect');
         return unwind(() => { endOnboarding(); location.replace('#/more/sync'); reloadApp(); });
       }
+      // "You're connected" after the reload: on an entry a tap added, with Budget's below it (connectedEntry).
+      const keep = setupAfter ? null : connectedEntry(depth());
       unwind(() => {
         markOnboarded();
         setStage(setupAfter ? { step: 'awaitSetup', mode: 'server', name } : { step: 'connected', name });
         if (setupAfter) history.replaceState(null, '', '#/setup');
+        else if (keep) history.replaceState(keep.state, '', keep.hash);
         reloadApp();
-      });
+      }, keep ? keep.to : 0);
     } catch (e) { setBusy(''); setConnErr(e.message || "Couldn't connect"); }
   };
 
@@ -556,10 +604,10 @@ export function Onboarding({ data }) {
       <Page big={big} top={srvTop(1, 'Pair with your server')}
         foot={<><button class="primary" onClick={retry}>Try again</button><button onClick={toAddress}>Set up by address instead</button><button class="ghost" onClick={phoneOnly}>Use this phone only for now</button></>}>
         {e.kind === 'code' ? (
-          <ErrBox title="That code didn't work"><p>Codes work once, for 10 minutes. On your server, open <b>Pair a phone</b> again to get a new code.</p></ErrBox>
+          <ErrBox title="That code didn't work"><p>Codes work once, for 10 minutes. Open <b>Pair a phone</b> again (<b>Settings › Sync &amp; server</b> in your server's browser page) to get a new code.</p></ErrBox>
         ) : e.kind === 'reach' ? (
           <ErrBox title="Can't reach your server"><p>This phone got no answer from {e.url}. Check that:</p>
-            <ul><li>this phone is on your home Wi-Fi</li><li>your server is turned on</li><li>the address matches the one on <b>Pair a phone</b></li></ul></ErrBox>
+            <ul><li>this phone is on your home Wi-Fi</li><li>your server is turned on</li><li>the address matches the one on your server's <b>Pair a phone</b> page (<b>Settings › Sync &amp; server</b>)</li></ul></ErrBox>
         ) : e.kind === 'nocode' ? (
           <ErrBox title="Your server doesn't use pairing codes"><p>{sentence(e.message)} Set it up by address instead.</p></ErrBox>
         ) : (
@@ -573,7 +621,7 @@ export function Onboarding({ data }) {
         foot={<><button class="primary" disabled={!!busy} onClick={() => doPair(pf.url, pf.code)}>{busy ? <Spin label={busy} /> : 'Pair'}</button><button class="ghost" disabled={!!busy} onClick={phoneOnly}>Use this phone only for now</button></>}>
         <div class="card" style="gap:14px">
           <ol class="steps">
-            <li><span>On a computer, open your Once Budget server and go to <b>Pair a phone</b>.</span></li>
+            <li><span>On a computer, open your Once Budget server in a browser and go to <b>Settings › Sync &amp; server › Pair a phone</b> (or add <b>/pair</b> to its address).</span></li>
             <li><span>Scan the QR code with this phone's camera app. Once Budget opens and carries on from here.</span></li>
           </ol>
         </div>
@@ -592,7 +640,7 @@ export function Onboarding({ data }) {
           {hasPairing() ? <button class="ghost" disabled={!!busy} onClick={back}>Pair with a code instead</button> : <button class="ghost" disabled={!!busy} onClick={phoneOnly}>Use this phone only for now</button>}</>}>
         <p class="obp">For servers that don't use pairing codes. Type the addresses you use in your browser.</p>
         {addrErr === 'reach' && <ErrBox title="Can't reach your server"><p>This phone got no answer. Check that:</p><ul><li>this phone is on your home Wi-Fi</li><li>your server is turned on</li><li>the address is the one you use in your browser</li></ul></ErrBox>}
-        {addrErr === 'refused' && <ErrBox title="Your server asks for a pairing code"><p>It doesn't let phones in by address alone. On your server, open <b>Pair a phone</b> and pair with the code instead.</p></ErrBox>}
+        {addrErr === 'refused' && <ErrBox title="Your server asks for a pairing code"><p>It doesn't let phones in by address alone. Open <b>Pair a phone</b> (<b>Settings › Sync &amp; server</b> in your server's browser page) and pair with the code instead.</p></ErrBox>}
         <div class="card form">
           <label>Home address <span class="head">(on your Wi-Fi)</span>
             <input value={form.home} onInput={e => setForm({ ...form, home: e.target.value })} placeholder="192.168.1.20:8085" autocapitalize="off" inputMode="url" /></label>

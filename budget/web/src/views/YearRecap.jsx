@@ -5,6 +5,7 @@ import { isNative, callNative } from '../platform.js';
 import { nav } from '../main.jsx';
 import { catIcon } from '../icons.jsx';
 import { BADGES, earned } from '../achievements.js';
+import { moneyMask, moneyText } from '../money.jsx';
 
 /**
  * "Your year": the monthly recap's big sibling (#/recap?year=YYYY). Save as PDF like the recap.
@@ -97,7 +98,7 @@ export function YearRecap({ data, year: y0 }) {
         <h2>Month by month</h2>
         <div class="ybars">
           {s.months.map(p => (
-            <div class="ybar" title={`${monthLabel(p.m)}: in ${fmt(p.income)}, out ${fmt(p.spent)}`}>
+            <div class="ybar" title={moneyMask(`${monthLabel(p.m)}: in ${fmt(p.income)}, out ${fmt(p.spent)}`)}>
               <div class="bars"><i class="in" style={`height:${Math.round((p.income / maxBar) * 100)}%`} /><i class="out" style={`height:${Math.round((p.spent / maxBar) * 100)}%`} /></div>
               <span>{monthLabel(p.m).slice(0, 3)}</span>
             </div>
@@ -116,7 +117,7 @@ export function YearRecap({ data, year: y0 }) {
         {facts.length > 0 && <>
           <h2>Highlights</h2>
           <div class="rfacts">{facts.map(([icon, label, value, note]) => (
-            <div class="rfact"><span class="ico">{icon}</span><span class="col"><span class="lbl">{label}</span><b class={/\$/.test(value) ? 'money' : ''}>{value}</b>{note && <span class="note">{note}</span>}</span></div>
+            <div class="rfact"><span class="ico">{icon}</span><span class="col"><span class="lbl">{label}</span><b>{moneyText(value)}</b>{note && <span class="note">{moneyText(note)}</span>}</span></div>
           ))}</div>
         </>}
         <p class="muted rfoot">Made with Once Budget by RightToOwn · {new Date().toLocaleDateString()}</p>

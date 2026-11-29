@@ -5,6 +5,7 @@ import { fmt, monthLabel } from '../budget.js';
 import { streaks, goals, BADGES, earned, MONTHLY, earnedMonthly, monthlyCounts } from '../achievements.js';
 import { catIcon } from '../icons.jsx';
 import { Help } from './Info.jsx';
+import { moneyMask } from '../money.jsx';
 
 const day = iso => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const mon = m => new Date(m + '-15').toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
@@ -158,7 +159,7 @@ export function Glance({ data }) {
         <div class="glancechips">
           {chips.map(c => <a class="gchip" href="#/badges" title={c.title} aria-label={c.title}><span aria-hidden="true">{c.i}</span>{c.t}</a>)}
           {gl.map(g => (
-            <button type="button" class={'gchip goal' + (g.done ? ' done' : g.onTrack ? '' : ' behind')} title={goalMsg(g)} onClick={() => ui.toast(goalMsg(g), { plain: true })}>
+            <button type="button" class={'gchip goal' + (g.done ? ' done' : g.onTrack ? '' : ' behind')} title={moneyMask(goalMsg(g))} onClick={() => ui.toast(goalMsg(g), { plain: true })}>
               <span aria-hidden="true">{catIcon(data, g.c) || '🐷'}</span>{Math.round(g.pct * 100)}%
             </button>
           ))}
