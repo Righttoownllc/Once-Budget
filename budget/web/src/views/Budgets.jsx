@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { useUI, setPickerActive } from '../main.jsx';
 import { ask } from '../dialog.js';
 import { APP_VERSION, reloadApp } from '../store.js';
+import { linkedServerBudgets } from '../binding.js';
 import { listBudgets, createBudget, switchBudget, renameBudget, deleteBudget, isNative, isLocal, hasServerBudgets, serverBudgets, createServerBudget, hasPutOnline, linkServer, setPendingAction } from '../platform.js';
 
 /**
@@ -102,9 +103,8 @@ export function Budgets() {
     catch (e) { ui.toast(e.message); }
   };
 
-  // Server budgets already on this phone: connected phone budgets remember which one they sync with
-  // (an unlinked connected budget syncs with your main server budget).
-  const linked = new Set((state?.list || []).filter(b => b.mode === 'server').map(b => b.serverBudget || onServer?.main));
+  // Server budgets already on this phone: connected phone budgets remember which one they sync with.
+  const linked = linkedServerBudgets(state?.list, onServer?.main);
   const addable = onServer ? onServer.list.filter(b => !linked.has(b.id)) : [];
 
   return (

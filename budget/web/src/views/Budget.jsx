@@ -28,6 +28,9 @@ import { Select } from './Pick.jsx';
 const SORT_KEY = 'budget.catSort';
 const loadSort = () => { try { const s = localStorage.getItem(SORT_KEY); return s === 'spent' || s === 'groups' || s === 'needs' ? s : 'remaining'; } catch { return 'remaining'; } };
 const spentOf = r => -Math.min(0, r.activity);
+// The group rename box's size (characters): the name plus room to type, at least the old box's width.
+// The browser sizes a box by a wide average character, so 0.8 per letter is about the name's real width.
+const grpSize = name => Math.max(16, Math.ceil(String(name || '').length * 0.8) + 2);
 
 export function Budget({ data }) {
   const view = 'list';   // categories are always a list (the Tiles view was removed in 1.49)
@@ -444,7 +447,7 @@ export function Budget({ data }) {
         const hidden = all.length - used.length;
         return (
           <div class="card">
-            <div class="row between">
+            <div class="row between grphead">
               <span class="eyebrow">{sort === 'spent' ? 'Most spent first' : 'Lowest remaining first'} <Help k="categories" /></span>
               <span class="eyebrow money">{fmt(v.totals.available)} left</span>
             </div>
@@ -459,11 +462,11 @@ export function Budget({ data }) {
 
       {sort === 'groups' && v.groups.map(g => (
         <div class="card" key={g.id}>
-          <div class="row between">
+          <div class={'row between grphead' + (renamingGroup === g.id ? ' grprename' : '')}>
             <span class="eyebrow">{renamingGroup === g.id
               ? <form style="display:inline" onSubmit={e => { e.preventDefault(); e.target.n.blur(); }}>
                   {/* Saved once, when the box loses focus (Enter just leaves the box); Escape cancels. */}
-                  <input name="n" class="grpname" defaultValue={g.name} autoFocus aria-label="Group name"
+                  <input name="n" class="grpname" defaultValue={g.name} autoFocus aria-label="Group name" size={grpSize(g.name)} onInput={e => { e.target.size = grpSize(e.target.value); }}
                     onBlur={async e => { const n = e.target.value.trim(), cancel = e.target.dataset.cancel; setRenamingGroup(null); const grp = data.groups.find(x => x.id === g.id); if (!cancel && n && n !== grp.name) { await put('category_groups', { ...grp, name: n }); ui.toast(`Renamed group to ${n}`); } }}
                     onKeyDown={e => { if (e.key === 'Escape') { e.target.dataset.cancel = '1'; e.target.blur(); } }} />
                 </form>
@@ -529,7 +532,9 @@ function DueRow({ s, data }) {
   );
 }
 
-const ColHeads = () => <div class="ccols"><span>Category</span><span>Assigned</span><span>Spent</span><span>Available</span></div>;
+// The column labels, laid out like a row (app.css): "Category" sits in an inner span so only the shared
+// minimum sizes it, and the three amount labels are one unit like a row's amounts.
+const ColHeads = () => <div class="ccols"><span class="cn"><span>Category</span></span><span class="amts"><span class="arow"><span>Assigned</span><span>Spent</span><span>Available</span></span></span></div>;
 
 function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked, onToggle, rta, ui, data, closed, inline = false }) {
   const [merging, setMerging] = useState(false);
@@ -634,9 +639,11 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
     <div class={'cat ' + view + (open ? ' open' : '') + (picked ? ' picked' : '') + (pour ? ' pour' : '')} id={'cat-' + c.id}>
         <div class="crow" onClick={onToggle}>
           <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
-          <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
-          <Roll class={'s money ' + (over ? 'neg' : '') + (long(spent) ? ' long' : '')} value={spent} />
-          <span><Roll class={'av money ' + avCls + (long(c.available) ? ' long' : '')} value={c.available} /></span>
+          <span class="amts"><span class="arow">
+            <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
+            <Roll class={'s money ' + (over ? 'neg' : '') + (long(spent) ? ' long' : '')} value={spent} />
+            <span><Roll class={'av money ' + avCls + (long(c.available) ? ' long' : '')} value={c.available} /></span>
+          </span></span>
           <div class={'thin ' + (over ? 'over' : '')}><i style={`width:${over ? 100 : pct}%`} /></div>
         </div>
       {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{extra}</div>}
@@ -1086,7 +1093,7 @@ function BudgetSearch({ view, data, q, v, month, rta, openCat, setOpenCat, ui })
       <span class="eyebrow">{n} categor{n === 1 ? 'y' : 'ies'}</span>
       {groups.map(g => (
         <div class="card" key={g.id}>
-          <div class="row between"><span class="eyebrow">{g.name}</span><span class="eyebrow money">{fmt(g.rows.reduce((s, r) => s + r.available, 0))} left</span></div>
+          <div class="row between grphead"><span class="eyebrow">{g.name}</span><span class="eyebrow money">{fmt(g.rows.reduce((s, r) => s + r.available, 0))} left</span></div>
           {view === 'list' && <ColHeads />}
           <div class="clist">
             {g.rows.map(c => <CategoryRow key={c.id} view={view} c={c} month={month} open={openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={rta} ui={ui} data={data} />)}

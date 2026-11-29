@@ -3,6 +3,10 @@
 // anything newer from the server. The UI never waits on the network.
 import Dexie from 'dexie';
 import { apiFetch, isLocal, isNative, haptic as deviceHaptic, budgetDbName, webServerBudget, switchBudget } from './platform.js';
+import * as P from './platform.js';   // the server-budget binding below (v1.73.5)
+import { missingBudgetText, conflictsText } from './synccard.js';
+import { BOUND_META, MOVED_META, sameBudget, pinMismatchText, mainMovedText, browserMovedText } from './binding.js';
+import { syncRetry, RETRY_FIRST } from './syncretry.js';
 
 /**
  * Reload the app on purpose (after a restore, reset, budget switch…). Skips the browser's own
@@ -453,9 +457,12 @@ export async function bootstrapIfEmpty() {
   if (isLocal()) return seedLocalIfNew();
   const cursor = await getMeta('cursor');
   if (cursor !== undefined) return sync();
+  if (!(await bindServerBudget())) { notify(); return; }   // download from exactly the budget this copy is bound to
   const r = await apiFetch('/api/bootstrap');
   if (r.status === 404 && webServerBudget()) return switchBudget('main');   // that budget was deleted on the server
+  if (r.status === 404 && P.webBoundBudget?.()) { await followMain(); notify(); return; }
   if (r.status === 401) { syncState.needsLogin = true; syncState.lastError = 'Not signed in'; notify(); return; }
+  if (r.status === 404) { syncState.needsLogin = false; syncState.lastError = missingBudgetText(isNative); notify(); return; }
   if (!r.ok) throw new Error('bootstrap failed: ' + r.status);
   syncState.needsLogin = false;
   const { cursor: c, data, version, role, actor, epoch } = await r.json();
@@ -470,17 +477,165 @@ export async function bootstrapIfEmpty() {
   notify();
 }
 
+// --- which server budget this copy belongs to (v1.73.5) ----------------------
+// A request without a budget header is answered for the person's main budget as it is *now*; if that
+// one is deleted (or unshared) the server moves them to another and would take this copy's changes
+// into it. So before anything is sent or downloaded, this copy is bound to one server budget id
+// (meta BOUND_META): the app pins it in the shell (X-Budget), the browser sends it itself. A deleted
+// budget then answers 404, and nothing goes anywhere else. (Looked up through the module object: a
+// platform without these, such as an older stand-in, just skips the binding.)
+const canBind = () => typeof P.currentServerBudget === 'function';
+/** The id couldn't be learned (status from /api/me): the same reasons a sync gives. Always false. */
+function cantBind(status) {
+  if (status === 401) { syncState.needsLogin = true; syncState.lastError = 'Not signed in'; }
+  else if (status === 0) { syncState.unreachable = true; syncState.lastError = 'Server unreachable'; }
+  else if (status === 404) { syncState.needsLogin = false; syncState.lastError = missingBudgetText(isNative); }
+  else syncState.lastError = 'Server answered ' + status;
+  return false;
+}
+/**
+ * For a copy that doesn't know its server budget yet (from before v1.73.5): did it come from the budget
+ * the server answers for now? {verdict: 'same'|'different'|'unknown', boot} or {status} when the server
+ * didn't answer. Downloads that budget once (only these copies, only once).
+ */
+async function evidence() {
+  let r;
+  try { r = await apiFetch('/api/bootstrap', { anyBudget: true }); } catch { return { status: 0 }; }
+  if (!r.ok) return { status: r.status };
+  const boot = await r.json();
+  const local = {};
+  for (const t of TABLES) local[t] = await db[t].toArray();
+  const pending = new Set((await db.outbox.toArray()).map(o => o.tbl + ':' + o.row_id));
+  return { verdict: sameBudget(local, pending, await getMeta('epoch'), boot), boot };
+}
+// MOVED_META (binding.js), app: the main budget a copy was found not to come from (not checked again)
+/** Resolves true when this sync may go ahead; false when it mustn't (syncState says why). */
+async function bindServerBudget() {
+  if (!canBind()) return true;
+  const stored = await getMeta(BOUND_META);
+  if (isNative) {
+    if (!P.hasServerBudgets()) return true;   // bridge 4 and older: the app only knows your main budget
+    const pinned = await P.pinnedServerBudget();
+    if (pinned) {
+      if (stored && stored !== pinned) { syncState.lastError = pinMismatchText(); return false; }
+      if (!stored) await setMeta(BOUND_META, pinned);   // the shell has always sent it: the copy came from it
+      return true;
+    }
+    // Following your main budget (connected before v1.73.5, or to your main one): pin it now.
+    const cur = await P.currentServerBudget();
+    if (!cur.id) return cantBind(cur.status);
+    let target = stored;   // learned at an earlier sync: stay with it, even if your main one is another now
+    if (!target && (await getMeta('cursor')) !== undefined) {
+      if ((await getMeta(MOVED_META)) === cur.id) { syncState.lastError = mainMovedText(); return false; }
+      const ev = await evidence();
+      if (!ev.verdict) return cantBind(ev.status);
+      if (ev.verdict === 'different') { await setMeta(MOVED_META, cur.id); syncState.lastError = mainMovedText(); return false; }
+    }
+    target ||= cur.id;
+    try { await P.pinServerBudget(target); } catch {
+      // Couldn't save the pin: syncing on is safe only while your main budget is that one (checked just now).
+      if (target !== cur.id) { syncState.needsLogin = false; syncState.lastError = missingBudgetText(true); return false; }
+    }
+    if (target !== stored) await setMeta(BOUND_META, target);
+    return true;
+  }
+  // Browser. A budget picked by id has a database of its own, and every request names it.
+  const pick = P.webServerBudget();
+  if (pick) { if (stored !== pick) await setMeta(BOUND_META, pick); return true; }
+  if (stored) { P.setWebBound(stored); return true; }
+  const cur = await P.currentServerBudget();
+  if (!cur.id) return cantBind(cur.status);
+  if ((await getMeta('cursor')) !== undefined) {
+    const ev = await evidence();
+    if (!ev.verdict) return cantBind(ev.status);
+    if (ev.verdict === 'different') { await replaceCopy(cur.id); return false; }
+  }
+  P.setWebBound(cur.id);
+  await setMeta(BOUND_META, cur.id);
+  return true;
+}
+/**
+ * Browser: the server budget this copy is bound to answered 404. The browser follows your main budget
+ * (it is the server's own page), so take the one the server answers for now, but as a fresh download:
+ * never by sending the old copy's changes into it.
+ */
+async function followMain() {
+  const was = P.webBoundBudget();
+  const stored = await getMeta(BOUND_META);
+  if (stored && stored !== was) { P.setWebBound(stored); return; }   // another tab already moved this copy
+  const cur = await P.currentServerBudget();
+  if (!cur.id) return cantBind(cur.status);
+  if (cur.id === was) { syncState.needsLogin = false; syncState.lastError = missingBudgetText(false); return; }
+  await replaceCopy(cur.id);
+}
+/** Browser: drop this copy (and its unsynced changes) and download server budget `id` instead. */
+async function replaceCopy(id) {
+  const dropped = new Set((await db.outbox.toArray()).map(o => o.tbl + ':' + o.row_id)).size;
+  await db.transaction('rw', TABLES.map(t => db[t]).concat(db.outbox, db.meta, db.history), async () => {
+    for (const t of TABLES) await db[t].clear();
+    await db.outbox.clear();
+    await db.history.clear();   // Undo can't refer to rows from the old copy
+    for (const k of ['cursor', 'epoch', MOVED_META]) await db.meta.delete(k);
+    await setMeta(BOUND_META, id);
+  });
+  P.setWebBound(id);
+  const name = await apiFetch('/api/budgets').then(r => (r.ok ? r.json() : null)).then(j => j?.list?.find(b => b.id === id)?.name || '').catch(() => '');
+  await bootstrapIfEmpty();
+  dispatchEvent(new CustomEvent('budget:moved', { detail: browserMovedText(dropped, name) }));
+}
+
 let syncPromise = null;
+// Automatic syncs back off while they fail (syncretry.js). triedSeq: the newest outbox entry when the
+// last sync started, so a change made since then still goes up quickly.
+const retry = syncRetry();
+let triedSeq = null;
+const lastOutboxSeq = () => db.outbox.orderBy('seq').last().then(o => o?.seq ?? 0).catch(() => 0);
+/** Automatic retries start over (new server settings; Sync now and coming online do it through sync()). */
+export function resetSyncBackoff() { retry.reset(); }
+/** For tests and the Sync card: failures in a row, and ms until the next automatic sync may go. */
+export const syncBackoff = () => ({ fails: retry.fails, wait: retry.wait() });
+/** Sync now (a tap, coming online, after signing in or connecting): goes at once, and retries start over. */
 export function sync() {
+  retry.reset();
+  return runSync();
+}
+function runSync() {
   if (syncPromise) return syncPromise;
-  syncPromise = doSync().finally(() => { syncPromise = null; notify(); });
+  syncPromise = (async () => {
+    const running = doSync();   // started at once, as before (Disconnect relies on a sync under way keeping its pin)
+    const seq = lastOutboxSeq();
+    await running;
+    triedSeq = await seq;
+    if (isLocal() || !navigator.onLine) return;   // nothing was tried
+    if (syncState.lastError) retry.failed(); else retry.reset();
+  })().finally(() => { syncPromise = null; notify(); });
   return syncPromise;
+}
+let retryTimer;
+/**
+ * The timed syncs: 1.5 s after a change (or a sync) while changes wait, and every minute (poll). A
+ * change made since the last try goes up then, as before; otherwise, while syncs fail, they wait for
+ * the retry schedule instead of trying again every 1.5 s.
+ */
+export async function autoSync({ poll = false } = {}) {
+  if (syncPromise) return;
+  if (!poll) {
+    const n = await db.outbox.count();
+    syncState.pending = n;
+    if (!n) return;
+    if ((await lastOutboxSeq()) !== triedSeq) return runSync();
+  }
+  if (retry.due()) return runSync();
+  if (poll) return;   // the minute's poll just skips a turn
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => autoSync().catch(() => {}), retry.wait());
 }
 
 async function doSync() {
   if (isLocal() || !navigator.onLine) return;
   syncState.busy = true; notify();
   try {
+    if (!(await bindServerBudget())) return;   // before anything is sent: see bindServerBudget
     const out = await db.outbox.toArray();
     const changes = Object.fromEntries(TABLES.map(t => [t, []]));
     const seen = new Set();
@@ -502,7 +657,8 @@ async function doSync() {
     if (r.status === 401) { syncState.lastError = 'Not signed in'; syncState.needsLogin = true; return; }
     syncState.needsLogin = false;   // anything but 401 (a 404 too) means the server accepted this device
     if (r.status === 404 && webServerBudget()) { switchBudget('main'); return; }
-    if (r.status === 404) { syncState.lastError = "Your server doesn't have this budget for you any more: it was deleted, or its owner stopped sharing it. Everything stays on this phone."; return; }
+    if (r.status === 404 && P.webBoundBudget?.()) { await followMain(); return; }   // browser: your main budget was deleted
+    if (r.status === 404) { syncState.lastError = missingBudgetText(isNative); return; }
     if (r.status === 503) { try { const j = await r.json(); syncState.lastError = j.message || 'Server setup incomplete'; } catch { syncState.lastError = 'Server setup incomplete'; } return; }
     if (!r.ok) throw new Error('sync ' + r.status);
     const res = await r.json();
@@ -511,9 +667,13 @@ async function doSync() {
     // predates such markers: rows deleted that way never reach a device as changes, so download the
     // budget again rather than keep what the server no longer has. (This device's changes went up
     // in this same request, so nothing is lost.)
+    // Not when the server refused some of what was just sent (ids that belong to another of its
+    // budgets): downloading again would take those rows off this device with no trace. Then the copy
+    // stays as it is, takes the server's marker, and the conflicts are explained below.
     if (res.epoch != null) {
       const mine = await getMeta('epoch');
-      if (mine !== res.epoch) {
+      if (mine !== res.epoch && res.conflicts > 0) await setMeta('epoch', res.epoch);
+      else if (mine !== res.epoch) {
         const sent = out.length ? out[out.length - 1].seq : 0;
         await db.transaction('rw', TABLES.map(t => db[t]).concat(db.outbox, db.meta, db.history), async () => {
           for (const t of TABLES) await db[t].clear();
@@ -527,7 +687,12 @@ async function doSync() {
       }
     }
     // Rows the server refused because their id belongs to another budget on it (never moved across).
-    if (res.conflicts) syncState.conflicts = (syncState.conflicts || 0) + res.conflicts;
+    // They stay on this device (their outbox entries go: sent again they'd be refused again), and the
+    // person is told what happened and how to send them as new copies (synccard.js conflictsText).
+    if (res.conflicts) {
+      syncState.conflicts = (syncState.conflicts || 0) + res.conflicts;
+      dispatchEvent(new CustomEvent('budget:conflicts', { detail: conflictsText(res.conflicts, isNative) }));
+    }
     setAccess(res.role, res.actor);
     const refused = Object.entries(res.refused || {}).filter(([, ids]) => ids.length);
     await db.transaction('rw', TABLES.map(t => db[t]).concat(db.outbox, db.meta), async () => {
@@ -574,8 +739,13 @@ async function doSync() {
   }
 }
 
-// Push shortly after each local write, and poll while open.
+// Push shortly after each local write, and poll while open (both wait while syncs fail: autoSync).
 let t;
-subscribe(() => { clearTimeout(t); t = setTimeout(() => db.outbox.count().then(n => { syncState.pending = n; if (n) sync(); }), 1500); });
+const soon = () => { clearTimeout(t); t = setTimeout(() => autoSync().catch(() => {}), RETRY_FIRST); };
+subscribe(soon);
 db.outbox.count().then(n => { syncState.pending = n; });
-setInterval(sync, 60_000);
+setInterval(() => autoSync({ poll: true }).catch(() => {}), 60_000);
+// Back on the screen, or the server's addresses, pairing or key changed (Settings sends budget:uiinfo):
+// whatever held syncs back may be fixed, so start over.
+addEventListener('budget:uiinfo', () => { if (retry.fails) { retry.reset(); soon(); } });
+if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', () => { if (!document.hidden && retry.fails) sync(); });

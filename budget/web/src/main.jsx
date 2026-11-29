@@ -1,3 +1,4 @@
+import './theme.js';   // first: the page's theme (data-theme on <html>) before anything renders
 import { render, createContext } from 'preact';
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import '@fontsource/inter/400.css';
@@ -533,8 +534,12 @@ function App() {
   useEffect(() => {
     const f = e => showToast(e.detail, { plain: true });
     const quiet = e => { if (e.reason?.limited) e.preventDefault(); };   // already explained by the toast above
-    addEventListener('budget:limited', f); addEventListener('unhandledrejection', quiet);
-    return () => { removeEventListener('budget:limited', f); removeEventListener('unhandledrejection', quiet); };
+    // The browser's main budget on the server was deleted and it now shows the next one (store.js followMain).
+    const moved = e => { tell(e.detail, { title: 'Your main budget changed' }); };
+    // A sync where the server refused rows whose ids belong to another budget on it (store.js doSync).
+    const conflicts = e => { tell(e.detail, { title: "Some changes weren't uploaded" }); };
+    addEventListener('budget:limited', f); addEventListener('unhandledrejection', quiet); addEventListener('budget:moved', moved); addEventListener('budget:conflicts', conflicts);
+    return () => { removeEventListener('budget:limited', f); removeEventListener('unhandledrejection', quiet); removeEventListener('budget:moved', moved); removeEventListener('budget:conflicts', conflicts); };
   }, []);
   const showToast = (msg, opts = {}) => {
     const id = Date.now();

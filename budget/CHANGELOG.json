@@ -1,5 +1,40 @@
 [
   {
+    "version": "1.73.6",
+    "date": "2026-11-28",
+    "changes": [
+      "AMOLED and every other theme now colour the status bar at the top too (needs this app version)",
+      "A theme you pick (Light, Dark or AMOLED) is used from the first moment the app opens, even when it differs from the phone's setting",
+      "Update ready no longer needs the app closed and reopened afterwards, and keeps you on the same page",
+      "The navigation bar no longer changes colour a moment before the page, and never stays dimmed after a dialog"
+    ]
+  },
+  {
+    "version": "1.73.5",
+    "date": "2026-11-28",
+    "changes": [
+      "Each phone budget now stays tied to the one budget on your server it syncs with. If that budget is deleted on the server, the phone keeps everything and says so, instead of quietly syncing with another budget",
+      "Sync & server has \"Connect to another budget on this server\" when the server no longer has this budget: pick another one, and choose whether this phone's changes are merged, uploaded or kept in a safety copy",
+      "Disconnect keeps changes you haven't sent yet; when you connect again you choose what happens to them",
+      "Uploading this phone's budget into a different budget on your server works (before, the phone could end up looking empty); if the server can't take some changes, the phone keeps them and tells you",
+      "In the browser, if your main budget changes on the server, the browser says so and shows the new one",
+      "When the server can't be reached, the app tries again less and less often (up to every 5 minutes) instead of every second and a half; Sync now or opening the app tries at once"
+    ]
+  },
+  {
+    "version": "1.73.4",
+    "date": "2026-11-28",
+    "changes": [
+      "Theme picker in Settings › General › Appearance: Follow system, Light, Dark or AMOLED (pure black). It's saved on this device, applies at once, and the phone's navigation bar follows it",
+      "Dark and AMOLED: the + button and Save have dark text on green, which is easier to read",
+      "Budget table with large text: category names show in full on their own line and the amounts stay inside the card",
+      "Quick add with large text: a long category name wraps instead of being cut off",
+      "Renaming a group shows the whole name",
+      "Sync & server explains when your server no longer has this budget, even right after the app starts",
+      "No app update needed: this arrives through Update ready from your server (close and reopen the app once after updating)"
+    ]
+  },
+  {
     "version": "1.73.3",
     "date": "2026-11-28",
     "changes": [

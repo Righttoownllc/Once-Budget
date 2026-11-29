@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 
 const platform = `const S = globalThis.__lt;
   export const hasUiTheme = () => S.bridge >= 15;
+  export const hasUiThemeTop = () => S.bridge >= 16;
   export const setUiTheme = (dark, background) => { S.calls.push({ dark: !!dark, background }); return Promise.resolve({ ok: true }); };`;
 const hooks = `export async function resolve(spec, ctx, next) {
   if (spec === './platform.js' && ctx.parentURL?.includes('/src/navtheme.js')) return { url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(platform)} + '\\n// ' + (ctx.parentURL.split('?')[1] || '')), shortCircuit: true };
@@ -49,6 +50,46 @@ test('learned cards: flex-wrap by content, no em container query', () => {
   assert.match(sel, /max-width:\s*100%/);
   assert.match(sel, /flex:\s*1\s+1\s+auto/, 'the account keeps its whole name\'s width, up to the row');
   assert.match(rules('.cardrow > .selectbtn .pv'), /overflow-wrap:\s*break-word/, 'wraps at spaces, not letter by letter');
+});
+
+// v1.73.4: Quick add's category showed "Choose a c…" beside Split at font scale 2.0.
+test("Quick add category: the label wraps beside Category and Split instead of being cut", () => {
+  const span = rules('.sheet.addsheet button.catbtn span:first-child');
+  assert.match(span, /white-space:\s*normal/);
+  assert.match(span, /overflow-wrap:\s*anywhere/, 'a word wider than the room still fits');
+  assert.match(rules('button.catbtn'), /flex:\s*1 1 0/, 'the button keeps its place between the label and Split (no line of its own)');
+  const qa = readFileSync(new URL('../src/views/QuickAdd.jsx', import.meta.url), 'utf8');
+  assert.match(qa, /<div class="field big">\s*<span class="lbl">Category<\/span>\s*<CatInput[\s\S]*?>Split<\/button>}\s*<\/div>/, 'Split stays in the category field');
+});
+
+// v1.73.4: the group rename box was 12em (156px) wide, showing one word of a long name at font scale 2.0.
+test('group rename: sized by its characters (size), not em', () => {
+  const g = rules('input.grpname');
+  assert.doesNotMatch(g, /width:\s*\d+(\.\d+)?(em|rem|ch)\b/);
+  assert.match(g, /width:\s*auto/);
+  assert.match(g, /max-width:\s*100%/);
+  const b = readFileSync(new URL('../src/views/Budget.jsx', import.meta.url), 'utf8');
+  assert.match(b, /class="grpname"[^>]*size=\{grpSize\(g\.name\)\}/);
+  assert.match(b, /onInput=\{e => \{ e\.target\.size = grpSize\(e\.target\.value\); \}\}/, 'grows as you type');
+  const grpSize = eval(b.match(/const grpSize = (name => [^;]+);/)[1]);
+  assert.equal(grpSize('Bills'), 16, 'the old width at least');
+  assert.equal(grpSize('Household and Family Essentials'), 27);
+  assert.equal(grpSize(undefined), 16);
+  assert.ok(grpSize('x'.repeat(60)) > grpSize('x'.repeat(40)), 'grows with the name');
+  // While renaming, the "… left" amount may take a line of its own so the box can use the whole row.
+  assert.match(b, /class=\{'row between grphead' \+ \(renamingGroup === g\.id \? ' grprename' : ''\)\}/);
+  assert.match(rules('.row.grprename'), /flex-wrap:\s*wrap/);
+  assert.match(rules('.row.grprename > .eyebrow:first-child'), /max-width:\s*100%/);
+});
+
+// Checked at font scale 2.0 on an emulator and left alone: these em sizes are minimums or flex bases that
+// content overrides, so nothing clips (the date column grows past 5.3em; the rows wrap by content).
+test('Cover sheet rows: em minimums/bases stay overridable by content', () => {
+  assert.match(rules('.tlrow'), /flex-wrap:\s*wrap/);
+  assert.match(rules('.srow'), /flex-wrap:\s*wrap/);
+  assert.match(rules('.tlrow .when'), /flex:\s*0 0 auto/, 'the date column is its content\'s width, 5.3em only a minimum');
+  assert.match(rules('.coversheet .coverlast .coverpick'), /flex-wrap:\s*wrap/);
+  assert.match(rules('.tlrow .act'), /max-width:\s*100%/);
 });
 
 // ---- 2. ui.theme under a dialog --------------------------------------------------------------------------

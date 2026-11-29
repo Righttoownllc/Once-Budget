@@ -26,6 +26,7 @@ const stubs = {
     export const hasDismissedList = () => BRIDGE_VERSION >= 15;
     export const dismissedCaptures = () => (hasDismissedList() ? callNative('captures.dismissed').then(r => (Array.isArray(r?.ids) ? r.ids.map(String) : [])) : Promise.resolve([]));
     export const hasUiTheme = () => BRIDGE_VERSION >= 15;
+    export const hasUiThemeTop = () => BRIDGE_VERSION >= 16;
     export const setUiTheme = (dark, background) => (hasUiTheme() ? callNative('ui.theme', { dark: !!dark, background }) : Promise.resolve(null));`,
   'features.js': `export const applyRules = () => ({ rule: null }); export const ruleKey = s => (s || '').toLowerCase(); export const getDefaultAccount = () => null;`,
   'budget.js': `export const payeeMemory = () => ({}); export const monthView = () => ({ groups: [] }); export const ym = () => '2026-11'; export const fmt = String;`,

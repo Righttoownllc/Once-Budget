@@ -28,6 +28,38 @@ export const hasServerBudgets = () => !N || BRIDGE_VERSION >= 5;
 /** The server budget requests should go to (browser only; the app's shell adds its own header). */
 export const webServerBudget = () => (N ? null : webPick());
 
+// ---- the one server budget behind this budget's data (v1.73.5) ---------------------
+// A request without a budget header goes to whatever is the person's main budget on the server *now*
+// (auth.js pick()). If that budget is deleted (or unshared) the server quietly answers for the next one,
+// and a copy downloaded from the old one must never sync into it. So every copy is bound to one id:
+// store.js keeps it in the budget's database (meta "serverBudget"), the app pins it in the shell
+// (server.set serverBudget, sent as X-Budget), and the browser sends it with every request.
+let webBound = null;
+/** Browser, your main budget: the server budget its cached copy belongs to (sent as x-budget). */
+export const setWebBound = id => { webBound = id ? String(id) : null; };
+export const webBoundBudget = () => (N ? null : webBound);
+/**
+ * Which budget the server answers for right now, from /api/me's `budget`: {id, status}. id is null when
+ * the answer names none (status 401 signed out, 404 no such budget, 0 unreachable, …).
+ */
+export const currentServerBudget = () => apiFetch('/api/me', { anyBudget: true }).then(async r => {
+  const j = await r.json().catch(() => null);
+  return { id: r.ok && meFromBody(j) && typeof j.budget === 'string' && j.budget ? j.budget : null, status: r.status };
+}, () => ({ id: null, status: 0 }));
+/** App (bridge 5+): the server budget this phone budget is pinned to, '' when it follows your main one. */
+export const pinnedServerBudget = () => (N && hasServerBudgets() ? callNative('server.get').then(c => String(c?.serverBudget || '')) : Promise.resolve(''));
+/**
+ * server.set arguments that change only which server budget this phone budget syncs with. server.set
+ * always rewrites the home and away addresses and the service-token id (a missing one is cleared), so
+ * they go back exactly as server.get reported them; the secret is left out, which keeps it.
+ */
+export const pinArgs = (cfg, id) => ({ home: cfg?.home || '', away: cfg?.away || '', cfClientId: cfg?.cfClientId || '', serverBudget: String(id) });
+const setPin = async id => { await callNative('server.set', pinArgs(await callNative('server.get'), id)); return true; };
+/** Pin this phone budget to server budget `id` (bridge 5+; the shell sends it as X-Budget from now on). */
+export const pinServerBudget = id => (N && hasServerBudgets() && id ? setPin(id) : Promise.resolve(false));
+/** Only while connecting (offline mode, nothing syncs): forget an old pin, so the server answers for your main budget. */
+export const clearServerBudgetPin = () => (N && hasServerBudgets() ? setPin('') : Promise.resolve(false));
+
 const api = async (path, opts = {}) => {
   const r = await apiFetch(path, { ...opts, headers: { 'content-type': 'application/json', ...(opts.headers || {}) } });
   const j = await r.json().catch(() => ({}));
@@ -99,10 +131,15 @@ if (N) window.__nativeEvent = (name, json) => { let v = null; try { v = json ? J
 
 // ---- server API ------------------------------------------------------------------
 /** fetch() for /api/*. In the app the shell makes the request (it holds the server URL and sign-in). */
+/**
+ * opts.anyBudget (browser): leave out the budget header, so the server answers for your main budget as it
+ * is now (currentServerBudget). The app's shell always sends its own pinned budget, if any.
+ */
 export async function apiFetch(path, opts = {}) {
   if (!N) {
-    const hh = webPick();
-    return fetch(path, hh ? { ...opts, headers: { ...(opts.headers || {}), 'x-budget': hh } } : opts);
+    const { anyBudget, ...o } = opts;
+    const hh = anyBudget ? null : webPick() || webBound;
+    return fetch(path, hh ? { ...o, headers: { ...(o.headers || {}), 'x-budget': hh } } : o);
   }
   // Offline mode never syncs; the only calls made then are while connecting (Settings → Your own server).
   const r = await callNative('http', { method: opts.method || 'GET', path, body: opts.body ?? null, contentType: opts.headers?.['content-type'] || null });
@@ -487,10 +524,18 @@ export const hiddenTipState = st => {
   return st.hiddenSeen || allowed ? { hidden: !!st.hiddenSeen, allowed } : null;
 };
 
-// ---- system bars (bridge v15) -------------------------------------------------------
+// ---- system bars (bridge v15, v16) ----------------------------------------------------
 /** Bridge v15: the shell colours Android's navigation bar to match the page (dark or light icons). */
 export const hasUiTheme = () => BRIDGE_VERSION >= 15;
-/** Tells the shell the page's theme: dark, and the colour at the bottom of the screen (#rrggbb). Older apps: nothing. */
-export const setUiTheme = (dark, background) => (N && hasUiTheme()
-  ? callNative('ui.theme', { dark: !!dark, background })
+/** Bridge v16: ui.theme also takes top (the status-bar strip), forced and transient. */
+export const hasUiThemeTop = () => BRIDGE_VERSION >= 16;
+/**
+ * Tells the shell the page's theme: dark, and the colour at the bottom of the screen (#rrggbb). Bridge
+ * 16 also `more`'s top (#rrggbb, the top of the page), forced and transient (booleans), always all
+ * three; bridge 15 never gets them. Older apps: nothing.
+ */
+export const setUiTheme = (dark, background, more = {}) => (N && hasUiTheme()
+  ? callNative('ui.theme', hasUiThemeTop()
+    ? { dark: !!dark, background, top: more.top || background, forced: !!more.forced, transient: !!more.transient }
+    : { dark: !!dark, background })
   : Promise.resolve(null));

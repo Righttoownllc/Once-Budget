@@ -5,22 +5,29 @@
   --sheet-shadow: 0 -8px 30px rgba(0,0,0,.18);
   --cash: #0d9488; --cash-bg: #ccfbf1; --credit: #6d5bd0; --credit-bg: #ede9fe; --loan: #d97706; --loan-bg: #fef3c7;
   --rule: #f59e0b; --rule-bg: #fff7e6;
+  --on-pos: #fff;    /* text and icons on a --pos fill (+ button, Save, primary buttons): 4.5:1 on #2f855a */
+  --sel: #1b2a41;    /* the "selected" fill (chips, segmented buttons, picked rows): the header colour */
+  color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root { color-scheme: dark; }
-  :root { --bg: #0f172a; --card: #1e293b; --ink: #e2e8f0; --muted: #94a3b8; --line: #2b3a50; --chip: #273449;
-    --head: #0b1322; --pos: #4ade80; --neg: #f87171; --neg-bg: #4a1d1d; --pos-bg: #1f3d2c; --rec-bg: #1e3a5f; --rec-ink: #bfdbfe;
-    --cash: #2dd4bf; --cash-bg: #134e4a; --credit: #a78bfa; --credit-bg: #2e2657; --loan: #fbbf24; --loan-bg: #4a3510;
-    --rule: #fbbf24; --rule-bg: #3a2c0c; }
-}
+/* Themes: theme.js (and public/theme-boot.js, before the first paint) set <html data-theme="light|dark">
+   from Settings › General › Theme, following the system when that's "Follow system". Every dark rule in
+   this file hangs off :root[data-theme=dark]; none reads prefers-color-scheme, so a Light choice stays
+   light on a dark phone. AMOLED is dark plus data-amoled (its block is at the end of this file). */
+:root[data-theme=dark] { color-scheme: dark;
+  --bg: #0f172a; --card: #1e293b; --ink: #e2e8f0; --muted: #94a3b8; --line: #2b3a50; --chip: #273449;
+  --head: #0b1322; --pos: #4ade80; --neg: #f87171; --neg-bg: #4a1d1d; --pos-bg: #1f3d2c; --rec-bg: #1e3a5f; --rec-ink: #bfdbfe;
+  --cash: #2dd4bf; --cash-bg: #134e4a; --credit: #a78bfa; --credit-bg: #2e2657; --loan: #fbbf24; --loan-bg: #4a3510;
+  --rule: #fbbf24; --rule-bg: #3a2c0c;
+  --on-pos: #052e16;   /* dark text on the light green: white on #4ade80 is 1.7:1, this is 8.5:1 */
+  --sel: #0b1322; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { height: 100%; }
 body { margin: 0; min-height: 100%; }
 body { font: 15px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); overscroll-behavior-y: none; }
 button, input, select { font: inherit; color: inherit; }
 button { background: var(--chip); border: 0; border-radius: 10px; padding: 9px 14px; cursor: pointer; min-height: 40px; }
-button.primary { background: var(--pos); color: #fff; font-weight: 600; }
-button.dark { background: var(--head); color: #fff; font-weight: 600; }
+button.primary { background: var(--pos); color: var(--on-pos); font-weight: 600; }
+button.dark { background: var(--sel); color: var(--head-ink); font-weight: 600; }
 button.link { background: none; padding: 4px 6px; color: var(--pos); font-weight: 600; min-height: 0; }
 button.ghost { background: none; color: var(--muted); }
 button:disabled { opacity: .45; }
@@ -46,7 +53,7 @@ input.num { text-align: right; font-variant-numeric: tabular-nums; }
 .hdr .title { font-size: 17px; font-weight: 600; }
 .tabs { display: flex; gap: 22px; border-bottom: 2px solid rgba(255,255,255,.08); }
 .tabs a { padding: 12px 0; margin-bottom: -2px; color: var(--head-muted); text-decoration: none; font-weight: 500; border-bottom: 2px solid transparent; }
-.tabs a.on { color: #fff; font-weight: 600; border-bottom-color: var(--head-pos); }
+.tabs a.on { color: var(--head-ink); font-weight: 600; border-bottom-color: var(--head-pos); }
 .body { padding: 14px 14px calc(110px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; flex: 1; }
 .status { font-size: 12px; color: var(--head-muted); background: none; min-height: 0; padding: 4px 8px; }
 .status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -73,7 +80,7 @@ input.num { text-align: right; font-variant-numeric: tabular-nums; }
 .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: 0 0 auto; padding: 8px 13px; border-radius: 999px; background: var(--chip); font-size: 13px; font-weight: 500; border: 0; min-height: 36px; white-space: nowrap; }
-.chip.on { background: var(--head); color: #fff; font-weight: 600; }
+.chip.on { background: var(--sel); color: var(--head-ink); font-weight: 600; }
 .daylbl { font-size: 12px; font-weight: 600; color: var(--muted); padding: 12px 2px 2px; }
 .txrow { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
 .txrow.rec { opacity: .6; }
@@ -81,7 +88,7 @@ input.num { text-align: right; font-variant-numeric: tabular-nums; }
 .txrow .main .p { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .txrow .main .s { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clr { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 15px; border: 2px solid #cfd5de; background: var(--card); padding: 0; min-height: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; }
-.clr.c1 { background: var(--pos); border-color: var(--pos); color: #fff; }
+.clr.c1 { background: var(--pos); border-color: var(--pos); color: var(--on-pos); }
 .clr.c2 { background: var(--rec-bg); border-color: var(--rec-bg); color: var(--rec-ink); font-size: 12px; }
 
 /* ---- accounts list ---------------------------------------------------- */
@@ -89,13 +96,13 @@ input.num { text-align: right; font-variant-numeric: tabular-nums; }
 .acct:first-of-type { border-top: 0; }
 
 /* ---- FAB & sheet ------------------------------------------------------- */
-.fab { position: fixed; right: 18px; bottom: calc(26px + env(safe-area-inset-bottom)); width: 62px; height: 62px; border-radius: 31px; background: var(--pos); color: #fff; font-size: 34px; font-weight: 300; padding: 0; box-shadow: 0 8px 20px rgba(47,133,90,.35); z-index: 20; }
+.fab { position: fixed; right: 18px; bottom: calc(26px + env(safe-area-inset-bottom)); width: 62px; height: 62px; border-radius: 31px; background: var(--pos); color: var(--on-pos); font-size: 34px; font-weight: 300; padding: 0; box-shadow: 0 8px 20px rgba(47,133,90,.35); z-index: 20; }
 .scrim { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 30; display: flex; align-items: flex-end; justify-content: center; }
 .sheet { width: 100%; max-width: 720px; background: var(--card); border-radius: 22px 22px 0 0; padding: 10px 14px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; box-shadow: var(--sheet-shadow); max-height: 94vh; overflow-y: auto; }
 .handle { width: 40px; height: 4px; border-radius: 2px; background: #d1d5db; align-self: center; }
 .seg { display: flex; background: var(--chip); border-radius: 12px; padding: 3px; }
 .seg button { flex: 1; background: none; border-radius: 10px; padding: 8px 6px; font-size: 13px; font-weight: 500; color: var(--muted); min-height: 36px; }
-.seg button.on { background: var(--head); color: #fff; font-weight: 600; }
+.seg button.on { background: var(--sel); color: var(--head-ink); font-weight: 600; }
 .amt { text-align: center; font-size: 44px; font-weight: 700; letter-spacing: -.02em; padding: 4px 0; }
 .amt .cents { color: #9ca3af; }
 .field { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; }
@@ -109,7 +116,7 @@ input[type=date] { color-scheme: inherit; }
 .pad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .pad button { height: 52px; border-radius: 12px; background: var(--bg); font-size: 22px; font-weight: 500; padding: 0; }
 .pad button.fn { background: var(--chip); font-size: 18px; }
-.pad button.save { grid-column: span 2; background: var(--pos); color: #fff; font-size: 16px; font-weight: 600; }
+.pad button.save { grid-column: span 2; background: var(--pos); color: var(--on-pos); font-size: 16px; font-weight: 600; }
 .suggest { margin-left: auto; font-size: 12px; color: var(--pos); font-weight: 600; white-space: nowrap; }
 .form { display: flex; flex-direction: column; gap: 10px; }
 .form label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
@@ -123,7 +130,7 @@ input[type=date] { color-scheme: inherit; }
 .mcheck .ln.tot { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; font-weight: 600; }
 .warn { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--neg-bg); color: var(--neg); font-size: 13px; font-weight: 600; cursor: pointer; }
 .warn.amber { background: #fef3c7; color: #92400e; }
-@media (prefers-color-scheme: dark) { .warn.amber { background: #4a3a10; color: #fcd34d; } }
+:root[data-theme=dark] .warn.amber { background: #4a3a10; color: #fcd34d; }
 .due { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
 .due:first-of-type { border-top: 0; }
 .due .main { flex: 1; min-width: 0; }
@@ -226,7 +233,7 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .picklist { max-height: 36vh; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: 12px; padding: 6px; }
 .pick { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: none; text-align: left; padding: 8px 10px; min-height: 40px; border-radius: 8px; }
 .pick:hover { background: var(--chip); }
-.pick.on { background: var(--head); color: #fff; } .pick.on .head { color: var(--head-muted); }
+.pick.on { background: var(--sel); color: var(--head-ink); } .pick.on .head { color: var(--head-muted); }
 
 /* ---- searchable category input --------------------------------------------- */
 .catin { position: relative; min-width: 0; }
@@ -310,7 +317,7 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .capbar .head { color: inherit; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .capbar button.ghost { color: inherit; min-height: 32px; padding: 4px 10px; }
 .banner.warn { background: #fef3c7; color: #92400e; }
-@media (prefers-color-scheme: dark) { .banner.warn { background: #3d2e0b; color: #fcd34d; } }
+:root[data-theme=dark] .banner.warn { background: #3d2e0b; color: #fcd34d; }
 /* Printable monthly report (#/report) */
 .report { min-height: 100vh; background: var(--bg); }
 .report-bar button, .nowrap { white-space: nowrap; }
@@ -342,12 +349,40 @@ html.modal-open, body.modal-open { overflow: hidden; }
 #privacy p { margin: 4px 0; font-size: 14px; }
 /* Budget tab: category views (list = columns, tiles = rings). Chosen per device. */
 .viewseg { margin: 0 14px; } .viewseg button { flex: 1; }
-.ccols, .crow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(68px, max-content) minmax(84px, max-content) minmax(88px, max-content); gap: 4px; column-gap: 6px; align-items: center; }
+/* Category table (header .ccols and each row .crow): the name, then the three amounts (Assigned,
+   Spent, Available) as one unit (.amts). One line while the name keeps room for a few letters beside
+   the amounts; when it doesn't (large text, a narrow screen, big amounts) the name takes its own line
+   and the amounts the line under it. Decided by content, not by em sizes or breakpoints: Android's
+   font size reaches the WebView as text zoom, which grows text but not em/px lengths. So the amounts'
+   minimum is a line of hidden sample text (the .amts::before "ghost", about the old columns' 69+84+88px
+   at normal text) that grows with the text like the amounts do, and the name's minimum is a ghost of
+   about six characters (the name's own text doesn't count: contain: inline-size, so a long name is cut
+   with "…" beside the amounts rather than pushing them). The header uses the same ghosts in the same
+   fonts, so it wraps exactly when the rows do. The ghost sets the unit's preferred width only (never
+   wider than the row: at 2.0 it would be); inside, the three columns start a little under the old
+   68/84/88px and share the rest of the ghost's width equally, so at normal text they sit where they always
+   did (and font rounding can't push one onto a line of its own); at large text the amounts are wider
+   and the unit may wrap once more (Available under the others) rather than run off the card. */
+.ccols, .crow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.crow > .n, .ccols > .cn { flex: 1000 1 0; min-width: min-content; }
+.crow > .amts, .ccols > .amts { display: block; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow: visible; }
+.crow .arow, .ccols .arow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; overflow: visible; }
+.crow .arow > *, .ccols .arow > * { flex: 1 0 66px; min-width: min-content; text-align: right; white-space: nowrap; overflow: visible; }
+.crow .arow > :nth-child(2), .ccols .arow > :nth-child(2) { flex-basis: 82px; }
+.crow .arow > :nth-child(3), .ccols .arow > :nth-child(3) { flex-basis: 86px; }
+.crow > .n::before, .ccols > .cn::before, .crow > .amts::before, .ccols > .amts::before {
+  display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-style: normal;
+  font-variant-numeric: tabular-nums; letter-spacing: 0; text-transform: none; line-height: 0; }
+.crow > .n::before, .ccols > .cn::before { content: "000000"; font-size: 14.5px; font-weight: 600; }
+.crow > .amts::before, .ccols > .amts::before { content: "$00,000.00 $00,000.00 $000.000"; font-size: 15px; font-weight: 700; }
+/* The name's own text never widens its minimum; the header's "Category" likewise. */
+.crow .n .nline, .crow .n .grp, .ccols > .cn > span { contain: inline-size; }
+.ccols > .cn > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Narrow screens (folded phones, small phones): name on its own line, the three amounts under it. */
 @media (max-width: 400px) {
-  .ccols, .crow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ccols span:first-child { display: none; }
-  .crow .n { grid-column: 1 / -1; margin-bottom: 2px; }
+  .ccols > .cn { display: none; }
+  .crow > .n { flex-basis: 100%; margin-bottom: 2px; }
 }
 .ccols span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ccols { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 6px 0; border-bottom: 2px solid var(--line); }
@@ -359,7 +394,7 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .crow .s { font-weight: 700; font-size: 16px; }
 .crow .av { display: inline-block; padding: 3px 8px; border-radius: 999px; font-weight: 700; font-size: 15px; }
 .crow .av.pos { background: var(--pos-bg); } .crow .av.neg { background: var(--neg-bg); } .crow .av.muted { background: var(--chip); }
-.crow .thin { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 6px; }
+.crow .thin { flex: 0 0 100%; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 6px; }
 .crow .thin > i { display: block; height: 100%; background: var(--pos); } .crow .thin.over > i { background: var(--neg); }
 .budgetflag { display: block; margin-top: 8px; padding: 4px 10px; border-radius: 999px; background: #fbbf24; color: #1b2a41; font-size: 12px; font-weight: 700; text-decoration: none; width: fit-content; }
 .budgetstats { font-size: 14px; font-weight: 600; color: var(--ink); }
@@ -451,9 +486,8 @@ button.primary.danger { background: var(--neg); }
 /* A narrow widget (e.g. two columns on an unfolded phone) lays categories out like a small phone. */
 .widget { container-type: inline-size; }
 @container (max-width: 400px) {
-  .ccols, .crow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ccols span:first-child { display: none; }
-  .crow .n { grid-column: 1 / -1; margin-bottom: 2px; }
+  .ccols > .cn { display: none; }
+  .crow > .n { flex-basis: 100%; margin-bottom: 2px; }
   .viewbar { flex-wrap: wrap; gap: 6px; } .viewseg { margin: 0; }
 }
 .spark { display: flex; align-items: flex-end; gap: 4px; height: 70px; }
@@ -542,7 +576,7 @@ button.primary.danger { background: var(--neg); }
 .calgrid .day { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 3px; min-height: 48px; padding: 5px 0; border-radius: 10px; background: transparent; border: 1px solid transparent; color: inherit; font-weight: 500; }
 .calgrid .day.past { opacity: .4; }
 .calgrid .day.today { border-color: var(--pos); }
-.calgrid .day.sel { background: var(--head, #1B2A41); color: #fff; }
+.calgrid .day.sel { background: var(--sel, #1B2A41); color: var(--head-ink, #fff); }
 .calgrid .day.neg { background: var(--neg-bg); }
 .calgrid .day.neg.sel { background: var(--neg); color: #fff; }
 .calgrid .dots, .callegend { display: flex; gap: 3px; }
@@ -652,13 +686,13 @@ button.catbtn.small { min-height: 0; padding: 4px 6px; font-size: 12px; border: 
 .setupsteps { display: flex; gap: 6px; }
 .setupsteps button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; background: var(--chip); color: var(--muted, #8a94a6); border-radius: 12px; padding: 8px 4px; font-weight: 700; min-height: 0; }
 .setupsteps button span { font-size: 11px; font-weight: 500; }
-.setupsteps button.on { background: var(--head, #1B2A41); color: #fff; }
+.setupsteps button.on { background: var(--sel, #1B2A41); color: var(--head-ink, #fff); }
 .setupsteps button.done { color: var(--pos); }
 .setupbill { display: grid; grid-template-columns: 1fr 120px auto; gap: 8px; align-items: center; }
 .setupbill .n { font-weight: 600; font-size: 14.5px; }
 .setupbill .day { display: flex; flex-direction: row !important; align-items: center; gap: 4px; }
 .setupbill .day input { width: 46px; text-align: center; }
-a.btnlink.primary { background: var(--pos); color: #fff; }
+a.btnlink.primary { background: var(--pos); color: var(--on-pos); }
 
 /* Streaks, badges, goal jars */
 .streaks { display: flex; flex-wrap: wrap; gap: 6px; text-decoration: none; color: inherit; }
@@ -700,7 +734,20 @@ i.in { background: var(--pos); } i.out { background: #94A3B8; }
 /* Tile names: up to two lines, then "…"; a tile never spills into its neighbour, and rings line up. */
 .namefield { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; }
 .namefield input { font-weight: 600; font-size: 15px; }
-input.grpname { font: inherit; text-transform: none; letter-spacing: normal; font-size: 13px; padding: 2px 8px; min-height: 0; width: 12em; }
+/* Group rename: as wide as the name being typed (Budget.jsx sets size from its length; size counts
+   characters of the box's own font, so it follows the phone's text size, which em widths don't in
+   Android's WebView), never wider than the card. */
+input.grpname { font: inherit; text-transform: none; letter-spacing: normal; font-size: 13px; padding: 2px 8px; min-height: 0; width: auto; max-width: 100%; box-sizing: border-box; }
+/* While renaming, the "… left" amount moves to a line of its own when the box and it don't both fit, so
+   the box can use the card's whole width (a long name at large text). */
+.row.grprename { flex-wrap: wrap; row-gap: 4px; }
+/* A group's (or the list's) heading: the name and its "… left" share a line while both fit; at large
+   text or with a long name the amount moves under it, right-aligned, instead of running off the card. */
+.row.grphead { flex-wrap: wrap; row-gap: 2px; }
+.row.grphead > .eyebrow:first-child { flex: 0 1 auto; min-width: 0; overflow-wrap: break-word; }
+.row.grphead > .eyebrow.money { flex: none; margin-left: auto; }
+.row.grprename > .eyebrow:first-child { max-width: 100%; }
+.row.grprename > .eyebrow:last-child { margin-left: auto; }
 
 /* Budget screen "at a glance": payday line + one row of chips; income collapses to one line */
 .glance { gap: 8px; padding-top: 10px; padding-bottom: 10px; }
@@ -750,7 +797,8 @@ body:has(.selbar) .fab { display: none; }   /* the selection bar has its own act
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 2px; }
 
 /* List rows: the name shortens with "…" but its ✓ / ▲ badge always stays whole after it. */
-.crow .n { overflow: visible; white-space: normal; min-width: 0; }
+/* (Its minimum width is the table's, set with the columns above: not 0, or it would shrink to nothing.) */
+.crow .n { overflow: visible; white-space: normal; }
 .crow .n .nline { display: flex; align-items: center; gap: 0; min-width: 0; }
 .crow .n .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crow .n .nline .pill { flex: none; margin-left: 6px; }
@@ -797,7 +845,7 @@ body.modal-open .fab { display: none; }   /* never on top of a pop-up */
 .infosheet .infobody p{margin:0 0 10px;line-height:1.5}
 /* Debt planner: payoff order */
 .ordnum{width:28px;height:28px;border-radius:14px;flex:none;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;background:var(--line,#e5e7eb);color:inherit}
-.ordnum.now{background:var(--pos);color:#fff}
+.ordnum.now{background:var(--pos);color:var(--on-pos)}
 .debtrow .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .samenote{background:var(--chip,rgba(47,133,90,.08));border-radius:10px;padding:8px 10px}
 /* Spending chart: category picker */
@@ -872,6 +920,12 @@ body.modal-open .fab { display: none; }   /* never on top of a pop-up */
 .acctdate .field .lbl { font-size: 11.5px; }
 .field .pickbtn { flex: 1 1 0; min-width: 0; }
 .pickbtn .pv { min-width: 0; }
+/* Quick add's category (and each split line's): at large text "Choose a category" or a long name wraps
+   onto more lines beside its label instead of being cut to "Choose a c…". The button keeps its place
+   between "Category" and Split (flex-basis 0, so neither drops to a line of its own and the row stays
+   centred); words break only where a single word is wider than the room. At normal text it fits on
+   one line, as before. */
+.sheet.addsheet button.catbtn span:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 0; line-height: 1.25; }
 
 /* ---- pop-ups that fit the screen: header and buttons stay put; only a .grow part scrolls, and only if it must */
 .sheet.fitbody { overflow: hidden; max-height: 94vh; max-height: 94dvh; }
@@ -1016,7 +1070,7 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 /* A purchase whose tip the bank hasn't posted yet: a small note under its amount. */
 .txamt { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
 .tipwait { font-size: 11px; font-weight: 600; color: #d97706; white-space: nowrap; }
-@media (prefers-color-scheme: dark) { .tipwait { color: #f59e0b; } }
+:root[data-theme=dark] .tipwait { color: #f59e0b; }
 
 /* Monthly report on a narrow phone: smaller text and tighter cells so the money columns fit; a table
    that still can't fit (the transactions list) scrolls sideways instead of being cut off. */
@@ -1049,7 +1103,7 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .padclosed > * { min-width: auto; max-width: 100%; }
 .padclosed > button.ghost { flex: 0 1 auto; overflow-wrap: break-word; }
 .padclosed > .save { flex: 1 0 auto; }
-.padclosed .save { background: var(--pos); color: #fff; border: 0; min-height: 52px; font-size: 17px; font-weight: 700; border-radius: 14px; }
+.padclosed .save { background: var(--pos); color: var(--on-pos); border: 0; min-height: 52px; font-size: 17px; font-weight: 700; border-radius: 14px; }
 /* The category pill after your change moves a category's money (see CatPill in main.jsx) */
 .pillstack { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: calc(100vw - 32px); pointer-events: none; }
 .catpill { display: flex; align-items: center; gap: 8px; max-width: 100%; white-space: nowrap; background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 12px 6px 6px; box-shadow: 0 8px 24px rgba(0,0,0,.28); font-size: 14px;
@@ -1108,13 +1162,10 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
   --soon-cd-ink: #78350f; --soon-cd-bg: #fde68a; --safe: #276749; --sub: #4b5563;
   --later-ink: #2a4365; --later-bg: #bee3f8; --info-bg: #e6f0fb; --info-ink: #1e3a5f;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --soon-zone: #2d2410; --soon-head: #fcd34d; --soon-edge: #f59e0b; --soon-ink: #fdba74;
-    --soon-cd-ink: #fcd34d; --soon-cd-bg: #4a3a10; --safe: #86efac; --sub: #a3b1c4;
-    --later-ink: #bfdbfe; --later-bg: #1e3a5f; --info-bg: #172a45; --info-ink: #bfdbfe; }
-  /* Dark text on the light green: white on #4ade80 fails contrast. */
-  button.primary { color: #052e16; }
-}
+:root[data-theme=dark] { --soon-zone: #2d2410; --soon-head: #fcd34d; --soon-edge: #f59e0b; --soon-ink: #fdba74;
+  --soon-cd-ink: #fcd34d; --soon-cd-bg: #4a3a10; --safe: #86efac; --sub: #a3b1c4;
+  --later-ink: #bfdbfe; --later-bg: #1e3a5f; --info-bg: #172a45; --info-ink: #bfdbfe; }
+/* (Dark text on the light green buttons: --on-pos, set with the palettes at the top.) */
 .coversheet button { min-height: 48px; }
 .coversheet .ttl { font-size: 17px; }
 .coversheet .backbtn { padding: 0 8px 0 0; flex: none; }
@@ -1265,3 +1316,34 @@ code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
 @media (max-width: 360px) { .sheet .pad button { min-height: 46px; } }
 @media (max-height: 700px) { .sheet .pad button { min-height: 38px; } }
 @media (max-height: 640px) { .sheet.addsheet .pad button { height: auto; min-height: 34px; } }
+
+/* ---- AMOLED theme (Settings › General › Theme › AMOLED): <html data-theme="dark" data-amoled> --------
+   Design "A · Pure black" (Issues/mockups/amoled): every surface #000 so the pixels are off, cards set
+   apart by a 1px outline instead of a lighter fill (shadows don't show on black), off-white text (pure
+   white on black blooms), accents as in Dark. With a black header, --head can't be the "selected" fill
+   any more (black on black): --sel takes over. Everything else is the dark theme above. */
+:root[data-theme=dark][data-amoled] {
+  --bg: #000000; --card: #000000; --chip: #1c1c1e; --line: #2e2e32;
+  --ink: #e6e6e6; --muted: #a1a1a6;
+  --head: #000000; --head-ink: #e6e6e6; --head-muted: #b0b0b5; --head-pos: #8fe0b0;
+  --on-pos: #052e16; --sel: #2c2c30;
+  --sheet-shadow: none;
+  --info-bg: #10203a;
+}
+[data-amoled] .card, [data-amoled] .strip { box-shadow: inset 0 0 0 1px var(--line); }
+[data-amoled] .sheet { box-shadow: inset 0 1px 0 var(--line); }
+[data-amoled] .hdr { border-bottom: 1px solid var(--line); }
+[data-amoled] .dialog, [data-amoled] .pullsync, [data-amoled] .catpill { box-shadow: 0 0 0 1px var(--line); }
+[data-amoled] .scrim { background: rgba(0,0,0,.62); }               /* was navy, which tints black */
+[data-amoled] .handle, [data-amoled] .grip { background: #3f3f46; }  /* was light grey: a glaring bar on black */
+[data-amoled] .clr { border-color: #52525b; }
+[data-amoled] .card.hold { border-color: #52525b; }                 /* the dashed "hold" card */
+[data-amoled] .fab { box-shadow: 0 0 0 1px rgba(255,255,255,.06); } /* no green glow on black */
+[data-amoled] .pad button:not(.save) { background: var(--chip); }   /* keypad keys were --bg: invisible on #000 */
+[data-amoled] .pad button.fn { background: #2a2a30; }
+[data-amoled] .toast:not(.win), [data-amoled] .selbar { background: #1f1f23; color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+[data-amoled] .selbar button:not(.danger), [data-amoled] .selbar select, [data-amoled] .selbar .selectbtn { color: var(--ink); }
+[data-amoled] .hdr button.white { background: var(--ink); color: #000; }   /* off-white, not #fff */
+[data-amoled] .hdr button.round, [data-amoled] .hdr button.eye[aria-pressed=true], [data-amoled] .aomline b,
+[data-amoled] .status.undo, [data-amoled] .hdr a.round { color: var(--head-ink) !important; }
+@media (min-width: 620px) { [data-amoled] body { background: #000; } [data-amoled] .shell { box-shadow: 0 0 0 1px var(--line); } }

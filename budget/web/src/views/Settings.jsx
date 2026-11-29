@@ -11,11 +11,11 @@ import { setPref } from '../store.js';
 import { ym, addMonths, monthLabel, fmt } from '../budget.js';
 import { CatInput } from './CatInput.jsx';
 import { reminderSettings, saveReminderSettings, testReminder } from '../reminders.js';
-import { serverSettings, saveServerSettings, testServer, signIn, browserSignIn, serverData, localData, hasRealData, useServer, merge, disconnect } from '../connect.js';
+import { serverSettings, saveServerSettings, testServer, signIn, browserSignIn, serverData, localData, hasRealData, useServer, merge, disconnect, bindNewLink, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT } from '../connect.js';
 import { autoBackupOn, setAutoBackupOn } from '../autobackup.js';
 import { hasAutoBackup, autoBackup, lastAutoBackup, listAutoBackups, restoreAutoBackup, backupFolder, pickBackupFolder, clearBackupFolder } from '../autobackup.js';
 import { tapHaptics, setTapHaptics, hasAppLock, lockSettings, setLock, moneyHidden, setMoneyHidden, hasWidget, pinWidget } from '../platform.js';
-import { hasServerBudgets, serverBudgets, createServerBudget, budgetId, hasBudgets, takePendingAction, hasPairing, pairServer, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing } from '../platform.js';
+import { hasServerBudgets, serverBudgets, createServerBudget, budgetId, hasBudgets, takePendingAction, hasPairing, pairServer, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing, BRIDGE_VERSION } from '../platform.js';
 import { apiFetch, fetchMe, meLabel, meStateLabel, isLocal, isNative, saveFile, captureAccess, captureLog, openCaptureSettings, requestNotifications, openAppDetails, captureBudget, setCaptureBudget, hasCaptureBudget, listBudgets } from '../platform.js';
 import { Help } from './Info.jsx';
 import { HiddenTip } from './HiddenTip.jsx';
@@ -23,6 +23,8 @@ import { SharingCard, ServerPasswordCard, HomeCodeCard } from './Sharing.jsx';
 import { Select } from './Pick.jsx';
 import { useSyncValue } from '../useSync.js';
 import { learnedCards, cardKey } from '../captures.js';
+import { syncCardError, syncCardKey, conflictsText } from '../synccard.js';
+import { THEMES, THEME_LABELS, themePref, setThemePref } from '../theme.js';
 
 export function Settings({ data, section }) {
   const ui = useUI();
@@ -34,11 +36,24 @@ export function Settings({ data, section }) {
   const [serverKey, setServerKey] = useState('');   // browser: the server's screens key, to compare with a phone's
   const loadKey = () => { if (!isNative) apiFetch('/api/version').then(r => r.json()).then(j => setServerKey(keyFingerprint(j?.keyId))).catch(() => {}); };
   // An answer without a user (needs sign-in, refused, budget missing, error) clears me; unreachable keeps the last one.
-  const loadMe = () => { if (!isLocal()) fetchMe().then(r => { setMe(r.me); setMeState(r); }).catch(() => {}); };
+  const [meAsked, setMeAsked] = useState(false);   // the first /api/me came back (or failed): until then "Checking…"
+  const loadMe = () => { if (!isLocal()) fetchMe().then(r => { setMe(r.me); setMeState(r); }).catch(() => {}).finally(() => setMeAsked(true)); };
+  // The Sync card follows the sync state as it changes (a sync failing after the card was drawn, e.g.
+  // the server no longer has this budget), and asks the server again who's signed in each time.
+  const syncKey = useSyncValue(syncCardKey);
   useEffect(() => {
     loadMe(); loadKey();
     db.outbox.count().then(setPending);
-  }, [syncState.lastSync]);
+  }, [syncKey]);
+  const syncErr = syncCardError(syncState, meState, isNative);   // why it doesn't sync, when that's known
+  // Its server budget is gone (or another one is main now): offline, then the budget list with the saved
+  // addresses (ServerCard's "connect" action). Data and unsynced changes stay; the first-connect choice applies.
+  // Bridge 15 and older: disconnect only, then their own screens' "Set up by address" (relinkSteps).
+  const relinkHow = relinkSteps(BRIDGE_VERSION);
+  const relink = async () => {
+    if (!(await relinkBudget(BRIDGE_VERSION))) return;
+    location.replace('#/more/sync'); reloadApp();
+  };
   // Saved addresses, pairing and a trusted key change who answers: look again (ServerCard sends this).
   useEffect(() => {
     const again = () => { loadMe(); loadKey(); };
@@ -145,6 +160,7 @@ export function Settings({ data, section }) {
             </Select>
           </label>
         </div>
+        <ThemeCard />
         <TapFeedback />
         <div class="card"><div class="row between"><span class="col"><b>Guided setup</b><span class="head">Accounts, paycheck, bills and everyday amounts, step by step</span></span><a class="link" href="#/setup" style="font-weight:600;color:var(--pos)">Run setup ›</a></div></div>
       </>}
@@ -170,10 +186,11 @@ export function Settings({ data, section }) {
         ) : (
           <div class="card">
             <span class="eyebrow">Sync</span>
-            <div>{me ? <>{meLabel(me) ? <>Signed in as <b>{meLabel(me)}</b></> : 'Signed in'} {me.auth && <span class="pill">{me.auth}</span>}{me.user.is_admin && me.separate ? <span class="pill">admin</span> : null}</> : <span class="muted">{meStateLabel(meState, syncState.needsLogin)}</span>}</div>
+            <div>{me ? <>{meLabel(me) ? <>Signed in as <b>{meLabel(me)}</b></> : 'Signed in'} {me.auth && <span class="pill">{me.auth}</span>}{me.user.is_admin && me.separate ? <span class="pill">admin</span> : null}</> : <span class="muted">{meAsked || meState ? meStateLabel(meState, syncState.needsLogin) : 'Checking…'}</span>}</div>
             <div class="muted" style="margin-top:6px">Last sync: {syncState.lastSync ? new Date(syncState.lastSync).toLocaleString() : 'never'} · {pending} pending change{pending === 1 ? '' : 's'}</div>
-            {syncState.lastError && <div class="neg">{syncState.lastError}</div>}
-            {syncState.conflicts > 0 && <div class="neg">{syncState.conflicts} change{syncState.conflicts === 1 ? '' : 's'} weren't uploaded because the same items belong to another budget on your server. Import them with Import JSON instead, which gives them their own copies.</div>}
+            {syncErr && <div class="neg" role="status">{syncErr}</div>}
+            {isNative && hasServerBudgets() && canRelink(syncErr) && <button class="primary" style="margin-top:8px" onClick={relink}>{relinkHow.button}</button>}
+            {syncState.conflicts > 0 && <div class="neg">{conflictsText(syncState.conflicts, isNative)}</div>}
             {!isNative && serverKey && <div class="muted" style="margin-top:6px">Screens key: <code>{serverKey}</code></div>}
             <button style="margin-top:8px" onClick={() => sync()}>Sync now</button>
             {!isNative && me?.auth === 'password' && (
@@ -251,7 +268,7 @@ function useWide() {
 
 /** Settings pages, in order. `sub` is the one-line summary on the Settings home. */
 const SECTIONS = [
-  { id: 'general', icon: '⚙', title: 'General', sub: () => 'Default account, tap vibration' },
+  { id: 'general', icon: '⚙', title: 'General', sub: () => 'Default account, theme, tap vibration' },
   { id: 'privacy', icon: '🔒', title: 'Privacy & security', sub: () => isNative ? 'Hide balances, app lock, home-screen widget' : 'Hide balances' },
   { id: 'notifications', icon: '🔔', title: 'Notifications', sub: () => isNative ? 'Bill reminders, tap-to-pay' : 'Bill reminders' },
   { id: 'rules', icon: '📐', title: 'Budget rules', sub: () => 'Roll overspending, close months, payee rules' },
@@ -401,6 +418,7 @@ function ServerCard({ data }) {
     const act = takePendingAction();
     if (act === 'online' && local) putOnline();
     if (act === 'offline' && !local) goOffline();
+    if (act === 'connect' && local) { setOpen(true); connect(); }   // the Sync card's "Connect to another budget"
   }, [!!cfg]);
   // A pairing link (QR scanned with the phone's camera) handed over by main.jsx.
   useEffect(() => {
@@ -479,6 +497,7 @@ function ServerCard({ data }) {
   const save = (serverBudget) => {
     const s = { home: form.home, away: form.away, cfClientId: form.cfClientId };
     if (serverBudget !== undefined) s.serverBudget = serverBudget;
+    else if (local && hasServerBudgets()) s.serverBudget = '';   // connecting: no old pin (forgetOldPin)
     if (form.cfClientSecret) s.cfClientSecret = form.cfClientSecret;
     if (!form.cfClientId) s.cfClientSecret = '';
     return saveServerSettings(s).then(r => { setForm(f => ({ ...f, home: r.home, away: r.away })); setCfg(c => ({ ...c, home: r.home, away: r.away })); return r; });
@@ -521,11 +540,12 @@ function ServerCard({ data }) {
     </>
   );
   const finish = async msg => { await tell(msg, { title: 'Connected' }); reloadApp(); };
-  /** pick: which server budget to sync with ('' = your main one); asked when the server has several. */
+  /** pick: the id of the server budget to sync with (your main one too, by its id); asked when the server has several. */
   const connect = async (pick, opts = {}) => {
     setBusy('Connecting…');
     try {
       if (!opts.paired) await save(pick);   // just paired: the shell already saved the addresses and key
+      else await forgetOldPin();   // a pin from before would answer 404 if its budget was deleted since
       // Check the addresses first (also covers a sign-in that just reloaded the page).
       const t = await testServer(); setTest(t);
       if (!['home', 'away'].some(k => t[k]?.status === 200)) {
@@ -537,25 +557,27 @@ function ServerCard({ data }) {
         if (sb && (sb.list.length > 1 || budgetId() !== 'main')) { setPickFrom(sb); setBusy(''); return; }
       }
       setPickFrom(null);
+      // Tied to that one server budget by its id, your main one too: never "whatever is main" later.
+      const bound = await bindNewLink(pick);
       const boot = await serverData();
       const phone = await localData();
       const phoneReal = hasRealData(phone), serverReal = hasRealData(boot.data);
-      if (phoneReal && serverReal) { setChoice({ boot, phone }); setBusy(''); return; }
+      if (phoneReal && serverReal) { setChoice({ boot, phone, bound }); setBusy(''); return; }
       if (!phoneReal) {
         if (!(await ask('Load the budget from your server onto this phone?', { ok: 'Load it' }))) return setBusy('');
-        await useServer(boot);
+        await useServer(boot, bound);
         return finish('Connected. This phone now syncs with your server.');
       }
       if (!(await ask("Upload this phone's budget to your server? A safety copy is kept on the phone first.", { ok: 'Upload' }))) return setBusy('');
-      await merge(boot, phone);
+      await merge(boot, phone, bound);
       finish('Connected. Your budget is uploading to the server now.');
     } catch (e) { ui.toast(e.message); setBusy(''); }
   };
   const pick = async how => {
     setBusy('Connecting…');
     try {
-      if (how === 'server') { await useServer(choice.boot); finish('Connected. This phone now shows the server\'s budget. Its old budget was saved inside the app first.'); }
-      else { const m = await merge(choice.boot, choice.phone); finish(`Connected and merged (${m.categories} categories and ${m.accounts} accounts matched by name). Check Money check for any duplicate transactions.`); }
+      if (how === 'server') { await useServer(choice.boot, choice.bound); finish('Connected. This phone now shows the server\'s budget. Its old budget was saved inside the app first.'); }
+      else { const m = await merge(choice.boot, choice.phone, choice.bound); finish(`Connected and merged (${m.categories} categories and ${m.accounts} accounts matched by name). Check Money check for any duplicate transactions.`); }
     } catch (e) { ui.toast(e.message); setBusy(''); }
   };
   // This budget's name (for a new server budget), and instructions left by Choose a budget.
@@ -570,6 +592,7 @@ function ServerCard({ data }) {
   };
   const putOnline = async () => {
     setOpen(true); setBusy('Checking your server…');
+    await forgetOldPin().catch(() => {});
     const t = await testServer().catch(() => ({})); setTest(t);
     if (!['home', 'away'].some(k => t[k]?.status === 200)) {
       setBusy('');
@@ -579,7 +602,7 @@ function ServerCard({ data }) {
   };
 
   const goOffline = async () => {
-    if (!(await ask('Stop syncing and go back to offline mode? Your budget stays on this phone. Changes made offline are uploaded the next time you connect.', { title: 'Disconnect', ok: 'Disconnect' }))) return;
+    if (!(await ask(DISCONNECT_TEXT, { title: 'Disconnect', ok: 'Disconnect' }))) return;
     await disconnect();
     reloadApp();
   };
@@ -617,7 +640,7 @@ function ServerCard({ data }) {
       <b>Which budget on your server should this one sync with?</b>
       <button class="primary" onClick={newOnServer}>New budget on the server{myName ? `: ${myName}` : ''}<br /><span class="head" style="color:inherit">This budget is uploaded into it</span></button>
       {pickFrom.list.map(b => (
-        <button key={b.id} onClick={() => connect(b.id === pickFrom.main ? '' : b.id)}>{b.name}{b.id === pickFrom.main ? ' (main)' : ''}<br /><span class="head">{b.accounts} accounts · {b.transactions} transactions</span></button>
+        <button key={b.id} onClick={() => connect(b.id)}>{b.name}{b.id === pickFrom.main ? ' (main)' : ''}<br /><span class="head">{b.accounts} accounts · {b.transactions} transactions</span></button>
       ))}
       <button class="ghost" onClick={() => setPickFrom(null)}>Cancel</button>
     </div>
@@ -807,6 +830,25 @@ function Privacy() {
           <option value={0}>Leaving the app</option><option value={60}>1 minute away</option><option value={300}>5 minutes away</option>
         </Select></label>}
       </>}
+    </div>
+  );
+}
+
+/** Theme (this device): Follow system, Light, Dark or AMOLED. Applies at once, no reload (theme.js). */
+function ThemeCard() {
+  const [pref, setShown] = useS(themePref());
+  // Changed elsewhere (another tab of the browser version): show the choice in use.
+  useEffect(() => { const f = () => setShown(themePref()); addEventListener('budget:theme', f); return () => removeEventListener('budget:theme', f); }, []);
+  return (
+    <div class="card form">
+      <span class="eyebrow">Appearance</span>
+      <label>Theme (this device)
+        <Select value={pref} onChange={e => { setThemePref(e.target.value); setShown(themePref()); }}>
+          {THEMES.map(t => <option value={t}>{THEME_LABELS[t]}</option>)}
+        </Select>
+      </label>
+      {pref === 'amoled' && <span class="head">Black everywhere, which saves battery on phones with OLED screens and is easier on the eyes at night.</span>}
+      {pref === 'system' && <span class="head">Light or dark, following your {isNative ? "phone's" : "device's"} dark theme setting.</span>}
     </div>
   );
 }
