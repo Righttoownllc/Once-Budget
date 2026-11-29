@@ -1,6 +1,6 @@
 {
   "name": "budget-server",
-  "version": "1.74.2",
+  "version": "1.74.3",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",

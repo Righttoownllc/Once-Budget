@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.74.3",
+    "date": "2026-11-29",
+    "changes": [
+      "Hide balances now also hides amounts in notifications: tap-to-pay prompts, \"Saved\" confirmations and bill reminders show $•••• (needs this app version)",
+      "Turning Hide balances on or off updates notifications already showing, quietly"
+    ]
+  },
+  {
     "version": "1.74.2",
     "date": "2026-11-29",
     "changes": [
