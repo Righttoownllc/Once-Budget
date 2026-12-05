@@ -1,8 +1,8 @@
 import { createPortal } from 'preact/compat';
 import { useState } from 'preact/hooks';
 import { useModal, nav } from '../main.jsx';
-import { monthView, addMonths, monthLabel, fmt, today } from '../budget.js';
-import { coverSources, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
+import { monthView, addMonths, monthLabel, fmt, today, overspendLedger } from '../budget.js';
+import { coverSources, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollsBefore, rollWhenPhrase, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
 import { uuid } from '../store.js';
 import { catIcon } from '../icons.jsx';
 import { Help } from './Info.jsx';
@@ -44,8 +44,12 @@ const hintOff = () => { try { return localStorage.getItem(HINT_KEY) === '1'; } c
  * what it does to the bill, and with paydays set the sheet shows which bills come before payday (folded
  * away) and which after (refill them from the pay, with a reminder). A source that doesn't have enough
  * covers what it can, and the sheet stays open for the rest.
+ * only: open on one part of the overspending (the category sheet's Cover buttons), 'cash' (the cash or
+ * debit part) or { card: accountId, cap? } (that card's part, at most cap: in a later month, without card
+ * debt that rolls before it), with no All/Cash choice; null covers it all: in a later month with rolling
+ * on, all but the card debt that rolls before it (rollsBefore; coverFrom leaves it out the same way).
  */
-export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
+export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only = null }) {
   useModal(onClose);
   const [busy, setBusy] = useState(false);
   const [part, setPart] = useState('all');   // 'all' | 'cash': leave the card part to roll at month end
@@ -60,9 +64,21 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
   // The card part can wait: at month end it moves to the payoff category (when that's on).
   const cardPart = Object.fromEntries(over.map(r => [r.id, cardPartOfOverspend(data, month, r)]));
   const cardTotal = Object.values(cardPart).reduce((s, x) => s + x, 0);
-  const caps = part === 'cash' ? Object.fromEntries(over.map(r => [r.id, -r.available - cardPart[r.id]])) : null;
-  const left = part === 'cash' ? total - cardTotal : total;
-  const payoffName = data.categories.find(c => c.id === rollSettings(data).payoff)?.name || 'your payoff category';
+  // Whole categories, in a later month with rolling on: card debt that rolls to the payoff category at
+  // the end of an earlier month isn't covered here (covering it would be set aside twice once it rolls).
+  const early = only ? [] : over.map(r => rollsBefore(data, month, r.id, null, r.available));
+  const earlyTotal = early.reduce((s, e) => s + e.total, 0);
+  const earlyByWhen = {};
+  for (const e of early) for (const [m, x] of Object.entries(e.byWhen)) earlyByWhen[m] = (earlyByWhen[m] || 0) + x;
+  const coverable = total - earlyTotal, cardHere = cardTotal - earlyTotal;
+  // One part only: what each category's ledger has on that part (whether or not card overspending rolls).
+  const onlyCard = only?.card || null;
+  const ledger = only ? Object.fromEntries(over.map(r => [r.id, overspendLedger(data, month, r.id, r.available)])) : null;
+  const caps = only ? Object.fromEntries(over.map(r => [r.id, onlyCard ? Math.min(ledger[r.id].byCard[onlyCard] || 0, only.cap ?? Infinity) : ledger[r.id].cash]))
+    : part === 'cash' && cardHere > 0 ? Object.fromEntries(over.map(r => [r.id, -r.available - cardPart[r.id]])) : null;
+  const left = only ? Object.values(caps).reduce((s, x) => s + x, 0) : part === 'cash' && cardHere > 0 ? total - cardTotal : coverable;
+  const payoffCat = data.categories.find(c => c.id === rollSettings(data).payoff);
+  const payoffName = payoffCat?.name || 'your payoff category';
   const t0 = today();
   const src = coverSources(data, month, v, { exclude: ids, t0 });
   const rta = v.ready_to_assign;
@@ -84,7 +100,7 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
     const amount = Math.min(have, left);
     setBusy(true);
     try {
-      await coverFrom(data, month, over.map(r => r.id), s, amount, `Covered ${fmt(amount)} of ${what} from ${name}`, caps);
+      await coverFrom(data, month, over.map(r => r.id), s, amount, `Covered ${fmt(amount)} of ${what} from ${name}`, caps, onlyCard);
       if (amount >= left) { ui.toast(coverToast(what, [name])); onDone && onDone(); onClose(); }
       else ui.toast(`${fmt(amount)} from ${name}. ${fmt(left - amount)} still to cover.`);
     } finally { setBusy(false); }
@@ -97,7 +113,7 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
     const names = and(parts.map(p => p.name).filter((n, i, a) => a.indexOf(n) === i));
     setBusy(true);
     try {
-      const used = await coverFromMany(data, month, over.map(r => r.id), merged, `Covered ${fmt(amount)} of ${what} from ${names}`, caps, { refills });
+      const used = await coverFromMany(data, month, over.map(r => r.id), merged, `Covered ${fmt(amount)} of ${what} from ${names}`, caps, { refills, card: onlyCard });
       finish(used, toastMsg);
     } finally { setBusy(false); }
   };
@@ -203,15 +219,37 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone }) {
   const anyAbove = rta > 0 || src.free.length > 0;
   const nothing = rta <= 0 && !src.free.length && !src.items.length && !src.goals.length;
 
+  // One part: what it is, and what stays on the cards.
+  const acctName = id => data.accounts.find(a => a.id === id)?.name || 'the card';
+  const onlyLine = () => {
+    if (onlyCard) return `The part on ${acctName(onlyCard)}.`;
+    const byCard = {};
+    for (const r of over) for (const [id, x] of Object.entries(ledger[r.id].byCard)) byCard[id] = (byCard[id] || 0) + x;
+    const stay = Object.entries(byCard).filter(([, x]) => x > 0).sort((a, b) => b[1] - a[1]).map(([id, x]) => `${fmt(x)} on ${acctName(id)}`);
+    return `The cash or debit part.${stay.length ? ` ${and(stay)} ${stay.length === 1 ? 'stays on the card' : 'stay on the cards'}.` : ''}`;
+  };
+
+  // Card debt left out because it rolls before this month: how much, and when it moves.
+  const rollsOutLine = () => {
+    const pIcon = payoffCat ? icon(payoffCat.id) : '';
+    return `${fmt(earlyTotal)} on cards moves to ${pIcon}${payoffName} ${rollWhenPhrase(earlyByWhen)}, so it isn't covered here.`;
+  };
+
   return sheet(`Cover ${what}`, <>
-    <div class="row between"><b class="ttl">Cover <span class="money">{fmt(total)}</span> overspent <Help k="cover" /></b><button class="ghost" onClick={onClose}>Cancel</button></div>
-    <span class="head">{moneyText(over.length === 1 ? `${over[0].name} is overspent in ${monthLabel(month)}.` : over.map(r => `${r.name} ${fmt(r.available)}`).join(' · '))} Where should the money come from?</span>
-    {cardTotal > 0 && <>
+    {only ? <>
+      <div class="row between"><b class="ttl">Cover <span class="money">{fmt(left)}</span> of {what}</b><button class="ghost" onClick={onClose}>Cancel</button></div>
+      <span class="head">{moneyText(onlyLine())}</span>
+    </> : <>
+      <div class="row between"><b class="ttl">{coverable > 0 ? <>Cover <span class="money">{fmt(coverable)}</span> overspent</> : 'Nothing to cover here'} <Help k="cover" /></b><button class="ghost" onClick={onClose}>Cancel</button></div>
+      <span class="head">{moneyText(over.length === 1 ? `${over[0].name} is overspent in ${monthLabel(month)}.` : over.map(r => `${r.name} ${fmt(r.available)}`).join(' · '))}{coverable > 0 && ' Where should the money come from?'}</span>
+      {earlyTotal > 0 && <span class="head rollsout" role="note">{moneyText(rollsOutLine())}</span>}
+    </>}
+    {!only && cardHere > 0 && <>
       <div class="seg" role="group" aria-label="How much to cover">
-        <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All <span class="money">{fmt(total)}</span></button>
+        <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All <span class="money">{fmt(coverable)}</span></button>
         <button class={part === 'cash' ? 'on' : ''} aria-pressed={part === 'cash'} onClick={() => setPart('cash')}>{moneyText(total > cardTotal ? `Cash part ${fmt(total - cardTotal)}` : 'Leave it on the card')}</button>
       </div>
-      <span class="head"><span class="money">{fmt(cardTotal)}</span> of it was on a credit card. {part === 'cash' ? `That part stays on the card: at the end of the month it moves to ${payoffName}, and your debt plan pays it.` : 'Covering it now sets the money aside to pay that card.'}</span>
+      <span class="head"><span class="money">{fmt(cardHere)}</span> of it was on a credit card. {part === 'cash' ? `That part stays on the card: at the end of the month it moves to ${payoffName}, and your debt plan pays it.` : 'Covering it now sets the money aside to pay that card.'}</span>
     </>}
     {left === 0 ? <div class="row"><button class="primary" style="flex:1" onClick={onClose}>OK, leave it</button></div> : <>
       {pd && <div class="paynote" role="note"><span class="ic" aria-hidden="true">💵</span><span>Next payday: <b>{dshort(pd.date)}</b> <span class="head">· {inDays(pdDays)}</span></span></div>}

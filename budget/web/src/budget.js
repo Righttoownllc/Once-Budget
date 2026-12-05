@@ -292,22 +292,23 @@ function assignedByCat(months) {
   return idx;
 }
 // From household_prefs, per category: what the month-end roll assigned into it ('rolled:M', { cat:
-// cents }) and the cash-part covers ('covers:M' entries with part 'cash', as coverFrom writes them,
-// from any source including next month's money; never the 'borrow:M' log, which only tracks what's
-// still owed and shrinks as later income repays it). Entries without `part` (ordinary covers, and
-// every cover logged before `part` existed) are just assigned money: nothing to look up.
+// cents }) and the part covers ('covers:M' entries with part 'cash', part 'here', or part 'card' with
+// the card's acct, as coverFrom writes them, from any source including next month's money; never the 'borrow:M'
+// log, which only tracks what's still owed and shrinks as later income repays it). Entries without
+// `part` (ordinary covers, and every cover logged before `part` existed) are just assigned money:
+// nothing to look up.
 const prefIndex = new WeakMap();
 function ledgerPrefs(prefs) {
   let idx = prefIndex.get(prefs);
   if (!idx) {
-    idx = { rolled: new Map(), cashCovers: new Map() };
+    idx = { rolled: new Map(), partCovers: new Map() };
     const add = (map, cid, m, x) => { let c = map.get(cid); if (!c) map.set(cid, c = new Map()); c.set(m, x(c.get(m))); };
     for (const [k, val] of Object.entries(prefs)) {
       try {
         if (k.startsWith('rolled:')) { for (const [cid, amt] of Object.entries(JSON.parse(val))) if (amt > 0) add(idx.rolled, cid, k.slice(7), p => (p || 0) + amt); }
         else if (k.startsWith('covers:')) {
           for (const x of JSON.parse(val)) {
-            if (x.to && x.part === 'cash' && x.amount > 0) add(idx.cashCovers, x.to, k.slice(7), p => [...(p || []), x]);
+            if (x.to && (x.part === 'cash' || x.part === 'here' || (x.part === 'card' && x.acct)) && x.amount > 0) add(idx.partCovers, x.to, k.slice(7), p => [...(p || []), x]);
           }
         }
       } catch {}
@@ -334,9 +335,16 @@ const memoFor = (...keys) => { let m = histMemo; for (const k of keys.slice(0, -
  *     first). This month's funding never turns a carried cash hole into card money (QA-3), and
  *     funding beyond this month's purchases fixes money that's really gone before card debt, which the
  *     roll can still move to the payoff category.
- *  3. Cash-part covers logged in M (part 'cash') pay cash debt only, oldest first, counted only as far
- *     as they're still in place: amount less however much M's assigned has since dropped below
- *     assignedAfter. Anything over (the cash debt went away) pays card debt, then is surplus.
+ *  3. Part covers logged in M, in the order they were made, counted only as far as they're still in
+ *     place: each one's band of M's assigned, (assignedAfter - amount, assignedAfter], counts as far as
+     it's below M's assigned now and not claimed by a newer cover's band (so lowering the assignment
+     takes covers back, newest first, and covering again after that doesn't count twice). A cash-part
+ *     cover (part 'cash') pays cash debt, oldest first; anything over (the cash debt went away) pays
+ *     card debt, then is surplus. A card-part cover (part 'card', acct) pays that card's pieces first,
+ *     newest first, then other card debt, then cash, then is surplus. A capped whole-category cover
+ *     (part 'here': a later month with rolling on, where card debt from before M rolls before M ends)
+ *     pays cash debt, oldest first, then card pieces from M itself, newest first, then other card
+ *     debt, then is surplus: it covers what can be covered in M and leaves older card debt for its roll.
  *  4. The roll ('rolled:M') pays card debt only, newest first; anything over pays cash, then surplus.
  *  5. What's left carries into M+1, as available carries negatives.
  * By construction surplus - debt equals monthView's available at the end of every month.
@@ -349,8 +357,8 @@ function categoryHistory(data, catId) {
   const isCard = new Map(data.accounts.map(a => [a.id, a.type === 'credit' && !!a.on_budget]));
   const txs = txsByCat(data.txs).get(catId) || [];
   const asg = assignedByCat(data.months || NONE).get(catId) || new Map();
-  const { rolled, cashCovers } = ledgerPrefs(prefs);
-  const rolls = rolled.get(catId) || new Map(), cc = cashCovers.get(catId) || new Map();
+  const { rolled, partCovers } = ledgerPrefs(prefs);
+  const rolls = rolled.get(catId) || new Map(), cc = partCovers.get(catId) || new Map();
   const ms = [...new Set([...asg.keys(), ...rolls.keys(), ...cc.keys(), ...txs.map(t => t.date.slice(0, 7))])].sort();
   h = { ms, st: [] };
   let surplus = 0, card = [], cash = [], i = 0, seq = 0;
@@ -365,11 +373,51 @@ function categoryHistory(data, catId) {
     }
     return amt;
   };
+  // Pays `amt` off one account's pieces in a list, newest first (as the roll does: a card cover in a
+  // later month pays that month's purchases, not debt carried from a month that rolls before it),
+  // returning what's left over.
+  const payAcct = (list, acct, amt) => {
+    for (let k = list.length - 1; amt > 0 && k >= 0; k--) {
+      const p = list[k];
+      if (p.acct !== acct) continue;
+      const x = Math.min(amt, p.amt);
+      p.amt -= x; amt -= x;
+      if (!p.amt) list.splice(k, 1);
+    }
+    return amt;
+  };
+  // Pays `amt` off the card pieces from month `m`, newest first, returning what's left over.
+  const payMonth = (list, m, amt) => {
+    for (let k = list.length - 1; amt > 0 && k >= 0; k--) {
+      const p = list[k];
+      if (p.month !== m) continue;
+      const x = Math.min(amt, p.amt);
+      p.amt -= x; amt -= x;
+      if (!p.amt) list.splice(k, 1);
+    }
+    return amt;
+  };
   for (const m of ms) {
     const assigned = asg.get(m) || 0;
     const roll = rolls.get(m) || 0;
+    // Each part cover put its money in the band (assignedAfter - amount, assignedAfter] of M's
+    // assigned. Newest first, a cover counts the part of its band that's still under the assigned and
+    // not claimed by a newer one, then claims its band: so after the assigned was lowered by hand and
+    // a part covered again, the covers never count more than the increase actually in place.
+    const log = cc.get(m) || [], amts = [], claimed = [];
+    for (let k = log.length - 1; k >= 0; k--) {
+      const x = log[k];
+      if (x.assignedAfter == null) { amts[k] = x.amount; continue; }
+      const lo = x.assignedAfter - x.amount, hi = Math.min(x.assignedAfter, assigned);
+      let a = Math.max(0, hi - lo), at = lo;
+      if (a > 0) for (const [cl, ch] of claimed) { if (ch <= at) continue; if (cl >= hi) break; a -= Math.min(hi, ch) - Math.max(at, cl); at = ch; }
+      amts[k] = Math.max(0, a);
+      claimed.push([lo, x.assignedAfter]);
+      claimed.sort((p, q) => p[0] - q[0]);
+      for (let j = claimed.length - 1; j > 0; j--) if (claimed[j][0] <= claimed[j - 1][1]) { claimed[j - 1][1] = Math.max(claimed[j - 1][1], claimed[j][1]); claimed.splice(j, 1); }
+    }
     let covered = 0;
-    for (const x of cc.get(m) || []) covered += Math.min(x.amount, Math.max(0, x.amount - Math.max(0, (x.assignedAfter ?? assigned) - assigned)));
+    const parts = log.map((x, k) => { covered += amts[k]; return [x, amts[k]]; });
     let g = surplus + assigned - roll - covered;
     surplus = 0;
     const buys = [];
@@ -380,7 +428,12 @@ function categoryHistory(data, catId) {
       if (-t.amount > x) (isCard.get(t.account_id) ? card : cash).push({ acct: t.account_id, amt: -t.amount - x, month: m, seq: seq++ });
     }
     g = pay(card, pay(cash, g));
-    let left = pay(card, pay(cash, covered));
+    let left = 0;
+    for (const [x, a] of parts) {
+      left += x.part === 'card' ? pay(cash, pay(card, payAcct(card, x.acct, a)))
+        : x.part === 'here' ? pay(card, payMonth(card, m, pay(cash, a)))
+          : pay(card, pay(cash, a));
+    }
     left += pay(cash, pay(card, roll, true));
     surplus = g + left;
     h.st.push({ surplus, card: card.map(p => ({ ...p })), cash: cash.map(p => ({ ...p })), total: sum(card) + sum(cash) });

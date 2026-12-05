@@ -5,6 +5,7 @@
   --sheet-shadow: 0 -8px 30px rgba(0,0,0,.18);
   --cash: #0d9488; --cash-bg: #ccfbf1; --credit: #6d5bd0; --credit-bg: #ede9fe; --loan: #d97706; --loan-bg: #fef3c7;
   --rule: #f59e0b; --rule-bg: #fff7e6;
+  --cash-ink: #0f766e; --credit-ink: #5b3fc4;   /* teal and violet text: 4.8:1+ and 5.9:1+ on --card, --chip, --cash-bg, --credit-bg */
   --on-pos: #fff;    /* text and icons on a --pos fill (+ button, Save, primary buttons): 4.5:1 on #2f855a */
   --pos-ink: #276749; /* green text (links, amounts, pills): 4.5:1+ on --bg, --card, --chip and --pos-bg, where --pos isn't */
   --warn-ink: #8a5a00; /* amber text (behind, nothing left): 4.9:1+ on --bg, --card, --chip and --pos-bg (the old #B7791F was 3.0-3.6:1) */
@@ -20,6 +21,7 @@
   --head: #0b1322; --pos: #4ade80; --neg: #f87171; --neg-bg: #4a1d1d; --pos-bg: #1f3d2c; --rec-bg: #1e3a5f; --rec-ink: #bfdbfe;
   --cash: #2dd4bf; --cash-bg: #134e4a; --credit: #a78bfa; --credit-bg: #2e2657; --loan: #fbbf24; --loan-bg: #4a3510;
   --rule: #fbbf24; --rule-bg: #3a2c0c;
+  --cash-ink: #5eead4; --credit-ink: #c4b5fd;   /* 6.4:1+ and 7.4:1+ on Dark's and AMOLED's surfaces */
   --on-pos: #052e16;   /* dark text on the light green: white on #4ade80 is 1.7:1, this is 8.5:1 */
   --pos-ink: var(--pos);   /* the dark palettes' green already reads on their backgrounds */
   --warn-ink: #d69e2e;     /* amber text: 5:1+ on Dark's and AMOLED's --bg, --card, --chip and --pos-bg (the old #B7791F was 3.3:1 on --chip) */
@@ -38,6 +40,9 @@ button:disabled { opacity: .45; }
 input, select, option { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; min-height: 44px; }
 input.num { text-align: right; font-variant-numeric: tabular-nums; }
 .money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* "money" on an amount box is only Hide balances' hook (blur at rest, below): it keeps the box's own digits
+   (tabular in an .num box, the text's own elsewhere), as before it had the class. */
+input.money:not(.num) { font-variant-numeric: inherit; }
 .pos { color: var(--pos-ink); } .neg { color: var(--neg); } .muted { color: var(--muted); }
 .row { display: flex; align-items: center; gap: 8px; }
 .between { justify-content: space-between; }
@@ -138,6 +143,15 @@ input[type=date] { color-scheme: inherit; }
 .due { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
 .due:first-of-type { border-top: 0; }
 .due .main { flex: 1; min-width: 0; }
+/* Budget's Due and overspent rows (.duewrap): the amount and its buttons (.dueacts) stay together, beside
+   the name while they fit, otherwise (large text) on a line of their own under it, right-aligned, instead
+   of squeezing the name to a word a line with the amount drawn over it. */
+.due.duewrap { flex-wrap: wrap; row-gap: 4px; }
+/* The name gets ~9em (times the phone's text zoom --tz, which em doesn't follow) before the amount moves
+   under it, and never less than its longest word (min-width: auto, capped at the row by max-width), so
+   names wrap between words; only a single word wider than the whole row breaks. */
+.due.duewrap > .main { flex: 1 1 calc(9em * var(--tz, 1)); min-width: auto; max-width: 100%; overflow-wrap: break-word; }
+.due .dueacts { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; max-width: 100%; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .due .p { font-weight: 500; } .due .s { font-size: 12px; color: var(--muted); }
 .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--chip); font-weight: 600; }
 .pill.late { background: var(--neg-bg); color: var(--neg); }
@@ -313,6 +327,18 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .mitem:hover { background: var(--chip); }
 .micon { width: 32px; height: 32px; border-radius: 10px; background: var(--chip); display: inline-flex; align-items: center; justify-content: center; font-size: 16px; flex: 0 0 32px; }
 .aomline { background: none; padding: 0; min-height: 0; font-size: 12px; color: var(--head-muted); text-align: left; margin-top: 2px; }
+/* Header buttons stacked in a column (.col stretches its children across the header): Ready to assign,
+   Net worth and Age of money are only as wide as what they show, so a tap on the empty header beside them
+   opens nothing. Age of money's small line gets a taller tap area from padding, taken back by negative
+   margins so the header doesn't move. */
+.rtabtn, .aomline { align-self: flex-start; }
+/* The tap area starts at Ready to assign's bottom edge (the -2px margin cancels .col's 2px gap) so it never
+   takes Ready to assign's taps, and runs on below the line instead. */
+.aomline { padding: 4px 12px 12px 6px; margin: -2px 0 -12px -6px; border-radius: 6px; }
+/* Focus rings: a plain rounded box (the default ring traces the children's outlines), a little outside
+   Ready to assign so it clears the ›, and inside Age of money's padding so it clears the amount's comma. */
+.rtabtn:focus-visible, .aomline:focus-visible { outline: 2px solid var(--head-ink); border-radius: 6px; }
+.rtabtn:focus-visible { outline-offset: 3px; } .aomline:focus-visible { outline-offset: -1px; }
 .aomline b { color: #fff; font-weight: 600; }
 @media (min-width: 520px) { .bbar { border-radius: 14px 14px 0 0; } }
 
@@ -326,6 +352,9 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .report { min-height: 100vh; background: var(--bg); }
 .report-bar button, .nowrap { white-space: nowrap; }
 .report-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+/* Large text: Save as PDF drops under ✕ and the month, right-aligned, instead of running off the edge. */
+/* Equal auto margins either side of the month navigator keep it centred between ✕ and Save as PDF. */
+.report-bar { flex-wrap: wrap; row-gap: 4px; } .report-bar > :nth-child(2), .report-bar > :last-child { margin-left: auto; }
 .report-page { max-width: 820px; margin: 0 auto; padding: 16px; background: var(--card); color: var(--ink); }
 .report-page h1 { font-size: 20px; margin: 0 0 2px; }
 .report-page h2 { font-size: 15px; margin: 18px 0 6px; border-bottom: 2px solid var(--ink); padding-bottom: 2px; }
@@ -435,7 +464,9 @@ button.primary.danger { background: var(--neg); }
 /* Tiles: three across with smaller rings, so a group fits on screen instead of scrolling on. */
 /* Budget tab: Show (Remaining / Spent / All groups) and List/Tiles on one row; remembered per device. */
 .viewbar { display: flex; gap: 8px; margin: 0 14px; } .viewseg { margin: 0; flex: 0 0 auto; } .viewseg button { flex: 0 0 auto; min-width: 44px; font-size: 16px; }
-.sortseg { flex: 1; } .sortseg button { flex: 1; white-space: nowrap; }
+.sortseg { flex: 1; flex-wrap: wrap; } .sortseg button { flex: 1 1 0; white-space: nowrap; }
+/* Equal widths (grown from 0); a label wider than its share keeps its width (the automatic minimum), so
+   with large text they wrap onto a second row instead of running off the screen. */
 .crow .n .grp { display: block; font-size: 11px; font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toggle { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; } .toggle input { width: 22px; height: 22px; min-height: 0; margin: 0; accent-color: var(--pos); flex: 0 0 auto; }
 .note-box { font-size: 12.5px; line-height: 1.45; color: var(--muted); background: var(--chip); border-radius: 10px; padding: 10px 12px; } .note-box b { color: var(--ink); }
@@ -539,10 +570,17 @@ button.primary.danger { background: var(--neg); }
 /* Hide balances (privacy mode): amounts blur; press and hold to peek. What you're typing stays clear. */
 .hdr button.eye { background: none; color: var(--head-muted, #b9c3d3); padding: 6px; min-height: 0; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 18px; }
 .hdr button.eye[aria-pressed=true] { color: #fff; background: rgba(255,255,255,.12); }
-.hide-money .money { filter: blur(max(7px, .38em)); transition: filter .15s; user-select: none; }
+/* --tz: the phone's text zoom (platform.js), which em and px don't follow, so big digits get a big blur. */
+.hide-money .money { filter: blur(calc(max(7px, .38em) * var(--tz, 1))); transition: filter .15s; user-select: none; }
 /* .typing: only Quick add's typed amount box (QuickAdd.jsx). Not .amt: the category picker tiles use .amt too. */
 .hide-money .money.peek, .hide-money .money.typing, .hide-money input.money { filter: none; }
+/* An amount box (input.money) blurs its text instead, so its border stays sharp: at rest, not while you're
+   typing in it (or peeking). An amount shown as a placeholder stays blurred even then. */
+.hide-money input.money:not(:focus):not(.peek) { color: transparent; text-shadow: 0 0 calc(max(14px, .8em) * var(--tz, 1)) var(--ink); }
+.hide-money input.money::placeholder { color: transparent; text-shadow: 0 0 calc(max(14px, .8em) * var(--tz, 1)) var(--muted); }
 @media print { .hide-money .money { filter: none; } }
+@media print { .hide-money input.money:not(:focus):not(.peek) { color: var(--ink); text-shadow: none; } }
+@media print { .hide-money input.money::placeholder { color: revert; text-shadow: none; } }
 
 /* Payday forecast */
 .fverdict { font-weight: 600; font-size: 14px; padding: 8px 10px; border-radius: 10px; }
@@ -629,7 +667,8 @@ button.catbtn.small { min-height: 0; padding: 4px 6px; font-size: 12px; border: 
 .ctiles { display: flex; flex-direction: column; background: var(--chip); border-radius: 12px; overflow: hidden; }
 .ctile { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--chip); color: inherit; text-align: left; font-weight: 500; width: 100%; }
 .ctiles .ctile:last-child { border-bottom: 0; }
-.ctile .nm { font-size: 15px; line-height: 1.2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Long names wrap to two lines (large text), then end in an ellipsis. */
+.ctile .nm { font-size: 15px; line-height: 1.2; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .ctile .amt { font-size: 14px; font-weight: 700; flex: none; }
 .ctile.pos .amt { color: var(--pos-ink); } .ctile.zero .amt { color: var(--warn-ink); } .ctile.neg .amt { color: var(--neg); }
 .ctile.neg { background: var(--neg-bg); }
@@ -869,6 +908,7 @@ body.modal-open .fab { display: none; }   /* never on top of a pop-up */
 .tipclear { gap: 10px; }
 .tiptag { font-size: 12px; color: var(--muted); }
 .warn.info { background: var(--chip); color: var(--ink); }
+button.warn { width: 100%; text-align: left; gap: 8px; }   /* a .warn that's a toggle: full width, as the div ones */
 .card.tipnote { padding: 10px 14px; font-size: 14px; }
 .head.tipnote { display: block; margin-top: 4px; }
 
@@ -1028,10 +1068,32 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .paidwith { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
 .paidwith .pwbar { height: 6px; border-radius: 3px; background: var(--pos); opacity: .85; overflow: hidden; }
 .paidwith .pwbar i { display: block; height: 100%; }
-.paidwith .pwcard { background: var(--amber, #d98a00); }
+.paidwith .pwcard { background: var(--credit); }
 .paidwith .pwdot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; background: var(--pos); margin-right: 2px; vertical-align: 1px; }
-.paidwith .pwdot.pwcard { background: var(--amber, #d98a00); }
+.paidwith .pwdot.pwcard { background: var(--credit); }
 .paidwith .row { flex-wrap: wrap; gap: 2px 10px; }
+.paidwith .pwnote { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+/* Category: an overspent month's shortfall in parts (cash or debit, then each card), each with its own
+   Cover. Rows wrap by content: the Cover button drops under the text when there isn't room beside it
+   (the basis follows the phone's text zoom, --tz, which em doesn't). */
+.osplit { display: flex; flex-direction: column; gap: 8px; background: var(--chip); border-radius: 14px; padding: 10px 12px 12px; }
+.osplit .oh { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; }
+.osplit .oh b { font-size: 15px; }
+.osplit .obar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; }
+.osplit .obar i { display: block; height: 100%; }
+.osplit .obar i.c { background: var(--cash); }
+.osplit .obar i.k { background: var(--credit); }
+.osplit .orow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; background: var(--card); border-radius: 12px; padding: 10px 10px 10px 14px; }
+.osplit .orow.ocash { box-shadow: inset 4px 0 0 var(--cash); }
+.osplit .orow.ocard { box-shadow: inset 4px 0 0 var(--credit); }
+.osplit .orow > .col { flex: 1 1 calc(11em * var(--tz, 1)); min-width: 0; gap: 2px; overflow-wrap: break-word; }
+.osplit .orow .t { font-weight: 700; font-size: 14.5px; }
+.osplit .orow.ocash .t { color: var(--cash-ink); }
+.osplit .orow.ocard .t { color: var(--credit-ink); }
+.osplit .orow .sub { font-size: 12.5px; color: var(--muted); line-height: 1.35; }
+.osplit .orow button { flex: none; margin-left: auto; min-height: 48px; font-size: 14px; max-width: 100%; }
+.osplit .orow button.outline { background: none; border: 1.5px solid var(--credit); color: var(--credit-ink); font-weight: 700; }
+.osplit button.link { align-self: flex-end; min-height: 48px; font-size: 13.5px; }
 .cardorder { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .cardorder li { background: var(--chip); border-radius: 10px; padding: 4px 4px 4px 10px; min-height: 40px; }
 .readysrc { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
@@ -1282,8 +1344,10 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .hdr .rtarow { flex-wrap: wrap; row-gap: 8px; }
 .hdr .rtarow > .col { flex: 1 1 0; min-width: auto; max-width: 100%; }
 .hdr .rtarow > button.white { flex: 0 1 auto; max-width: 100%; margin-left: auto; overflow-wrap: break-word; }
-.hdr .rtabtn { max-width: 100%; flex-wrap: wrap; }
-.hdr .rtabtn .rta { white-space: normal; overflow-wrap: break-word; min-width: auto; max-width: 100%; }
+/* The › stays beside the amount (the button doesn't wrap, so the column's minimum is amount + ›, and Hold
+   drops below when they don't fit together); only an amount wider than the whole header shrinks and breaks. */
+.hdr .rtabtn { max-width: 100%; flex-wrap: nowrap; }
+.hdr .rtabtn .rta { white-space: normal; overflow-wrap: break-word; min-width: 0; flex: 0 1 auto; max-width: 100%; }
 .hdr .rtabtn .rtainfo { flex: none; }
 
 /* A sheet's top row (Quick add's Spent/Received/Transfer and Cancel, the month review's title,
@@ -1352,6 +1416,20 @@ code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
 [data-amoled] .hdr button.round, [data-amoled] .hdr button.eye[aria-pressed=true], [data-amoled] .aomline b,
 [data-amoled] .status.undo, [data-amoled] .hdr a.round { color: var(--head-ink) !important; }
 @media (min-width: 620px) { [data-amoled] body { background: #000; } [data-amoled] .shell { box-shadow: 0 0 0 1px var(--line); } }
+
+/* Account page header and balance strip at large text (text zoom grows text, not px/em): the name keeps
+   the room and wraps between words; the ⋯ and Reconcile buttons drop below it, right-aligned, when they
+   don't fit beside it; Balance, Cleared and the Pay/Transfer button wrap instead of running off the edge. */
+.hdr .accthead { flex-wrap: wrap; row-gap: 8px; }
+.hdr .accthead > .acctname { flex: 1 1 120px; margin-left: 12px; min-width: 0; }
+.hdr .accthead > .acctname .title { overflow-wrap: anywhere; }
+.hdr .accthead > .acctacts { flex: none; margin-left: auto; }
+.acctstrip { flex-wrap: wrap; row-gap: 8px; }
+.acctstrip > button { margin-left: auto; }
+/* A credit card's Ready to pay row: Ready to pay, Of balance and the Pay button wrap (Pay below, right-aligned)
+   instead of the button covering "Of balance" at large text. */
+.row.covhead { flex-wrap: wrap; row-gap: 8px; }
+.row.covhead > button { margin-left: auto; }
 
 /* ---- First run (views/Onboarding.jsx; design: Issues/mockups/onboarding) ------------------------------
    All colours from the theme's variables, so Light, Dark and AMOLED follow. Sizes come from the content

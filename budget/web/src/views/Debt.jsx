@@ -41,10 +41,10 @@ export function DebtCard({ data }) {
 }
 
 /** A number box you can type in freely; it saves when you leave it or press Enter (not on every key). */
-function Draft({ value, onSave }) {
+function Draft({ value, onSave, money }) {
   const [t, setT] = useState(null);
   const done = () => { if (t !== null && t !== value) onSave(t); setT(null); };
-  return <input inputMode="decimal" value={t ?? value} onFocus={e => { setT(value); e.target.select(); }} onInput={e => setT(e.target.value)} onBlur={done} onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { setT(null); e.target.blur(); } }} />;
+  return <input class={money ? 'money' : undefined} inputMode="decimal" value={t ?? value} onFocus={e => { setT(value); e.target.select(); }} onInput={e => setT(e.target.value)} onBlur={done} onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { setT(null); e.target.blur(); } }} />;
 }
 
 export function Debt({ data }) {
@@ -122,7 +122,7 @@ export function Debt({ data }) {
         {sameNote && <span class="head samenote">ⓘ {sameNote}</span>}
         <label class="toggle"><input type="checkbox" checked={rollover} onChange={e => { setRollover(e.target.checked); setPref('debt:rollover', e.target.checked ? '1' : '0'); }} /> <span>Put paid-off debts' payments toward the next one</span></label>
         <span class="head">{rollover ? 'Switched off' : 'Switched on'}: debt-free {flip.never ? 'never with these payments' : <b>{monthName(flip.months)}</b>}{!flip.never && !plan.never && flip.months !== plan.months ? ` (${Math.abs(flip.months - plan.months)} months ${flip.months < plan.months ? 'sooner' : 'later'})` : ''}, <span class="money">{fmt(flip.interest)}</span> interest.</span>
-        <label>Extra per month, on top of the minimums<input inputMode="decimal" value={extraText} onInput={e => setExtraText(e.target.value)} onBlur={e => { const r = readMoney(e.target.value); const v = r === null ? savedExtra : Math.max(0, r); if (v !== savedExtra) setPref('debt:extra', v); setExtraText((v / 100).toFixed(2)); }} /></label>
+        <label>Extra per month, on top of the minimums<input class="money" inputMode="decimal" value={extraText} onInput={e => setExtraText(e.target.value)} onBlur={e => { const r = readMoney(e.target.value); const v = r === null ? savedExtra : Math.max(0, r); if (v !== savedExtra) setPref('debt:extra', v); setExtraText((v / 100).toFixed(2)); }} /></label>
       </div>
 
       <div class="row" style="margin:4px 4px 0;gap:8px"><span class="eyebrow">In payoff order</span><Help k="debtlist" /></div>
@@ -134,7 +134,7 @@ export function Debt({ data }) {
             {id === target && plan.monthly > debts.reduce((s, x) => s + x.min, 0) && <span class="head pos" style="font-size:12px">◎ Gets the extra money now</span>}
             <div class="row" style="gap:10px">
               <label class="sm">Interest rate (APR %)<Draft value={String(d.apr)} onSave={t => { const n = readRate(t); if (n !== null) save(id, { apr: n }); }} /></label>
-              <label class="sm">Minimum a month<Draft value={(d.min / 100).toFixed(2)} onSave={t => { const c = readMoney(t); if (c !== null) save(id, { min: Math.max(0, c) }); }} /></label>
+              <label class="sm">Minimum a month<Draft money value={(d.min / 100).toFixed(2)} onSave={t => { const c = readMoney(t); if (c !== null) save(id, { min: Math.max(0, c) }); }} /></label>
             </div>
             {(!d.aprSet || !d.minSet) && <span class="head" style="font-size:12px">⚠ {[!d.aprSet && 'rate', !d.minSet && 'minimum'].filter(Boolean).join(' and ')} estimated. Enter yours from your statement.</span>}
             <button class="link leaveout" onClick={() => setOut(id, true)}>Leave out of plan</button>

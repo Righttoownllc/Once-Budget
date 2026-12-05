@@ -1,6 +1,6 @@
 // Helpers for the v0.4.0 features. Pure functions over the loaded data.
 import { paydaysBetween, paySchedules } from './paydays.js';
-import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, dataMemo } from './budget.js';
+import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, dataMemo } from './budget.js';
 import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db, atomically } from './store.js';
 import { fmt, monthLabel } from './budget.js';
 import { budgetId } from './platform.js';
@@ -1031,7 +1031,7 @@ const withPref = (d, k, v) => ({ ...d, prefs: { ...d.prefs, [k]: String(v) } });
  * The writes of one cover, with no history batch of its own. Returns { used, took, data } where data
  * is `data` as it will be after the writes (so a following cover reads the right amounts).
  */
-async function coverWrite(data, month, ids, src, amount, caps) {
+async function coverWrite(data, month, ids, src, amount, caps, card = null) {
   // A closed month's assignments are locked: covering never writes into one (the month-end roll of card
   // overspending is separate, autoRoll, and allowed there by design).
   if (isClosedMonth(data, month)) throw new Error(`${monthLabel(month)} is closed`);
@@ -1045,12 +1045,19 @@ async function coverWrite(data, month, ids, src, amount, caps) {
   for (const id of ids) {
     const r = rows.find(x => x.id === id);
     if (!r || r.available >= 0 || left <= 0) continue;
-    const take = Math.min(left, -r.available, caps ? caps[r.id] ?? 0 : Infinity);
+    // Without caps (a whole-category cover), card debt that rolls before `month` is left out
+    // (rollsBefore): when there is some, the cover is capped and marked part 'here', so the ledger
+    // pays what can be covered in `month` (cash, then `month`'s own card pieces) and leaves the older
+    // card debt for its roll. Otherwise it's an ordinary cover (no part), as before.
+    const early = caps ? 0 : rollsBefore(data, month, r.id, null, r.available).total;
+    const take = Math.min(left, -r.available, caps ? caps[r.id] ?? 0 : -r.available - early);
     if (take <= 0) continue;
     await A(r.id, month, r.assigned + take);
-    // A cash-part cover (caps) is marked so the ledger knows it paid cash, not the card part; with the
+    // A part cover (caps, or a capped whole cover) is marked so the ledger knows what it paid: the cash
+    // part, one card's part (card = its account id), or what's coverable here ('here'); with the
     // category's assigned right after it, so lowering the assignment later takes it back (overspendLedger).
-    took.push({ cat: r.id, amount: take, ...(caps ? { part: 'cash', assignedAfter: r.assigned + take } : {}) });
+    const part = caps ? (card ? 'card' : 'cash') : early > 0 ? 'here' : null;
+    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}), assignedAfter: r.assigned + take } : {}) });
     left -= take;
   }
   const used = amount - left;
@@ -1074,21 +1081,26 @@ async function coverWrite(data, month, ids, src, amount, caps) {
 /**
  * Covers `amount` of the overspending in categories `ids` (in order), paid from `src`: 'rta' (Ready to
  * Assign), 'next' (next month's money) or a category id; caps ({ id: cents }) limits each category,
- * for covering only the cash part. One history batch, so Undo puts it back.
+ * for covering only the cash part, or with `card` (an account id) only that card's part. Without caps,
+ * each category is covered up to coverableOverspend (in a later month with rolling on, not the card
+ * debt that rolls before it): logged as part 'here' when that left something out, else as an ordinary
+ * cover (no part). One history
+ * batch, so Undo puts it back.
  */
-export async function coverFrom(data, month, ids, src, amount, label, caps = null) {
+export async function coverFrom(data, month, ids, src, amount, label, caps = null, card = null) {
   beginBatch(label);
-  try { return (await coverWrite(data, month, ids, src, amount, caps)).used; } finally { endBatch(); }
+  try { return (await coverWrite(data, month, ids, src, amount, caps, card)).used; } finally { endBatch(); }
 }
 
 /**
  * Covers from several sources in turn (parts: [{ src, amount }], in order), as one change: one history
  * batch (one Undo) in one database transaction (all of it lands or none). Each part writes what
  * coverFrom would, on the amounts left by the parts before it; caps are shared across the parts.
- * refills: reminder entries to add to the 'refills' pref in the same change (Undo removes them too).
+ * refills: reminder entries to add to the 'refills' pref in the same change (Undo removes them too);
+ * card: with caps, the covers are one card's part (as for coverFrom).
  * Returns the total covered.
  */
-export async function coverFromMany(data, month, ids, parts, label, caps = null, { refills = [] } = {}) {
+export async function coverFromMany(data, month, ids, parts, label, caps = null, { refills = [], card = null } = {}) {
   return atomically(async () => {
     beginBatch(label);
     try {
@@ -1096,7 +1108,7 @@ export async function coverFromMany(data, month, ids, parts, label, caps = null,
       const capLeft = caps ? { ...caps } : null;
       for (const p of parts) {
         if (!(p.amount > 0)) continue;
-        const r = await coverWrite(d, month, ids, p.src, p.amount, capLeft);
+        const r = await coverWrite(d, month, ids, p.src, p.amount, capLeft, card);
         d = r.data; used += r.used;
         if (capLeft) for (const t of r.took) capLeft[t.cat] -= t.amount;
       }
@@ -1209,6 +1221,87 @@ export function cardPartOfOverspend(data, month, row) {
   return overspendByAccount(data, month, row.id, row.available).card;
 }
 
+/**
+ * Card debt in a category's overspending in `month` that rolls to the payoff category at the end of an
+ * EARLIER month, so it can't be covered in `month` (covering it there would only be surplus once that
+ * roll has moved it). Only for a month after this one with rolling on: a card piece rolls at the end of
+ * the month it was spent in, or, if that month has already ended, at the end of this month. ledger:
+ * overspendLedger(data, month, catId, available) (computed here when left out).
+ * Returns { total, byCard: { acctId: { rollMonth: cents } }, byMonth: { rollMonth: cents } }, and for
+ * display, the same by when it moves (byWhen, whenByCard: keys as byMonth, or 'pending' for debt from
+ * an ended month whose roll hasn't run yet: autoRoll moves it when the Budget screen opens).
+ */
+export function rollsBefore(data, month, catId, ledger = null, available = 0) {
+  const out = { total: 0, byCard: {}, byMonth: {}, byWhen: {}, whenByCard: {} };
+  const s = rollSettings(data), now = ym();
+  if (!s.on || !s.payoff || month <= now || catId === s.payoff || catId === HOLD || !data.categories.some(c => c.id === s.payoff)) return out;
+  const o = ledger || overspendLedger(data, month, catId, available);
+  const pending = !s.through || s.through < addMonths(now, -1);   // last month's roll hasn't run
+  for (const p of o.pieces) {
+    if (!p.card) continue;
+    const at = p.month < now ? now : p.month;
+    if (at >= month) continue;
+    const k = (out.byCard[p.acct] ||= {});
+    k[at] = (k[at] || 0) + p.amount;
+    out.byMonth[at] = (out.byMonth[at] || 0) + p.amount;
+    out.total += p.amount;
+    const when = pending && p.month < now ? 'pending' : at;
+    const w = (out.whenByCard[p.acct] ||= {});
+    w[when] = (w[when] || 0) + p.amount;
+    out.byWhen[when] = (out.byWhen[when] || 0) + p.amount;
+  }
+  return out;
+}
+
+/** What of a category's overspending (a monthView row) can be covered in `month`: all of it, less rollsBefore. */
+export function coverableOverspend(data, month, row) {
+  if (!(row.available < 0)) return 0;
+  return -row.available - rollsBefore(data, month, row.id, null, row.available).total;
+}
+
+/** A rollsBefore byWhen-style map as [when, cents] pairs, in the order they move ('pending' first). */
+export const rollWhens = byWhen => Object.entries(byWhen || {}).sort(([a], [b]) => (a === 'pending' ? -1 : b === 'pending' ? 1 : a.localeCompare(b)));
+
+/** When card debt moves to the payoff category, for a sentence: "shortly" (its roll is due) or "on Dec 31". */
+export function rollWhenText(when) {
+  if (when === 'pending') return 'shortly';
+  const [y, mo] = when.split('-').map(Number);
+  return 'on ' + new Date(Date.UTC(y, mo, 0)).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).replace(' ', '\u00a0');
+}
+
+/**
+ * When card debt (a rollsBefore byWhen map) moves to the payoff category, for a sentence: "on Dec 31",
+ * "shortly", or with more than one, "($30.00 shortly and $35.00 on Dec 31)".
+ */
+export function rollWhenPhrase(byWhen) {
+  const ms = rollWhens(byWhen);
+  if (ms.length === 1) return rollWhenText(ms[0][0]);
+  const l = ms.map(([w, x]) => `${fmt(x)} ${rollWhenText(w)}`);
+  return `(${l.slice(0, -1).join(', ')} and ${l[l.length - 1]})`;
+}
+
+/**
+ * Money check's overspent categories (moneyCheck().overspent) split by what can be covered in `month`
+ * (coverableOverspend): fix, [{ r, amount, early }] with something to cover (amount: coverable cents;
+ * early: rollsBefore, the rest, shown as a note); total, the coverable sum; rolling, [{ r, early }]
+ * whose overspending is all card debt that moves to the payoff category before `month` (nothing to fix
+ * here), with rolls, { total, byWhen } of theirs. This month, a past one, or rolling off: all in fix, at
+ * the full amount.
+ */
+export function overspentToFix(data, month, overspent) {
+  const fix = [], rolling = [], rolls = { total: 0, byWhen: {} };
+  let total = 0;
+  for (const r of overspent) {
+    const early = rollsBefore(data, month, r.id, null, r.available);
+    const amount = -r.available - early.total;
+    if (amount > 0) { fix.push({ r, amount, early }); total += amount; continue; }
+    rolling.push({ r, early });
+    rolls.total += early.total;
+    for (const [w, x] of Object.entries(early.byWhen)) rolls.byWhen[w] = (rolls.byWhen[w] || 0) + x;
+  }
+  return { fix, total, rolling, rolls };
+}
+
 /** Clears the part of a "take from next month" that no longer covers anything. */
 export async function clearStaleBorrow(sb, data) {
   const month = addMonths(sb.month, -1);
@@ -1255,8 +1348,11 @@ export async function undoBorrow(data, month, item) {
 
 // ---- Where covers came from ------------------------------------------------------
 /**
- * household_prefs "covers:<month>": [{ to, from ('rta', 'next' or a category id), amount, date, part?, assignedAfter? }],
- * newest last. part 'cash' (with `to`'s assigned right after it) marks a cover of only the cash part.
+ * household_prefs "covers:<month>": [{ to, from ('rta', 'next' or a category id), amount, date, part?, acct?, assignedAfter? }],
+ * newest last. part 'cash' (with `to`'s assigned right after it) marks a cover of only the cash part;
+ * part 'card' with acct (a credit card's account id) a cover of only that card's part; part 'here' a
+ * whole-category cover in a later month with rolling on, capped to leave out card debt that rolls
+ * before it (it pays cash, then that month's card pieces).
  */
 export const coverKey = month => 'covers:' + month;
 /** This month's covers into and out of a category: { got: [...], gave: [...] } (newest first). */

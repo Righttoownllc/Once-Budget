@@ -12,7 +12,7 @@ import { reloadApp } from '../store.js';
 import { isNative, isLocal, budgetId, hasPairing, hasServerBudgets, listBudgets, createServerBudget, setPendingAction, movePairWarning, otherServersNotice, hideUpdateBanner, captureAccess, openCaptureSettings, requestNotifications } from '../platform.js';
 import { serverSettings, saveServerSettings, testServer, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, loadServerBudgets, takeServerBudget } from '../connect.js';
 import { importBackupFile } from '../importjson.js';
-import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awaySignedIn, settleOnboarding, onboarded, obUndo, noteUndo, undoNow, keepAway, connectedEntry } from '../onboarding.js';
+import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awaySignedIn, settleOnboarding, onboarded, obUndo, noteUndo, undoNow, keepAway, connectedEntry, tokenSecret, droppedPairing } from '../onboarding.js';
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const depth = () => (history.state && typeof history.state.ob === 'number' ? history.state.ob : 0);
@@ -284,19 +284,28 @@ export function Onboarding({ data }) {
   };
 
   // After the home address works: the away question, or straight to signing in when an away address is known.
+  // true: on to that screen; false: Back meanwhile, so no screen of its own (the answer is dropped).
   const afterHome = async (paired, r = {}, at = here()) => {
     const c = (await loadCfg()) || {};
-    if (!still(at)) return;
+    if (!still(at)) return false;
     const a = r.away || c.away || '';
     noteUndo({ awayBefore: a });
     setAway(w => ({ ...w, url: a, before: a, err: false, email: '' }));
     const t = a ? await testServer().catch(() => null) : null;
-    if (!still(at)) return;
+    if (!still(at)) return false;
     if (t) setTest(t);
     replace({ step: awayStep(a, t), paired });
+    return true;
   };
 
   // ---- 03a pairing ----
+  // A pairing still out: `pairOut` is the one whose "Pairing with …" `busy` shows, with the screens it
+  // started from. Back (the screens change) frees the screen at once; its late answer is dropped (still())
+  // and doesn't clear a newer wait's busy. `pairRun` is the last pairing's whole run, put-back included:
+  // pairing again waits for it, so a dropped answer's put-back can't undo the newer pairing.
+  const pairOut = useRef(null);
+  const pairRun = useRef(Promise.resolve());
+  useEffect(() => { const p = pairOut.current; if (p && !still(p.at)) { pairOut.current = null; setBusy(''); } }, [stack]);
   const doPair = async (url, code, linkAway, fromLink, k) => {
     if (!validPair(url, code)) return ui.toast("Enter the server address and the 6-digit code from Pair a phone (Settings › Sync & server in your server's browser page)");
     if (fromLink) {
@@ -308,22 +317,48 @@ export function Onboarding({ data }) {
       if (!yes) return;
     }
     setPairErr(null); setPf({ url, code }); setBusy(`Pairing with ${shortAddress(url).replace(/:\d+$/, '')}…`);
-    const at = here();
-    let r;
-    try { r = await pairWithCode(url, code, linkAway, k); }
-    catch (e) {
-      setBusy(''); dispatchEvent(new Event('budget:uiinfo'));
-      const message = e.message || "Couldn't pair with your server.";
-      if (still(at)) setPairErr({ kind: pairErrorKind(message), message, url });
-      return;
-    }
-    hideUpdateBanner(null); dispatchEvent(new Event('budget:uiinfo'));
-    const other = otherServersNotice(r, url);
-    if (other) await tell(other, { title: 'Screens from this server' }).catch(() => {});
-    setPf({ url: '', code: '' });
-    if (still(at)) { setVia('pair'); await afterHome(true, r, at); }
-    setBusy('');
+    const at = here(), mine = { at };
+    pairOut.current = mine;
+    const free = () => { if (pairOut.current === mine) { pairOut.current = null; setBusy(''); } };
+    const before = pairRun.current;
+    let ran; pairRun.current = new Promise(res => { ran = res; });
+    try {
+      await before;   // one dropped by Back, still out: its answer and put-back first
+      if (!still(at)) return free();
+      // Out until its answer is taken: a restart meanwhile puts back what it saved (onboarding.js pairing).
+      const start = obUndo()?.start;
+      noteUndo({ pairing: true });
+      let r;
+      try { r = await pairWithCode(url, code, linkAway, k); }
+      catch (e) {
+        noteUndo({ pairing: false });
+        free(); dispatchEvent(new Event('budget:uiinfo'));
+        const message = e.message || "Couldn't pair with your server.";
+        if (still(at)) setPairErr({ kind: pairErrorKind(message), message, url });
+        return;
+      }
+      hideUpdateBanner(null); dispatchEvent(new Event('budget:uiinfo'));
+      const other = otherServersNotice(r, url);
+      if (other) await tell(other, { title: 'Screens from this server' }).catch(() => {});
+      if (still(at)) setPf({ url: '', code: '' });
+      let took = false;
+      if (still(at)) { setVia('pair'); took = await afterHome(true, r, at); }
+      if (took) noteUndo({ pairing: false });
+      else await putBackPairing(start);
+      free();
+    } finally { ran(); }
   };
+  /**
+   * Back while pairing (or its check) was out: the answer is dropped, but the native side paired all the
+   * same (home and away saved). They go again (droppedPairing), so "On this phone" (or a restart) doesn't
+   * keep a server link the user never saw; the device key stays (server.set can't remove it).
+   */
+  const putBackPairing = start => queued(async () => {
+    const pastHome = !onboarded() && stackRef.current.some(s => s.step === 'address' || PAST_HOME.includes(s.step));
+    const d = droppedPairing(start, (await serverSettings().catch(() => null)) || {}, { local: isLocal(), pastHome });
+    if (d.patch) await saveCfg(d.patch).catch(() => {});
+    if (obUndo()) noteUndo(d.mark ? { addr: true, pairing: false } : { pairing: false });   // none once the stage moved on (the setup wizard)
+  });
   // A pairing link (QR scanned with the camera app) while the first run is open: main.jsx hands it here.
   useEffect(() => {
     const take = () => {
@@ -373,10 +408,11 @@ export function Onboarding({ data }) {
   // The service token that signed in for away (Save token): putting it back after a later token fails
   // needs its secret, which server.get can't read back. This page only: after a restart, only its Client ID.
   const goodToken = useRef(null);
-  const withSecret = p => (goodToken.current && p.cfClientId && p.cfClientId === goodToken.current.id ? { ...p, cfClientSecret: goodToken.current.secret } : p);
+  // No secret for the Client ID going back (a restart, or another ID): the token is cleared (tokenSecret).
+  const withSecret = p => tokenSecret(p, goodToken.current);
   const undoSaved = leaving => {
     const u = obUndo();
-    if (!isNative || !u || !(u.addr || u.away || u.token)) return undoQ.current;
+    if (!isNative || !u || !(u.addr || u.away || u.token || u.pairing)) return undoQ.current;
     return (undoQ.current = undoQ.current.then(async () => {
       const r = undoNow((await serverSettings().catch(() => null)) || {}, leaving);
       if (!r) return;

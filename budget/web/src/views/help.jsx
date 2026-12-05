@@ -98,7 +98,7 @@ export const HELP = {
   server: { title: 'Your own server', body: <>
     <p>Optional. Without a server, your budget lives only on this phone. With one, which you run yourself at home, every phone and browser shares the same budget and changes sync both ways.</p>
     <p>The <b>home address</b> is used on your Wi-Fi, and the <b>away address</b> everywhere else (for example a Tailscale address). Changes made offline sync when you're back.</p>
-    <p>Easiest setup: on the server's <b>Pair a phone</b> page, scan the QR code with your camera, or tap <b>Pair with a code</b>.</p>
+    <p>Easiest setup: in your server's browser page, open <b>Settings › Sync &amp; server › Pair a phone</b> and scan the QR code with your camera, or tap <b>Pair with a code</b>.</p>
   </> },
 
   sharing: { title: 'Who can open this budget', body: <>
@@ -106,7 +106,7 @@ export const HELP = {
     <p>Each person has a level, which an owner picks when sharing and can change any time:</p>
     <p><b>Owner</b>: everything, including sharing, renaming, erasing and restoring it. <b>Change everything</b>: accounts, categories, money, schedules and rules. <b>Add purchases</b>: adds purchases (typed, tap-to-pay, tips) and changes or deletes the ones they added; they can't assign or move money or edit anything else. <b>View only</b>: sees everything, changes nothing.</p>
     <p>Your server checks every change, so a level can't be got around. Someone with a limited level sees a note at the top saying what they can do.</p>
-    <p>How people are told apart depends on how your server signs people in. With <b>Cloudflare</b> you share by email. With a <b>server password</b> (home network), the admin adds each person on the server's Pair a phone page and gives them a code. In <b>open</b> or <b>local</b> mode everyone shares every budget.</p>
+    <p>How people are told apart depends on how your server signs people in. With <b>Cloudflare</b> you share by email. With a <b>server password</b> (home network), the admin adds each person on Pair a phone (Settings › Sync &amp; server in the server's browser page) and gives them a code. In <b>open</b> or <b>local</b> mode everyone shares every budget.</p>
     <p>Whoever runs the server can still read its files and backups, so share a server only with people who trust its owner.</p>
   </> },
 

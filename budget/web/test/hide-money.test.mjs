@@ -12,7 +12,8 @@
 //     moneyText() (checked at the end of this file);
 //   - in a prop of a component listed in PROPS, which draws that prop in .money or through moneyText();
 //   - built into a value listed in ALLOW, with why it's safe.
-// Typed amounts (inputs, Quick add's big amount) aren't fmt() calls and stay readable while editing.
+// Typed amounts (inputs, Quick add's big amount) aren't fmt() calls and stay readable while editing. A box
+// that holds an amount at rest is <input class="money">: its text blurs until focused (hide-money-ui.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -39,7 +40,7 @@ const ALLOW = {
   'widget.js': { widgetSnapshot: 'the home-screen widget: sent with hidden: moneyHidden(), and the widget masks them' },
   'main.jsx': { CatPill: 'its odometer digits (a, b) are drawn in <span class="roll money">' },
   'captures.js': { captureSummary: 'the tap-to-pay banner: main.jsx draws it through moneyText()' },
-  'features.js': { rollLabel: 'the month-end roll\'s undo-history label (beginBatch; Review draws it through moneyText())' },
+  'features.js': { rollLabel: 'the month-end roll\'s undo-history label (beginBatch; Review draws it through moneyText())', rollWhenPhrase: 'when card debt moves to the payoff category: the Cover sheet and Money check draw it through moneyText()' },
   'fun.js': { msg: 'celebration messages: watchMilestones() shows them as toasts' },
   'store.js': { labelFor: 'undo-history labels (see HOSTED)' },
   'views/Accounts.jsx': { msg: "NewAccount's onDone(msg): a toast" },
@@ -49,7 +50,7 @@ const ALLOW = {
     extra: 'category row details: drawn through moneyText(extra)',
     what: 'a Row sub (see PROPS)',
   },
-  'views/Cover.jsx': { eff: 'drawn through moneyText(eff)', itemSub: 'a CoverRow sub (see PROPS)' },
+  'views/Cover.jsx': { eff: 'drawn through moneyText(eff)', itemSub: 'a CoverRow sub (see PROPS)', stay: 'the one-part line: drawn through moneyText(onlyLine())', rollsOutLine: 'the left-out card debt line: drawn through moneyText(rollsOutLine())' },
   'views/Fun.jsx': { goalMsg: 'a toast, and the chip title through moneyMask()' },
   'views/QuickAdd.jsx': { label: "transfer()'s undo-history label (see HOSTED)" },
   'views/Recap.jsx': { facts: 'tiles: value and note drawn through moneyText()' },
@@ -182,6 +183,9 @@ test('print and PDF keep amounts; typed amounts stay readable while editing', ()
   const css = readFileSync(new URL('app.css', SRC), 'utf8');
   assert.match(css, /@media print \{ \.hide-money \.money \{ filter: none; \} \}/);
   assert.match(css, /\.hide-money input\.money/);
+  // input.money's filter: none (below) keeps its border sharp; its text blurs instead while not focused.
+  assert.match(css, /\.hide-money input\.money:not\(:focus\):not\(\.peek\) \{ color: transparent; text-shadow:/);
+  assert.match(css, /@media print \{ \.hide-money input\.money:not\(:focus\):not\(\.peek\) \{ color: var\(--ink\); text-shadow: none; \} \}/);
 });
 
 // The blur is cancelled only for what's being typed: rules under .hide-money that set filter: none.

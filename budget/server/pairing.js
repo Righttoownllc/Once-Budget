@@ -247,7 +247,7 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}
 <button>Sign in</button></form>
 <form class="card" method="post" action="/login/code">
 <b>Signing in as someone else?</b>
-<p class="muted" style="margin:0">If the server's owner added you, ask them for a code from <b>Pair a phone</b> and type it here. If you use this server through Cloudflare, get one yourself there: <b>Settings › Sync &amp; server › Get a code to sign in at home</b>. You'll see only your own budgets.</p>
+<p class="muted" style="margin:0">If the server's owner added you, ask them for a code from <b>Settings › Sync &amp; server › Pair a phone</b> (or <a href="/pair">/pair</a> on this server) and type it here. If you use this server through Cloudflare, get one yourself there: <b>Settings › Sync &amp; server › Get a code to sign in at home</b>. You'll see only your own budgets.</p>
 <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456" required></label>
 <label>Name for this device (optional)<input name="name" placeholder="e.g. Sam's laptop"></label>
 <button>Sign in with a code</button></form>`);

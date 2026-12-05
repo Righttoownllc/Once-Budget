@@ -464,7 +464,7 @@ export function QuickAdd({ data, opts, onClose }) {
                 {splits.map((x, i) => (
                   <div class="row" key={i}>
                     <div style="flex:1;min-width:0"><CatInput data={data} value={x.category_id} onChange={id => setSplits(ss => ss.map((y, j) => j === i ? { ...y, category_id: id } : y))} income={kind === 'in'} spending={kind !== 'in'} small placeholder="Category…" suggest={frequent} month={date.slice(0, 7)} /></div>
-                    <input class="num" inputMode="decimal" style="width:96px;min-height:36px;padding:4px 8px" value={x.amount ? (x.amount / 100).toFixed(2) : ''} placeholder="0.00"
+                    <input class="num money" inputMode="decimal" style="width:96px;min-height:36px;padding:4px 8px" value={x.amount ? (x.amount / 100).toFixed(2) : ''} placeholder="0.00"
                       onInput={e => { const v = parseMoney(e.target.value); setSplits(ss => ss.map((y, j) => j === i ? { ...y, amount: v } : y)); }} />
                     <button class="ghost" style="min-height:36px;padding:4px 6px" onClick={() => setSplits(ss => ss.filter((_, j) => j !== i))}>✕</button>
                   </div>

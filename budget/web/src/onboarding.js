@@ -200,6 +200,8 @@ export const awaySignedIn = test => test?.away?.status === 200;
 //   token       Save token saved a service token
 //   signedIn    the away step signed in (keepAway): its away address stays, even past the address step
 //   kept        what it signed in with (keepAway): { away, tok }, the "before" for any later away attempt
+//   pairing     a pairing (server.pair) is out: it saves home and away when it works, so until its answer
+//               is taken it counts as the address step's save (addr), also after a restart
 /** What onboarding saved and may still have to put back (null: nothing kept). */
 export const obUndo = () => stage?.undo || null;
 /** Remembers what onboarding saved (or has put back), with the stage. Not a step change: no one is told. */
@@ -236,7 +238,7 @@ export function keepAway(away, tokenId) {
  */
 export function undoPatch(u, saved = {}, leaving = {}) {
   if (!u) return null;
-  const addr = !!(leaving.addr && u.addr), away = !!((leaving.addr || leaving.away) && u.away), token = !!((leaving.addr || leaving.away) && u.token);
+  const addr = !!(leaving.addr && (u.addr || u.pairing)), away = !!((leaving.addr || leaving.away) && u.away), token = !!((leaving.addr || leaving.away) && u.token);
   if (!addr && !away && !token) return null;
   const patch = {};
   const keptAway = u.kept?.away ?? (u.signedIn ? saved.away : undefined);
@@ -245,7 +247,31 @@ export function undoPatch(u, saved = {}, leaving = {}) {
   // The token that signed in: its Client ID back (the secret is the caller's to add, it can't be read back).
   const tok = u.kept?.tok;
   if (token && !tok?.keep) Object.assign(patch, tokenAfterSkip(tok || u.start, true));
-  return { patch: Object.keys(patch).length ? patch : null, clear: { ...(addr ? { addr: false } : {}), ...(away ? { away: false } : {}), ...(token ? { token: false } : {}) } };
+  return { patch: Object.keys(patch).length ? patch : null, clear: { ...(addr ? { addr: false, ...(u.pairing ? { pairing: false } : {}) } : {}), ...(away ? { away: false } : {}), ...(token ? { token: false } : {}) } };
+}
+/**
+ * A put-back's token fields, ready for server.set. A Client ID going back needs its secret with it: Save
+ * token overwrote the stored secret, and server.get can't read one back. good: { id, secret } of the token
+ * that signed in on this page (Save token). Without it (after a restart, or another Client ID) the good ID
+ * would go back with the failed token's secret: it looks set, but away answers 401. So the token is
+ * cleared instead (ID and secret); the away address stays. A patch with its own secret, or no Client ID
+ * (clearing, or not about the token), goes as it is.
+ */
+export const tokenSecret = (p, good) => (!p || !p.cfClientId || 'cfClientSecret' in p ? p
+  : good && good.id === p.cfClientId && good.secret ? { ...p, cfClientSecret: good.secret } : { ...p, cfClientId: '', cfClientSecret: '' });
+/**
+ * A pairing whose answer came after Back (dropped: no screen of its own) still saved home and away on the
+ * native side (and its device key, which only pairing again replaces: server.set can't remove it). What
+ * to put back then: { patch } the addresses from before onboarding (start; null: nothing changed), or
+ * { mark } on a step past the home address again (its own put-back takes them: addr), or nothing (patch
+ * null) once this phone has connected meanwhile (not local): then what's saved is the user's. Unlike
+ * undoNow, also once the "On this phone" path has set the flag (the setup wizard): the user chose no server.
+ * saved: server.get's answer now.
+ */
+export function droppedPairing(start, saved = {}, { local = true, pastHome = false } = {}) {
+  if (!local) return { patch: null };
+  if (pastHome) return { patch: null, mark: true };
+  return { patch: addressAfterGiveUp(start || {}, saved) };
 }
 /**
  * undoPatch, for the stage kept now: only while a new install is still in onboarding's own steps. Never

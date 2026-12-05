@@ -206,7 +206,7 @@ test('trust flow, budget paired with a code: {ok, pairAgain} says pair again and
   assert.deepEqual(calls, [{ method: 'ui.trustNewKey', args: { keyId: KEY2 } }]);
   assert.deepEqual(ui.log.map(l => l[0]), ['ask', 'tell', 'pairAgain']);
   assert.equal(ui.log[0][2].safe, true);   // Cancel is the default answer
-  assert.equal(ui.log[1][1], 'Key approved. Now pair this phone again: on your server open Pair a phone, then scan the code or type it here.');
+  assert.equal(ui.log[1][1], "Key approved. Now pair this phone again: in your server's browser page open Settings › Sync & server › Pair a phone, then scan the code or type it here.");
   assert.equal(ui.log[1][1], p.PAIR_AGAIN_MESSAGE);
 });
 

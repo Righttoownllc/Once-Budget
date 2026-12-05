@@ -98,7 +98,7 @@ export function SharingCard({ me }) {
           <label class="field"><span class="lbl">{me.auth === 'password' ? 'Or email' : 'Email'}</span><input type="email" inputMode="email" autocomplete="off" placeholder="the email they sign in to Cloudflare with" value={email} onInput={e => { setEmail(e.target.value); setPerson(''); }} /></label>
           <span class="head">They see this budget the next time they open your server. Your Cloudflare Access policy must let their email in too.</span>
         </>}
-        {me.auth === 'password' && <span class="head">Someone new who won't use Cloudflare? {isNative ? "On your server's Pair a phone page (in a browser)" : <a href="/pair" class="link">On Pair a phone</a>}, Add a person gives them a code to sign in with.</span>}
+        {me.auth === 'password' && <span class="head">Someone new who won't use Cloudflare? {isNative ? "In your server's browser page, under Settings › Sync & server › Pair a phone" : <a href="/pair" class="link">On Pair a phone</a>}, Add a person gives them a code to sign in with.</span>}
         <label class="field"><span class="lbl">They can</span>
           <Select value={level} onChange={e => setLevelPick(e.target.value)}>{LEVELS.filter(l => l[0] !== 'owner').map(([k, l]) => <option value={k}>{l}</option>)}</Select></label>
         <span class="head">{levelOf(level)[2]}. You can change this any time.</span>

@@ -140,9 +140,9 @@ if (authMode === 'password') {
     const code = String(c.req.query('c') || '').replace(/\D/g, '').slice(0, 6);
     const trim = x => String(x || '').trim().replace(/\/+$/, '');
     const u = trim(c.req.query('u')), a = trim(c.req.query('a'));
-    if (code.length !== 6 || !/^https?:\/\//.test(u)) return c.text('This pairing link is incomplete. Show a new code on Pair a phone.', 400);
+    if (code.length !== 6 || !/^https?:\/\//.test(u)) return c.text('This pairing link is incomplete. Show a new code on Pair a phone (Settings › Sync & server › Pair a phone, or /pair on the server).', 400);
     const own = [homeAddress(), awayAddress(), origin(c)].map(trim).filter(Boolean);
-    if (!own.includes(u)) return c.text("This pairing link isn't for this server. Show a new code on its Pair a phone page.", 400);
+    if (!own.includes(u)) return c.text("This pairing link isn't for this server. Show a new code on its Pair a phone page (Settings › Sync & server › Pair a phone, or /pair on that server).", 400);
     return html(c, pairOpenPage(u, a && a !== u && own.includes(a) ? a : '', code));
   });
   app.post('/pair/home', async c => { const v = await viewer(c); if (!v?.admin) return c.redirect('/login'); const f = await c.req.parseBody(); const u = String(f.home || '').trim().replace(/\/+$/, ''); if (u && !/^https?:\/\//.test(u)) return c.redirect(back('The home address must start with http:// or https://')); setHomeAddress(u); return c.redirect(back(u ? 'Home address saved' : 'Home address removed')); });
@@ -170,7 +170,7 @@ if (authMode === 'password') {
     // lets a phone that trusts an old key show this server's current one for comparison.
     if (b && b.k != null && String(b.k).toLowerCase() !== serverKeyId) return c.json({ error: 'This pairing code is for a different server.', keyId: serverKeyId }, 409);
     const got = takePairCode(b.code);
-    if (!got) { failed(ip(c), 'pair'); return c.json({ error: "That code isn't valid. Codes work once, for 10 minutes: show a new one under Pair a phone." }, 401); }
+    if (!got) { failed(ip(c), 'pair'); return c.json({ error: "That code isn't valid. Codes work once, for 10 minutes: show a new one under Pair a phone (Settings › Sync & server in your server's browser page)." }, 401); }
     // The admin's phone paired at home: that's the home address (nobody else's pairing sets it).
     const byAdmin = !got.user_id || got.user_id === admin()?.id;
     if (byAdmin && isPrivate(origin(c)) && !homeAddress()) setHomeAddress(origin(c));

@@ -83,7 +83,7 @@ export function Recap({ data, month: m0 }) {
         <div class="rhero">
           <span class="eyebrow">Your {name}{s.isNow ? ' so far' : ''}</span>
           {s.income || s.spent ? (s.saved >= 0
-            ? <h1>You kept <span class="money">{fmt(s.saved)}</span>{s.income ? <>, {rate}% of what came in</> : ''}</h1>
+            ? <h1>You kept <span class="nowrap"><span class="money">{fmt(s.saved)}</span>{s.income ? ',' : ''}</span>{s.income ? <> {rate}% of what came in</> : ''}</h1>
             : <h1>You spent <span class="money">{fmt(-s.saved)}</span> more than came in</h1>)
             : <h1>A quiet month: nothing came in or went out</h1>}
           {s.prevSpent > 0 && s.spent > 0 && <p>Spending was {s.spent <= s.prevSpent ? 'down' : 'up'} <span class="money">{fmt(Math.abs(s.spent - s.prevSpent))}</span> ({Math.abs(pct(s.spent - s.prevSpent, s.prevSpent))}%) from {monthLabel(addMonths(month, -1)).split(' ')[0]}.</p>}
@@ -101,7 +101,7 @@ export function Recap({ data, month: m0 }) {
           <h2>Where it went</h2>
           {s.top.map(r => (
             <div class="rbar">
-              <div class="row between"><span>{catIcon(data, r) ? catIcon(data, r) + ' ' : ''}{r.name}</span><span><b class="money">{fmt(r.spent)}</b>{r.change !== 0 && <small class={r.change > 0 ? 'up' : 'down'}> {r.change > 0 ? '▲' : '▼'} <span class="money">{fmt(Math.abs(r.change))}</span></small>}</span></div>
+              <div class="row between amtrow"><span>{catIcon(data, r) ? catIcon(data, r) + ' ' : ''}{r.name}</span><span class="rowamt"><b class="money">{fmt(r.spent)}</b>{r.change !== 0 && <small class={r.change > 0 ? 'up' : 'down'}> {r.change > 0 ? '▲' : '▼'} <span class="money">{fmt(Math.abs(r.change))}</span></small>}</span></div>
               <div class="bar"><i style={`width:${Math.round((r.spent / max) * 100)}%`} /></div>
             </div>
           ))}

@@ -84,7 +84,7 @@ export function YearRecap({ data, year: y0 }) {
         <div class="rhero year">
           <span class="eyebrow">Your {year}{s.soFar ? ' so far' : ''}</span>
           {s.income || s.spent ? (s.kept >= 0
-            ? <h1>You kept <span class="money">{fmt(s.kept)}</span>{s.income ? <>, {rate}% of everything that came in</> : ''}</h1>
+            ? <h1>You kept <span class="nowrap"><span class="money">{fmt(s.kept)}</span>{s.income ? ',' : ''}</span>{s.income ? <> {rate}% of everything that came in</> : ''}</h1>
             : <h1>You spent <span class="money">{fmt(-s.kept)}</span> more than came in</h1>)
             : <h1>Nothing recorded for {year} yet</h1>}
           {s.count > 0 && <p>{s.count} purchases across {s.months.filter(p => p.used).length} months.</p>}
@@ -109,7 +109,7 @@ export function YearRecap({ data, year: y0 }) {
           <h2>Where it went</h2>
           {s.top.map(x => (
             <div class="rbar">
-              <div class="row between"><span>{catIcon(data, x.c) ? catIcon(data, x.c) + ' ' : ''}{x.c.name}</span><b class="money">{fmt(x.spent)}</b></div>
+              <div class="row between amtrow"><span>{catIcon(data, x.c) ? catIcon(data, x.c) + ' ' : ''}{x.c.name}</span><b class="money rowamt">{fmt(x.spent)}</b></div>
               <div class="bar"><i style={`width:${Math.round((x.spent / maxCat) * 100)}%`} /></div>
             </div>
           ))}

@@ -428,7 +428,7 @@ function ServerCard({ data }) {
   /** Pair with the server's one-time code, then carry on with the usual connect steps. */
   // k: the server's screens-key fingerprint, only on a pairing link (typed codes have none).
   async function doPair(url, code, away, fromLink, k) {
-    if (!validPair(url, code)) return ui.toast('Enter the server address and the 6-digit code from its Pair a phone page');
+    if (!validPair(url, code)) return ui.toast("Enter the server address and the 6-digit code from Pair a phone (Settings › Sync & server in your server's browser page)");
     if (fromLink) {
       // A link from outside the app for a budget with a server saved (connected or not) could be someone
       // moving it to their server.
@@ -638,7 +638,7 @@ function ServerCard({ data }) {
       <span class="head">Sync this budget with a Once Budget server you run yourself (Docker), and get new features from it without updating the app. You decide how the server is protected; RightToOwn never sees your data.</span>
       {hasPairing() && !open && (pairOpen ? (
         <div class="col" style="gap:8px">
-          <span class="head">On your server's web page, open <b>Pair a phone</b>. Scan its QR code with this phone's camera app, or type the address and code here.</span>
+          <span class="head">In your server's browser page, open <b>Settings › Sync &amp; server › Pair a phone</b>. Scan its QR code with this phone's camera app, or type the address and code here.</span>
           <div class="field"><span class="lbl">Address</span><input value={pf.url} onInput={e => setPf({ ...pf, url: e.target.value })} placeholder="http://192.168.1.10:8085" inputMode="url" autocapitalize="off" /></div>
           <div class="field"><span class="lbl">Code</span><input value={pf.code} onInput={e => setPf({ ...pf, code: e.target.value })} placeholder="123 456" inputMode="numeric" maxLength={7} /></div>
           <div class="row"><button class="primary" disabled={!!busy} onClick={() => doPair(pf.url, pf.code)}>{busy || 'Pair'}</button><button class="ghost" onClick={() => setPairOpen(false)}>Cancel</button></div>
@@ -666,7 +666,7 @@ function ServerCard({ data }) {
       {hasSignedScreens() && <ScreensKeyNote onPairAgain={pairAgain} onChanged={refreshCfg} />}
       {hasPairing() && !open && (pairOpen ? (
         <div class="col" style="gap:8px">
-          <span class="head">On your server's web page, open <b>Pair a phone</b>. Scan its QR code with this phone's camera app, or type the address and code here.</span>
+          <span class="head">In your server's browser page, open <b>Settings › Sync &amp; server › Pair a phone</b>. Scan its QR code with this phone's camera app, or type the address and code here.</span>
           <div class="field"><span class="lbl">Address</span><input value={pf.url} onInput={e => setPf({ ...pf, url: e.target.value })} placeholder="http://192.168.1.10:8085" inputMode="url" autocapitalize="off" /></div>
           <div class="field"><span class="lbl">Code</span><input value={pf.code} onInput={e => setPf({ ...pf, code: e.target.value })} placeholder="123 456" inputMode="numeric" maxLength={7} /></div>
           <div class="row"><button class="primary" disabled={!!busy} onClick={() => doPair(pf.url, pf.code)}>{busy || 'Pair'}</button><button class="ghost" onClick={() => setPairOpen(false)}>Cancel</button></div>
@@ -786,6 +786,7 @@ Everything changed since then is undone. You can reverse the restore with Undo o
 function Privacy() {
   const ui = useUI();
   const [hide, setHide] = useS(moneyHidden());
+  useEffect(() => { const f = () => setHide(moneyHidden()); addEventListener('budget:privacy', f); return () => removeEventListener('budget:privacy', f); }, []);   // the eye button too
   const [lk, setLk] = useS(null);
   useEffect(() => { if (hasAppLock()) lockSettings().then(setLk).catch(() => {}); }, []);
   const change = async s => { try { setLk({ ...lk, ...(await setLock(s)) }); } catch (e) { ui.toast(e.message); } };

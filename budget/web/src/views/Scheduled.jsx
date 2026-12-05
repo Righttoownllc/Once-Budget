@@ -120,7 +120,7 @@ export function Editor({ data, row, onClose }) {
         <div class="seg">{[['out', 'Spent'], ['in', 'Received'], ['transfer', 'Transfer']].map(([k, l]) => <button class={f.kind === k ? 'on' : ''} onClick={() => setF({ ...f, kind: k })}>{l}</button>)}</div>
         {f.kind !== 'transfer' && <div class="field"><span class="lbl">Payee</span><input value={f.payee} onInput={set('payee')} placeholder="Rent, Netflix, Paycheck…" /></div>}
         <div class="row">
-          <div class="field" style="flex:1"><span class="lbl">Amount</span><input class="num" inputMode="decimal" value={f.amount} onInput={set('amount')} placeholder="0.00" /></div>
+          <div class="field" style="flex:1"><span class="lbl">Amount</span><input class="num money" inputMode="decimal" value={f.amount} onInput={set('amount')} placeholder="0.00" /></div>
           <div class="field" style="flex:1"><span class="lbl">Repeats</span><Select value={f.frequency} onChange={set('frequency')}>{Object.entries(FREQ).map(([k, v]) => <option value={k}>{v}</option>)}</Select></div>
         </div>
         <div class="row">

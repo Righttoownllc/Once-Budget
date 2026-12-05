@@ -36,7 +36,7 @@ export function TipClear({ tx, onClose }) {
         ) : (
           <>
             <label class="field"><span class="lbl">Amount your bank shows</span>
-              <input inputMode="decimal" autofocus placeholder={(total / 100).toFixed(2)} value={text} onInput={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(); }} />
+              <input class="money" inputMode="decimal" autofocus placeholder={(total / 100).toFixed(2)} value={text} onInput={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(); }} />
             </label>
             <span class="head">The purchase changes to this amount, and its category follows.</span>
             <button class="primary" disabled={!parseMoney(text)} onClick={save}>Save and clear</button>

@@ -252,18 +252,20 @@ export function AccountDetail({ data, id }) {
 
   const top = (
     <>
-      <div class="row between">
+      <div class="row between accthead">
         <a href="#/accounts" class="round" style="display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:22px;background:rgba(255,255,255,.12);color:#fff;text-decoration:none;font-size:22px" aria-label="Back">‹</a>
-        <div class="col" style="flex:1;margin-left:12px"><span class="eyebrow">{TYPES[acct.type]}{acct.closed ? ' · closed' : ''}</span><span class="title">{acct.name}</span></div>
-        <button class="round" aria-label="Account settings" onClick={() => setSettings(s => !s)}>⋯</button>
-        {sel ? <button class="white" onClick={() => setSel(null)}>Done</button> : <button class="white" onClick={() => setRecon(r => !r)}>Reconcile</button>}
+        <div class="col acctname"><span class="eyebrow">{TYPES[acct.type]}{acct.closed ? ' · closed' : ''}</span><span class="title">{acct.name}</span></div>
+        <div class="row acctacts">
+          <button class="round" aria-label="Account settings" onClick={() => setSettings(s => !s)}>⋯</button>
+          {sel ? <button class="white" onClick={() => setSel(null)}>Done</button> : <button class="white" onClick={() => setRecon(r => !r)}>Reconcile</button>}
+        </div>
       </div>
     </>
   );
 
   return (
     <Shell route="accounts" top={top}>
-      <div class={'strip ' + (liability && acct.balance < 0 ? 'owe' : '')}>
+      <div class={'strip acctstrip ' + (liability && acct.balance < 0 ? 'owe' : '')}>
         <div class="col"><span class="head">Balance</span><Roll class={'money ' + (acct.balance < 0 ? 'neg' : '')} style="font-size:20px;font-weight:700" value={acct.balance} ms={900} /></div>
         <div class="col" style="margin-left:auto;text-align:right"><span class="head">Cleared</span><Roll class="money" style="font-weight:600" value={acct.cleared_balance} ms={900} /></div>
         {!canChangeAll() ? null : liability
@@ -390,7 +392,7 @@ function AccountSettings({ acct, data, onDone, onImport }) {
       <label class="toggle"><input type="checkbox" checked={ed.on_budget} onChange={e => setEd({ ...ed, on_budget: e.target.checked })} /> <span>Counts in the budget{ed.on_budget ? '' : ' (off budget: tracked, but not in Ready to Assign)'}</span></label>
       {isDebt && <div class="grid2">
         <label>Interest rate (APR %)<input class="num" inputMode="decimal" value={ed.apr} onInput={e => setEd({ ...ed, apr: e.target.value })} placeholder={ed.type === 'credit' ? 'e.g. 21.99' : 'e.g. 6.4'} /></label>
-        <label>Minimum payment<input class="num" inputMode="decimal" value={ed.min} onInput={e => setEd({ ...ed, min: e.target.value })} placeholder="0.00" /></label>
+        <label>Minimum payment<input class="num money" inputMode="decimal" value={ed.min} onInput={e => setEd({ ...ed, min: e.target.value })} placeholder="0.00" /></label>
       </div>}
       {ed.type === 'loan' && <label>Kind of loan<Select value={ed.kind} onChange={e => setEd({ ...ed, kind: e.target.value })}>{LOAN_KINDS.map(([k, l, i]) => <option value={k}>{i} {l}</option>)}</Select></label>}
       <label class="toggle"><input type="checkbox" checked={ed.nw} onChange={e => setEd({ ...ed, nw: e.target.checked })} /> <span>Counts in net worth</span></label>
@@ -421,7 +423,7 @@ function CoverageCard({ acct, data, onPay }) {
   if (c.debt === 0) return null;
   return (
     <div class="card">
-      <div class="row between">
+      <div class="row between covhead">
         <div class="col"><span class="eyebrow">Ready to pay <Help k="readytopay" /></span><b class="money pos" style="font-size:20px">{fmt(c.ready)}</b></div>
         <div class="col" style="text-align:right"><span class="eyebrow">Of balance</span><span class="money" style="font-weight:600">{fmt(c.debt)}</span></div>
         {canChangeAll() && <button class="primary" disabled={c.ready === 0} onClick={() => onPay(c.ready)}>Pay <span class="money">{fmt(c.ready)}</span></button>}
@@ -472,7 +474,7 @@ function ReadySources({ acct, data, c, payoff }) {
   return (
     <div class="readysrc">
       <span class="eyebrow">Where the <span class="money">{fmt(c.ready)}</span> comes from</span>
-      {rows.map(r => <div class="row between" key={r.label}><span>{r.label} <span class="head">· {r.sub}</span></span><b class="money">{fmt(r.amt)}</b></div>)}
+      {rows.map(r => <div class="row between amtrow" key={r.label}><span>{r.label} <span class="head">· {r.sub}</span></span><b class="money rowamt">{fmt(r.amt)}</b></div>)}
     </div>
   );
 }
@@ -508,7 +510,7 @@ function Reconcile({ account, txs, onDone }) {
   return (
     <div class="card form">
       <b>Reconcile {account.name}</b>
-      <label><span>Balance on your bank's site right now</span><input class="num" inputMode="decimal" value={stmt} onInput={e => setStmt(e.target.value)} placeholder="0.00" autoFocus /></label>
+      <label><span>Balance on your bank's site right now</span><input class="num money" inputMode="decimal" value={stmt} onInput={e => setStmt(e.target.value)} placeholder="0.00" autoFocus /></label>
       <div class="head">Cleared in app: <b class="money">{fmt(account.cleared_balance)}</b></div>
       {account.tips_pending > 0 && <div class="head">💵 <span class="money">{fmt(account.tips_pending)}</span> in tips hasn't posted at your bank yet. Those purchases stay uncleared: tap the circle on each once your bank shows the full amount.</div>}
       {diff !== null && (diff === 0

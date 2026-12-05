@@ -1,5 +1,68 @@
 [
   {
+    "version": "1.74.9",
+    "date": "2026-12-05",
+    "changes": [
+      "With Roll card overspending on, in a later month: Cover all and covering a whole category skip card debt that already moves to the payoff category at the end of an earlier month, so money isn't set aside twice",
+      "The Cover sheet says what it left out, for example \"$65.00 on cards moves to Card payoff on Dec 31, so it isn't covered here\", or \"Nothing to cover here\"",
+      "Money check counts and covers only what can be covered in that month; categories whose overspending is all moving show under a \"… on cards moves to Card payoff on <date>\" line (Show › lists them) instead of staying to fix",
+      "Card debt from a month whose move hasn't run yet says \"shortly\" instead of a wrong date",
+      "The current month, past months and rolling off are unchanged",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
+    "version": "1.74.8",
+    "date": "2026-12-05",
+    "changes": [
+      "An overspent category's sheet now shows how the overspending was paid: a \"Cash or debit\" part and one part per credit card, each with its own Cover button, plus Cover all",
+      "Cover just the cash part and leave a card's part on the card; covering a card's part pays that card",
+      "In a later month, card debt that moved to the payoff category at the end of an earlier month shows as information only",
+      "Spending on an off-budget card shows as \"Cash, debit or off-budget card\"",
+      "\"Paid with\" is now \"Spending this month\", with cards shown in violet",
+      "Notes under the bar say which part a cover was for",
+      "Card payoff, Credit card and other card categories get a 💳 icon",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
+    "version": "1.74.7",
+    "date": "2026-12-05",
+    "changes": [
+      "Bill reminders now cover every budget on this phone, not just the last one you opened: one reminder per budget, named after the budget when you have more than one",
+      "Tapping a reminder opens that budget's Scheduled list, switching budgets if needed",
+      "Send test no longer replaces a real bill reminder",
+      "After updating, each budget's reminders start again once you've opened that budget",
+      "Needs this app version (the APK)"
+    ]
+  },
+  {
+    "version": "1.74.6",
+    "date": "2026-11-29",
+    "changes": [
+      "Clicking empty space in the Budget and Accounts headers no longer opens Ready to assign, Age of money or Net worth",
+      "Large text: Due and overspent rows, the card's Pay row, recap and report bars, and \"Where it went\" amounts no longer overlap or run off the screen",
+      "Amount boxes keep their usual digits with Hide balances off; sort tabs are equal width again; the tip amount prints",
+      "Pair a phone hints on the sharing screen and the server's own messages say where to find it",
+      "The pairing screen is usable straight away after going back mid-pairing",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
+    "version": "1.74.5",
+    "date": "2026-11-29",
+    "changes": [
+      "The eye button and Settings › Hide balances now always agree, so the first tap works",
+      "Hidden amounts stay unreadable with very large text",
+      "Amount boxes blur their saved amount until you tap into them",
+      "Press and hold to peek no longer picks a category",
+      "Every Pair a phone hint now says where to find it: Settings › Sync & server in your server's browser page",
+      "Large text: the recap keeps its comma with the amount, category names wrap in pickers, and the account header and sort tabs fit",
+      "Setup tidies up after going back mid-pairing, and clears a Cloudflare token it can't fully restore after the app was closed",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.74.4",
     "date": "2026-11-29",
     "changes": [

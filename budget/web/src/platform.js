@@ -214,11 +214,55 @@ export function setMoneyHidden(on) {
   if (typeof document !== 'undefined') document.documentElement.classList.toggle('hide-money', on);
   if (typeof window !== 'undefined') dispatchEvent(new Event('budget:privacy'));   // the home-screen widget follows it
 }
+/** A press on a hidden amount held at least this long is a peek, not a tap: the click after it is dropped. */
+export const PEEK_MS = 350;
+/**
+ * Press and hold to peek. A peek never counts as a tap on what holds the amount (a category picker
+ * tile, a row): with a mouse the browser clicks on release however long the press, so the click right
+ * after a held peek is swallowed. Touch already drops it (a long press isn't a tap). Returns the
+ * handlers, for the test.
+ */
+export function installPeek(doc, now = () => Date.now()) {
+  let down = null, swallowUntil = 0;
+  const clear = () => doc.querySelectorAll('.money.peek').forEach(m => m.classList.remove('peek'));
+  const onDown = e => {
+    swallowUntil = 0; down = null;
+    const m = e.target?.closest && e.target.closest('.money');
+    if (!m || !doc.documentElement.classList.contains('hide-money')) return;
+    m.classList.add('peek'); down = now();
+  };
+  const onUp = () => { if (down !== null && now() - down >= PEEK_MS) swallowUntil = now() + 600; down = null; clear(); };
+  const onCancel = () => { down = null; clear(); };
+  const onClick = e => { if (swallowUntil && now() <= swallowUntil) { swallowUntil = 0; e.preventDefault(); e.stopPropagation(); } };
+  doc.addEventListener('pointerdown', onDown, true);
+  doc.addEventListener('pointerup', onUp, true);
+  doc.addEventListener('pointercancel', onCancel, true);
+  doc.addEventListener('pointerleave', clear, true);
+  doc.addEventListener('click', onClick, true);
+  return { onDown, onUp, onCancel, onClick };
+}
+/**
+ * Android's font size reaches the WebView as text zoom, which enlarges text but not em or px lengths,
+ * so a blur sized in em stays small on big digits. --tz (1 normally, 2 at the largest font) scales it.
+ */
+function measureTextZoom() {
+  try {
+    const s = document.createElement('span');
+    s.style.cssText = 'position:absolute;visibility:hidden;font-size:100px;line-height:1';
+    s.textContent = 'x';
+    (document.body || document.documentElement).appendChild(s);
+    const z = parseFloat(getComputedStyle(s).fontSize) / 100;
+    s.remove();
+    document.documentElement.style.setProperty('--tz', String(z > 0 ? Math.round(z * 100) / 100 : 1));
+  } catch {}
+}
 if (typeof document !== 'undefined') {
   document.documentElement.classList.toggle('hide-money', moneyHidden());
-  const peek = on => e => { const m = e.target.closest && e.target.closest('.money'); if (m) m.classList.toggle('peek', on); };
-  document.addEventListener('pointerdown', peek(true));
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) document.addEventListener(ev, () => document.querySelectorAll('.money.peek').forEach(m => m.classList.remove('peek')), true);
+  installPeek(document);
+  measureTextZoom();
+  addEventListener('resize', measureTextZoom);
+  // Another tab of the browser version switched it.
+  addEventListener('storage', e => { if (e.key === HIDE_KEY) { document.documentElement.classList.toggle('hide-money', moneyHidden()); dispatchEvent(new Event('budget:privacy')); } });
 }
 
 /** Bridge v8: app lock with the phone's screen lock. */
@@ -309,7 +353,7 @@ export const trustKeyMessage = (keyId, seenKeyId, seenVia) =>
   'or in the server\'s log ("Screens key: …"). Only continue if it shows the new key.' +
   (seenVia === 'http' ? '\n\nThis new key reached the phone over plain http on your network, so check it on your https address or in the server log, not over http.' : '');
 /** After trusting a new key for a budget paired with a code: pairing again is what re-pins it. */
-export const PAIR_AGAIN_MESSAGE = 'Key approved. Now pair this phone again: on your server open Pair a phone, then scan the code or type it here.';
+export const PAIR_AGAIN_MESSAGE = 'Key approved. Now pair this phone again: in your server\'s browser page open Settings › Sync & server › Pair a phone, then scan the code or type it here.';
 /**
  * Re-pin to exactly the key the server offered (seenKeyId from ui.info); the app refuses any other.
  * {ok} (re-pinned), {ok, pairAgain} (a budget paired with a code: approved, pair again to re-pin) or

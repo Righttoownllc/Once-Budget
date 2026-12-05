@@ -491,7 +491,7 @@ test('B: a token that signed in is the baseline: a later failed token is put bac
   assert.deepEqual(OB.undoNow({ ...saved, cfClientId: 'good-id.access' }, { away: true }).patch, { away: SIGNED });
   // The page puts the good secret back with its Client ID (withSecret).
   const s = src('views/Onboarding.jsx');
-  assert.match(s, /const withSecret = p => \(goodToken\.current && p\.cfClientId && p\.cfClientId === goodToken\.current\.id \? \{ \.\.\.p, cfClientSecret: goodToken\.current\.secret \} : p\);/);
+  assert.match(s, /const withSecret = p => tokenSecret\(p, goodToken\.current\);/);
 });
 test('B: QA19 as written: keepAway(address) alone, after a token saved on that attempt, never clears it later', async () => {
   OB.setStage({ step: 'welcome' });
@@ -516,8 +516,8 @@ test('A: an answer that comes after Back is dropped (sign-in, Save token, Connec
   assert.match(body('signInAway'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n\s*setTest\(t\);\s*if \(awaySignedIn\(t\)\) \{ keepAway/);
   assert.match(body('saveToken'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n\s*setTest\(t\);\s*if \(awaySignedIn\(t\)\) \{ keepAway/);
   assert.match(body('connectAddress'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n[\s\S]*go\(\{ step: next \}\);/);
-  assert.match(body('afterHome'), /if \(!still\(at\)\) return;\s*if \(t\) setTest\(t\);\s*replace\(\{ step: awayStep\(a, t\), paired \}\);/);
-  assert.match(body('doPair'), /if \(still\(at\)\) \{ setVia\('pair'\); await afterHome\(true, r, at\); \}/);
+  assert.match(body('afterHome'), /if \(!still\(at\)\) return false;\s*if \(t\) setTest\(t\);\s*replace\(\{ step: awayStep\(a, t\), paired \}\);\s*return true;/);
+  assert.match(body('doPair'), /if \(still\(at\)\) \{ setVia\('pair'\); took = await afterHome\(true, r, at\); \}/);
   assert.match(body('skipAway'), /if \(still\(at\)\) go\(\{ step: 'awayLater' \}\);/);
   assert.match(s, /loadServerBudgets\(\)\.then\(r => \{\s*if \(!still\(at\)\) return;/);
   // Saves go in turn with the put-backs, so Back mid-save puts back what that save wrote.
@@ -531,4 +531,66 @@ test('C: the pairing screens say where Pair a phone is', () => {
   assert.equal((s.match(/Pair a phone/g) || []).length, 5);
   for (const line of s.split('\n').filter(l => /Pair a phone/.test(l))) assert.match(line, /Settings › Sync (&amp;|&) server/, line.trim().slice(0, 80));
   assert.doesNotMatch(s, /On your server, open <b>Pair a phone<\/b>/);
+});
+
+// ---- QA 1.74.4: a good token's Client ID never goes back with a bad secret (1); a pairing that finished
+// after Back is put back (2) ------------------------------------------------------------------------------
+test('1: after a restart, the good Client ID isn\'t paired with the failed token\'s secret: the token is cleared, away stays', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo({ start: { ...NEW, home: HOME }, awayBefore: SIGNED });
+  OB.noteUndo({ away: true, token: true }); OB.keepAway(SIGNED, 'good-id.access');   // "Your away address works"
+  OB.noteUndo({ addr: true, awayBefore: TYPED });                                     // Back; away TYPED, Connect
+  OB.noteUndo({ away: true, token: true });                                           // Save token (bad): fails
+  // Force-stop: the page's copy of the good secret is gone; the marks are kept with the stage.
+  OB.resetForTest();
+  const saved = { home: HOME, away: TYPED, cfClientId: 'bad-id.access', hasSecret: true };
+  const r = OB.undoNow(saved, { addr: true, away: true });   // the relaunch opens the welcome
+  assert.deepEqual(r.patch, { home: HOME, away: SIGNED, cfClientId: 'good-id.access' }, 'undoPatch asks for the good ID back…');
+  assert.deepEqual(OB.tokenSecret(r.patch, null), { home: HOME, away: SIGNED, cfClientId: '', cfClientSecret: '' },
+    '…but with no secret for it the token goes (ID and secret); the signed-in away address stays');
+  // On the same page the good secret is known: the good token comes back whole.
+  const good = { id: 'good-id.access', secret: 'good-secret' };
+  assert.deepEqual(OB.tokenSecret(r.patch, good), { ...r.patch, cfClientSecret: 'good-secret' });
+  assert.deepEqual(OB.tokenSecret(r.patch, { id: 'other-id.access', secret: 'x' }).cfClientId, '', 'another ID\'s secret never pairs with it');
+  // Patches that clear the token, carry their own secret, or don't touch it go as they are.
+  for (const p of [{ away: '', cfClientId: '', cfClientSecret: '' }, { cfClientId: 'x.access', cfClientSecret: 's' }, { home: '', away: '' }, null])
+    assert.deepEqual(OB.tokenSecret(p, null), p);
+  // A token from before onboarding (its secret overwritten by one saved here): cleared too, not ID + wrong secret.
+  const pre = OB.undoPatch({ start: { ...NEW, cfClientId: 'old-id.access', hasSecret: true }, awayBefore: '', away: true, token: true }, saved, { away: true });
+  assert.deepEqual(OB.tokenSecret(pre.patch, null), { away: '', cfClientId: '', cfClientSecret: '' });
+  const s = src('views/Onboarding.jsx');
+  assert.match(s, /if \(r\.patch\) await saveCfg\(withSecret\(r\.patch\)\)/, 'every put-back goes through it');
+});
+test('2: a pairing whose answer came after Back: its addresses go again (droppedPairing)', () => {
+  const saved = { home: HOME, away: AWAY, cfClientId: '', hasSecret: false, paired: true };
+  assert.deepEqual(OB.droppedPairing(NEW, saved), { patch: { home: '', away: '' } }, 'home and away as before onboarding');
+  assert.deepEqual(OB.droppedPairing(undefined, saved), { patch: { home: '', away: '' } }, 'no snapshot yet: a new install had none');
+  assert.deepEqual(OB.droppedPairing(NEW, { home: '', away: '' }), { patch: null }, 'pairing saved nothing (it failed natively too)');
+  assert.deepEqual(OB.droppedPairing(NEW, saved, { local: false }), { patch: null }, 'connected meanwhile: the user\'s now');
+  assert.deepEqual(OB.droppedPairing(NEW, saved, { pastHome: true }), { patch: null, mark: true }, 'on a server step again: its own put-back takes them');
+  const s = src('views/Onboarding.jsx');
+  const i = s.indexOf('const doPair = async'), body = s.slice(i, s.indexOf('\n  };', i));
+  assert.match(body, /const start = obUndo\(\)\?\.start;\s*noteUndo\(\{ pairing: true \}\);/, 'marked before it starts');
+  assert.match(body, /catch \(e\) \{\s*noteUndo\(\{ pairing: false \}\);/, 'a failed pairing saved no addresses');
+  assert.match(body, /if \(took\) noteUndo\(\{ pairing: false \}\);\s*else await putBackPairing\(start\);/, 'taken: kept; dropped: put back');
+  assert.match(s, /const putBackPairing = start => queued\(async \(\) => \{[\s\S]*?droppedPairing\(start, [\s\S]*?\{ local: isLocal\(\), pastHome \}\);\s*if \(d\.patch\) await saveCfg\(d\.patch\)/);
+  assert.match(s, /!\(u\.addr \|\| u\.away \|\| u\.token \|\| u\.pairing\)/, 'a pairing still out counts for the put-back');
+});
+test('2: force-stopped while pairing was out: the relaunch (welcome) puts back what it saved', async () => {
+  await OB.decideOnboarding({ facts: async () => FRESH, native: true });
+  OB.noteUndo({ start: NEW });
+  OB.noteUndo({ pairing: true });
+  OB.resetForTest();
+  const r = OB.undoNow({ home: HOME, away: AWAY }, { addr: true, away: true });
+  assert.deepEqual(r.patch, { home: '', away: '' });
+  assert.deepEqual(r.clear, { addr: false, pairing: false });
+  OB.noteUndo(r.clear);
+  assert.equal(OB.undoNow({ home: '', away: '' }, { addr: true, away: true }), null, 'once is enough');
+  // Back while it was out, before it saved anything: nothing to put back yet, the mark goes (the late
+  // answer puts back on its own, droppedPairing).
+  OB.noteUndo({ pairing: true });
+  assert.deepEqual(OB.undoNow({ home: '', away: '' }, { addr: true, away: true }), { patch: null, clear: { addr: false, pairing: false } });
+  // Taken (on to the away question): not a put-back on leaving the away step alone.
+  OB.noteUndo({ pairing: true }); OB.noteUndo({ pairing: false });
+  assert.equal(OB.undoNow({ home: HOME, away: AWAY }, { away: true }), null);
 });

@@ -7,7 +7,7 @@ const SUGGEST = [
   [/internet|wifi|broadband/i, '🌐'], [/phone|mobile|cell/i, '📱'], [/insurance/i, '🛡️'],
   [/grocer|food\b|supermarket/i, '🛒'], [/gas\b|fuel|petrol/i, '⛽'], [/dining|restaurant|eating out|takeout|take-out/i, '🍽️'],
   [/coffee|cafe/i, '☕'], [/household|home goods|supplies/i, '🧺'], [/stream|netflix|subscription/i, '📺'],
-  [/hobb/i, '🎨'], [/car payment|auto loan|car loan/i, '🚙'], [/car|auto|vehicle|registration|smog/i, '🚗'],
+  [/hobb/i, '🎨'], [/car payment|auto loan|car loan/i, '🚙'], [/car(?!d)|auto|vehicle|registration|smog/i, '🚗'],
   [/loan|debt|payoff|card/i, '💳'], [/emergency/i, '🆘'], [/vacation|travel|trip|holiday/i, '✈️'],
   [/saving|goal/i, '🐷'], [/gift|christmas|birthday/i, '🎁'], [/kid|child|daycare|school|tuition/i, '🧒'],
   [/pet|dog|cat\b|vet/i, '🐾'], [/health|medical|doctor|dental|pharmacy/i, '🩺'], [/gym|fitness|sport/i, '🏋️'],

@@ -66,7 +66,7 @@ function AssignCell({ r, month, locked }) {
   const [v, setV] = useState(null);
   if (!r) return null;
   return (
-    <input class="num cellin" inputMode="decimal" disabled={locked} value={v ?? (r.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
+    <input class="num cellin money" inputMode="decimal" disabled={locked} value={v ?? (r.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
       onInput={e => setV(e.target.value)} onBlur={async () => { if (v !== null) { const c = readMoney(v); setV(null); if (c !== null && c !== r.assigned) await assign(r.id, month, c); } }}
       onKeyDown={e => e.key === 'Enter' && e.target.blur()} />
   );
@@ -136,7 +136,7 @@ function CellSheet({ data, c, month, r, onClose }) {
           {c.target > 0 && <span><span class="head">Target</span><b class="money">{fmt(c.target)}</b></span>}
         </div>
         {locked ? <span class="head">{monthLabel(month)} is closed. Reopen it under Settings › Budget rules to change it.</span> : <>
-          <label class="field"><span class="lbl">Assigned</span><input class="num" inputMode="decimal" autofocus value={v} onFocus={e => e.target.select()} onInput={e => setV(e.target.value)} onKeyDown={e => e.key === 'Enter' && save(typed)} /></label>
+          <label class="field"><span class="lbl">Assigned</span><input class="num money" inputMode="decimal" autofocus value={v} onFocus={e => e.target.select()} onInput={e => setV(e.target.value)} onKeyDown={e => e.key === 'Enter' && save(typed)} /></label>
           <div class="chips">
             {prev && prev.assigned > 0 && <button class="chip" onClick={() => setV((prev.assigned / 100).toFixed(2))}>Same as {monthLabel(addMonths(month, -1)).split(' ')[0]}: <span class="money">{fmt(prev.assigned)}</span></button>}
             {c.target > 0 && <button class="chip" onClick={() => setV((c.target / 100).toFixed(2))}>Target: <span class="money">{fmt(c.target)}</span></button>}

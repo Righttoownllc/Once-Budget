@@ -227,8 +227,10 @@ window.__goRoute = goRoute;   // used by the Android shell for notification taps
 
 /** Hide/show balances (privacy mode). */
 function EyeToggle() {
-  const [hidden, setHidden] = useState(moneyHidden());
-  const flip = () => { setMoneyHidden(!hidden); setHidden(!hidden); };
+  // Follows the setting wherever it changes (Settings › Privacy & security too), not just its own taps.
+  const [hidden, setHidden] = useState(moneyHidden);
+  useEffect(() => { const f = () => setHidden(moneyHidden()); f(); addEventListener('budget:privacy', f); return () => removeEventListener('budget:privacy', f); }, []);
+  const flip = () => { const on = !moneyHidden(); setMoneyHidden(on); setHidden(on); };
   return (
     <button class="eye" style="margin-left:auto" onClick={flip} aria-pressed={hidden} aria-label={hidden ? 'Show balances' : 'Hide balances'} title={hidden ? 'Show balances' : 'Hide balances'}>
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
