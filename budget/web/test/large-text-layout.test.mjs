@@ -167,3 +167,37 @@ test('a dialog overlay (.scrim) added or removed anywhere in the page re-sends t
   stop();
   assert.equal(mo.off, true, 'stopped');
 });
+
+// Category sheet QA: the category sheet at font scale 2.0 showed "Clos", amounts cut to "-$8…", and the Goal /
+// Monthly target row ran 41px off the sheet (layout checked on an emulator at 1.0, 1.3, 1.5 and 2.0).
+test('category sheet: Close keeps its word, the name flows under it, the amounts wrap to fewer columns, Goal/target and the spending header wrap', () => {
+  const b = readFileSync(new URL('../src/views/Budget.jsx', import.meta.url), 'utf8');
+  // Close comes first so it can float top right; the name flows around it and then takes the whole width
+  // under it, instead of a narrow column beside a 108px Close (QA: "Fictio/nal" at 320px, font 2.0).
+  assert.match(b, /<div class="catdetail-head">\s*<button class="ghost" onClick=\{onClose\}>Close<\/button>\s*<b class="catdetail-name"><Icon data=\{data\} c=\{c\} \/>\{c\.name\}<\/b>\s*<span class="head">/,
+    'Close, then the name (icon inline), then the group line, in one block');
+  assert.match(rules('.catdetail-head'), /display:\s*flow-root/, 'the header holds its floated Close');
+  const close = rules('.catdetail-head > button');
+  assert.match(close, /float:\s*right/);
+  assert.match(close, /min-height:\s*48px/, '48px tap target');
+  assert.match(close, /margin:\s*-4px 0 -4px 8px/, 'the extra height hangs outside the 40px row, so normal text looks the same');
+  const name = rules('.catdetail-name');
+  assert.match(name, /display:\s*block/, 'not a flex row: text flows around Close and the icon sits on the first line');
+  assert.match(name, /overflow-wrap:\s*break-word/, 'a word moves under Close before it is broken; only a word longer than a line breaks');
+  assert.doesNotMatch(name, /anywhere/, 'anywhere split ordinary words beside Close');
+  assert.match(rules('.catdetail-name > .cicon'), /vertical-align:/, 'the icon stays centred on a one-line name');
+  // "Spending · 6 months" and "avg $X/mo · target $Y" ran 26px off a 320px sheet at font 2.0.
+  assert.match(b, /<div class="row between trendhead"><span class="eyebrow">Spending · 6 months<\/span>/);
+  assert.match(rules('.row.trendhead'), /flex-wrap:\s*wrap/);
+  const nums = rules('.catdetail-nums'), tile = rules('.catdetail-nums > div');
+  assert.doesNotMatch(nums, /grid-template-columns/, 'no fixed three columns');
+  assert.match(nums, /display:\s*flex/);
+  assert.match(nums, /flex-wrap:\s*wrap/);
+  assert.match(tile, /flex:\s*1 1 0(px)?\b/, 'equal thirds while they fit');
+  assert.match(tile, /min-width:\s*max-content/, 'a tile is never narrower than its amount, so it wraps instead of cutting it');
+  assert.match(rules('.catdetail .grid2'), /flex-wrap:\s*wrap/);
+  const g = rules('.catdetail .grid2 > *');
+  assert.match(g, /max-width:\s*100%/, 'at least its content (the select\'s longest option), but never wider than the sheet');
+  assert.doesNotMatch(g, /min-width:\s*0/, 'a select narrower than its option would cut it: wrap instead');
+  assert.match(g, /flex:\s*1 1 calc\(\d+(\.\d+)?em \* var\(--tz, 1\)\)/, 'the wrap point follows the phone\'s text zoom');
+});

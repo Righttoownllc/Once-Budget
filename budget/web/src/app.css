@@ -295,6 +295,9 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .grid .tot td { font-weight: 600; }
 .cellin { width: 84px; padding: 3px 6px; min-height: 0; font-size: 12.5px; text-align: right; }
 .cellin:disabled { background: none; border-color: transparent; }
+/* "Spending · 6 months" and its average: side by side while they fit, else the average on its own line. */
+.row.trendhead { flex-wrap: wrap; row-gap: 2px; }
+.row.trendhead > .head { margin-left: auto; overflow-wrap: break-word; }
 .trend { display: flex; align-items: flex-end; gap: 4px; height: 44px; margin-top: 6px; }
 .trend .b { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 2px; position: relative; }
 .trend .b i { display: block; width: 100%; max-width: 28px; border-radius: 3px 3px 0 0; background: var(--pos); opacity: .75; }
@@ -1158,9 +1161,25 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 .nwrow { background: var(--chip); border-radius: 10px; padding: 8px 10px; align-items: center; gap: 8px; }
 /* A category's details as a pop-up */
 .catdetail { gap: 10px; }
-.catdetail-name { font-size: 18px; display: flex; align-items: center; gap: 6px; }
-.catdetail-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.catdetail-nums > div { display: flex; flex-direction: column; background: var(--chip); border-radius: 12px; padding: 8px 10px; min-width: 0; }
+/* The header: Close floats top right and the name flows around it, so with large text (the phone's text
+   zoom, which em doesn't follow) a long name runs beside Close and then under it at full width. A word
+   that doesn't fit beside Close moves under it; only a word longer than a whole line is broken. Close
+   keeps its whole word and a 48px tap area (the extra height hangs outside the row, so normal text looks
+   the same). The icon is inline, so it sits on the name's first line; its small drop centres it on that
+   line exactly as the old flex row did (the emoji's box is taller than the text's). */
+.catdetail-head { display: flow-root; }
+.catdetail-head > button { float: right; min-height: 48px; margin: -4px 0 -4px 8px; }
+.catdetail-name { display: block; font-size: 18px; overflow-wrap: break-word; }
+.catdetail-name > .cicon { margin-right: 12px; vertical-align: -0.0275em; }
+.catdetail-head > .head { display: block; margin-top: 2px; }
+/* The three amounts: equal thirds while they fit; a tile is never narrower than its amount, so with
+   large text they wrap to 2 + 1 or a column instead of cutting an amount to "-$1...". */
+.catdetail-nums { display: flex; flex-wrap: wrap; gap: 6px; }
+.catdetail-nums > div { flex: 1 1 0; display: flex; flex-direction: column; background: var(--chip); border-radius: 12px; padding: 8px 10px; min-width: max-content; }
+/* Goal and Monthly target side by side while both fit (each at least ~11em of text, times --tz, and its
+   own content), else one per line, never wider than the sheet: the grid's two columns ran 41px off it. */
+.catdetail .grid2 { display: flex; flex-wrap: wrap; }
+.catdetail .grid2 > * { flex: 1 1 calc(11em * var(--tz, 1)); max-width: 100%; }
 .catdetail-nums b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Quick add with the keypad folded away: the amount is tappable, and Save sits on its own row */
 .amt.tapamt { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 6px; text-decoration-thickness: 2px; }

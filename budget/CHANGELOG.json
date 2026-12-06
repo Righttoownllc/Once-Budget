@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.74.10",
+    "date": "2026-12-05",
+    "changes": [
+      "A category's sheet works at large text: Close is always fully visible and easy to tap, long category names wrap beside and under it, and the icon sits on the first line",
+      "Assigned, Spent and Available never cut amounts short: they wrap to two lines, or stack at large text",
+      "Goal and Monthly target go one per line at large text instead of running off the screen",
+      "The \"Spending · 6 months\" average wraps on narrow phones, so the sheet no longer scrolls sideways",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.74.9",
     "date": "2026-12-05",
     "changes": [

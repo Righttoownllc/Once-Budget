@@ -928,9 +928,12 @@ function CatSheet({ c, data, month, onClose, children }) {
     <div class="scrim" onClick={e => e.target === e.currentTarget && onClose()}>
       <div class="sheet catdetail" role="dialog" aria-modal="true" aria-label={c.name}>
         <div class="handle" />
-        <div class="row between" style="align-items:flex-start">
-          <div class="col" style="min-width:0"><b class="catdetail-name"><Icon data={data} c={c} />{c.name}</b><span class="head">{c.group_name} · {monthLabel(month)}</span></div>
+        {/* Close floats top right and the name flows around it, so with large text a long name gets the
+            whole width under Close instead of a narrow column beside it. */}
+        <div class="catdetail-head">
           <button class="ghost" onClick={onClose}>Close</button>
+          <b class="catdetail-name"><Icon data={data} c={c} />{c.name}</b>
+          <span class="head">{c.group_name} · {monthLabel(month)}</span>
         </div>
         <div class="catdetail-nums">
           <div><span class="head">Assigned</span><b class="money">{fmt(c.assigned)}</b></div>
@@ -1111,7 +1114,7 @@ function Trend({ c, data, month }) {
   if (!spent.some(x => x > 0)) return null;
   return (
     <div>
-      <div class="row between"><span class="eyebrow">Spending · 6 months</span><span class="head">avg <span class="money">{fmt(Math.round(spent.reduce((a, b) => a + b, 0) / spent.length))}</span>/mo{moneyText(c.target ? ` · target ${fmt(c.target)}` : '')}</span></div>
+      <div class="row between trendhead"><span class="eyebrow">Spending · 6 months</span><span class="head">avg <span class="money">{fmt(Math.round(spent.reduce((a, b) => a + b, 0) / spent.length))}</span>/mo{moneyText(c.target ? ` · target ${fmt(c.target)}` : '')}</span></div>
       <div class="trend">
         {months.map((m, i) => (
           <div class="b" key={m} title={moneyMask(`${monthLabel(m)}: ${fmt(spent[i])}`)}>
