@@ -50,9 +50,11 @@ test('an amount box keeps its own digits with Hide balances off; .num boxes stay
   assert.ok(i >= 0 && j > i, 'input.money:not(.num) undoes .money\'s tabular digits, after it');
   assert.match(css, /input\.num \{ text-align: right; font-variant-numeric: tabular-nums; \}/);
   // The boxes that had no class before "money" was added (Debt extra and minimum, Needs target, TipClear).
-  assert.match(read('views/Debt.jsx'), /return <input class=\{money \? 'money' : undefined\}/);
-  assert.match(read('views/Debt.jsx'), /on top of the minimums<input class="money"/);
-  assert.match(read('views/Budget.jsx'), /'Target each month'\}<input class="money"/);
+  // (Since 1.74.12 the bordered ones sit in a .mbox wrapper, which sets no digits of its own.)
+  assert.match(read('views/Debt.jsx'), /const box = <input class=\{money \? 'money' : undefined\}/);
+  assert.match(read('views/Debt.jsx'), /on top of the minimums<span class="mbox"><input class="money"/);
+  assert.match(read('views/Budget.jsx'), /'Target each month'\}<span class="mbox"><input class="money"/);
+  assert.doesNotMatch(css, /\.mbox[^{]*\{[^}]*font-variant/);
   assert.match(read('views/TipClear.jsx'), /<input class="money" inputMode="decimal"/);
 });
 
@@ -64,7 +66,9 @@ test('sort tabs: equal widths, wrapping with large text', () => {
 });
 
 test('print shows an amount box\'s placeholder amount (TipClear) unblurred', () => {
-  assert.match(css, /@media print \{ \.hide-money input\.money::placeholder \{ color: revert; text-shadow: none; \} \}/);
+  // 1.74.12: the placeholder blurs with its box (filter), which print turns off, focused and empty too.
+  assert.match(css, /@media print \{ \.hide-money input\.money:not\(:focus\):not\(\.peek\), \.hide-money \.field input\.money:placeholder-shown:not\(\.peek\) \{ filter: none; \} \}/);
+  assert.doesNotMatch(css, /::placeholder \{[^}]*(text-shadow|transparent)/, 'nothing else hides the placeholder');
 });
 
 test('Sharing names Settings › Sync & server for Pair a phone', () => {
@@ -87,11 +91,13 @@ test('large text: Due rows, the Recap bar and a card\'s Ready to pay row wrap', 
   assert.equal(decl('.due .dueacts', 'margin-left'), 'auto');
   assert.equal(decl('.due .main', 'flex'), '1', 'other .due rows (Scheduled, History, CSV import) unchanged');
   assert.equal(decl('.report-bar', 'flex-wrap'), 'wrap');
-  // Equal auto margins before the month navigator and Save as PDF keep the navigator centred between ✕ and
-  // Save (as justify-content: space-between did); when Save drops under, it stays right-aligned.
-  assert.equal(decl('.report-bar', 'justify-content'), 'space-between');
-  assert.equal(decl('.report-bar > :last-child', 'margin-left'), 'auto');
+  // Equal auto margins either side of the month navigator keep it centred between ✕ and Save (as
+  // justify-content: space-between did), and between ✕ and the edge when Save drops under (1.74.12: it sat
+  // at the right); flex-end keeps Save right-aligned on its own line.
+  assert.equal(decl('.report-bar', 'justify-content'), 'flex-end');
+  assert.equal(decl('.report-bar > :last-child', 'margin-left'), undefined);
   assert.equal(decl('.report-bar > :nth-child(2)', 'margin-left'), 'auto');
+  assert.equal(decl('.report-bar > :nth-child(2)', 'margin-right'), 'auto');
   for (const f of ['views/Recap.jsx', 'views/YearRecap.jsx', 'views/Report.jsx']) {
     const bar = read(f).match(/<div class="report-bar no-print">([\s\S]*?)\n {6}<\/div>\n/)[1];
     assert.equal((bar.match(/^ {8}<(?!\/)/gm) || []).length, 3, f + ': the bar has three children: ✕, the month navigator, Save');
@@ -103,14 +109,15 @@ test('large text: Due rows, the Recap bar and a card\'s Ready to pay row wrap', 
   assert.equal(decl('.row.covhead > button', 'margin-left'), 'auto');
 });
 
-test('onboarding: Back during pairing frees the screen; a new pairing waits for the dropped one', () => {
+test('onboarding: Back during pairing frees the screen; a new pairing starts at once (onboarding-pair-cancel)', () => {
   const s = read('views/Onboarding.jsx');
   const i = s.indexOf('const doPair = async'), body = s.slice(i, s.indexOf('\n  };', i));
   assert.match(s, /useEffect\(\(\) => \{ const p = pairOut\.current; if \(p && !still\(p\.at\)\) \{ pairOut\.current = null; setBusy\(''\); \} \}, \[stack\]\);/);
   assert.match(body, /const free = \(\) => \{ if \(pairOut\.current === mine\) \{ pairOut\.current = null; setBusy\(''\); \} \};/);
   assert.doesNotMatch(body.replace(/const free = [^\n]*/, ''), /setBusy\(''\)/, 'only free() clears it: a late answer leaves a newer wait\'s busy alone');
-  assert.match(body, /await before;[^\n]*\n\s*if \(!still\(at\)\) return free\(\);/);
-  assert.match(body, /\} finally \{ ran\(\); \}$/);
+  // Only a put-back already under way goes first (quick, local); never the dropped pairing's request.
+  assert.match(body, /await undoQ\.current\.catch\(\(\) => \{\}\);[^\n]*\n\s*if \(!still\(at\)\) \{ await P\.settle\(mine, 'failed'\); return free\(\); \}/);
+  assert.doesNotMatch(body, /await before/);
   assert.match(body, /if \(still\(at\)\) setPf\(\{ url: '', code: '' \}\);/, 'a late answer doesn\'t wipe what was typed since');
 });
 

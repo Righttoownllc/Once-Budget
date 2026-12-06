@@ -313,7 +313,7 @@ test('this month (and rolling off next month): Cover all covers it all, as befor
   assert.equal(await F.coverFrom(d, M, ['groc'], 'rta', 10500, 'Covered all of Groceries', null), 10500);
   d = await load();
   assert.equal(row(d).available, 0);
-  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'rta', amount: 10500 }]);
+  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'rta', amount: 10500, assignedAfter: 70500 }]);
   // Next month with rolling off: nothing rolls, so all $145 is covered there.
   d = await setup({ roll: false, twoCards: true, extra: nextTxs() });
   assert.equal(rowIn(d, N).available, -14500);
@@ -321,7 +321,7 @@ test('this month (and rolling off next month): Cover all covers it all, as befor
   assert.equal(await F.coverFrom(d, N, ['groc'], 'rta', 14500, 'Covered all of Groceries', null), 14500);
   d = await load();
   assert.equal(rowIn(d, N).available, 0);
-  assert.deepEqual(strip(await pref('covers:' + N)), [{ to: 'groc', from: 'rta', amount: 14500 }]);
+  assert.deepEqual(strip(await pref('covers:' + N)), [{ to: 'groc', from: 'rta', amount: 14500, assignedAfter: 14500 }]);
 });
 
 test("part covers keep their logging: a capped cash or card cover still writes its part", async () => {
@@ -337,7 +337,8 @@ test("part covers keep their logging: a capped cash or card cover still writes i
 test('the Overspent block: Cover all only for 2+ coverable parts, for their total', () => {
   const b = readFileSync(new URL('../src/views/Budget.jsx', import.meta.url), 'utf8');
   const blk = b.slice(b.indexOf('function Overspent('), b.indexOf('function PaidWith('));
-  assert.match(blk, /const early = rollsBefore\(data, month, c\.id, o\);/, 'the same rule as the Cover sheet');
+  assert.match(blk, /const early = rollsBefore\(data, month, c\.id, null, c\.available\);/, 'the same rule as the Cover sheet');
+  assert.match(blk, /const o = coverableLedger\(data, month, c\.id, c\.available\);/, 'its parts: what can be covered here');
   assert.match(blk, /const nCover = \(o\.cash > 0 \? 1 : 0\) \+ coverable\.length;/);
   const btn = blk.slice(blk.indexOf('{nCover > 1 && <button class="link"'));
   assert.ok(btn.length < blk.length, 'Cover all shows only for 2+ coverable parts');
@@ -595,4 +596,154 @@ test('the ledger reads entries without a part, cash and card as before, and a he
   assert.deepEqual(at([{ to: 'groc', from: 'rta', amount: 6000, part: 'here', assignedAfter: 6000 }], 6000), [['visa', M, 2500], ['store', M, 4000], ['visa', N, 2000]]);
   // Over what's coverable here: older card debt (oldest first), then surplus.
   assert.deepEqual(at([{ to: 'groc', from: 'rta', amount: 9000, part: 'here', assignedAfter: 9000 }], 9000), [['visa', M, 1500], ['store', M, 4000]]);
+});
+
+// ---- Two or more months ahead: money assigned in a month in between, which a pending roll frees ------
+// rollsBefore runs the rolls still due before the month (planRoll on the result of each one), so money
+// assigned in between that paid older card debt (and is freed when that debt rolls anyway) counts, and
+// no prompt asks for it again. Hobbies: $260 on Visa this month against its $200, so $60 on Visa.
+const F2 = addMonths(M, 2), M3 = addMonths(M, 3);
+const visaHobby = { id: 'h1', account_id: 'visa', amount: -26000, date: M + '-08', category_id: 'fun' };
+const later = async (extra, assigns, prefs = {}, roll = true) => {
+  await setup({ extra, prefs, roll });
+  for (const [m, cents] of assigns) await store.assign('fun', m, cents);
+  return load();
+};
+const fixFun = (d, m) => { const x = toFix(d, m); const f = x.fix.find(y => y.r.id === 'fun'); return [f?.amount || 0, (f?.early || x.rolling.find(y => y.r.id === 'fun')?.early)?.total || 0]; };
+const funLedger = (d, m) => { const l = F.coverableLedger(d, m, 'fun', rowIn(d, m, 'fun').available); return [l.cash, l.byCard]; };
+
+test("QA: two months ahead, January's money pays December's Visa debt: February asks for $30, not $60", async () => {
+  // $30 assigned in January; $60 debit in February. February is $90 overspent; its own ledger says $30 of
+  // December's Visa is left (January's $30 paid the rest) and $60 debit. But December's roll moves all
+  // $60, freeing January's $30, so only $30 of February's debit is left to cover.
+  let d = await later([visaHobby, { id: 'h2', account_id: 'chk', amount: -6000, date: F2 + '-04', category_id: 'fun' }], [[N, 3000]]);
+  const r = rowIn(d, F2, 'fun');
+  assert.equal(r.available, -9000);
+  assert.deepEqual(overspendLedger(d, F2, 'fun', r.available).byCard, { visa: 3000 }, "the month's own ledger (what was counted before)");
+  const e = F.rollsBefore(d, F2, 'fun', null, r.available);
+  assert.deepEqual([e.total, e.byCard, e.byMonth, e.byWhen, e.whenByCard], [6000, { visa: { [M]: 6000 } }, { [M]: 6000 }, { [M]: 6000 }, { visa: { [M]: 6000 } }]);
+  assert.equal(F.coverableOverspend(d, F2, r), 3000);
+  assert.deepEqual(fixFun(d, F2), [3000, 6000], 'Money check');
+  assert.deepEqual(funLedger(d, F2), [3000, {}], "the category sheet's parts: $30 cash, no card part");
+  const t = await renderSheet({ data: d, month: F2, ids: ['fun'] });
+  assert.match(t, /Cover \$30\.00 overspent/);
+  assert.ok(new RegExp(`\\$60\\.00 on cards moves to (\\S+ )?Card payoff on ${lastDayText(M)}, so it isn't covered here\\.`).test(t), t);
+  assert.doesNotMatch(t, /Cash part|of it was on a credit card/);
+  assert.match(await renderSheet({ data: d, month: F2, ids: ['fun'], part: 'cash' }), /Cover \$30\.00 of Hobbies/, "the block's cash Cover");
+  // Cover all, then the rolls: February ends at exactly 0, Ready to assign down by the $30 once.
+  const rta = monthView(d, F2).ready_to_assign;
+  assert.equal(await F.coverFrom(d, F2, ['fun'], 'rta', 9000, 'Covered all of Hobbies', null), 3000);
+  d = await load();
+  assert.deepEqual(fixFun(d, F2), [0, 6000]);
+  const after = F.planRoll(d, M, N, 'pay').after;
+  assert.equal(rowIn(after, F2, 'fun').available, 0);
+  assert.equal(monthView(after, F2).ready_to_assign, rta - 3000);
+});
+
+test("D3: January's ordinary assignment for December's card debt isn't asked for again in January or February", async () => {
+  // $60 assigned in January to fund December's $60 on Visa; $20 debit in January, $50 in February.
+  let d = await later([visaHobby,
+    { id: 'h2', account_id: 'chk', amount: -2000, date: N + '-04', category_id: 'fun' },
+    { id: 'h3', account_id: 'chk', amount: -5000, date: F2 + '-04', category_id: 'fun' }], [[N, 6000]]);
+  assert.equal(rowIn(d, N, 'fun').available, -2000);
+  assert.equal(rowIn(d, F2, 'fun').available, -7000);
+  // January: its own debit came first out of the $60, the $20 left over is December's Visa: it rolls.
+  assert.deepEqual(fixFun(d, N), [0, 2000]);
+  assert.match(await renderSheet({ data: d, month: N, ids: ['fun'] }), /Nothing to cover here/);
+  // February: before, its ledger showed $20 of Visa (rolls) and $50 debit, so it asked for $50. December's
+  // roll moves all $60 and frees $40 of January's money, which pays $40 of it: $10 is left to cover.
+  assert.deepEqual(fixFun(d, F2), [1000, 6000]);
+  assert.deepEqual(funLedger(d, F2), [1000, {}]);
+  const rta = monthView(d, F2).ready_to_assign;
+  assert.equal(await F.coverFrom(d, F2, ['fun'], 'rta', 7000, 'Covered all of Hobbies', null), 1000);
+  d = await load();
+  assert.deepEqual([fixFun(d, N), fixFun(d, F2)], [[0, 2000], [0, 6000]], 'nothing more to fix in either month');
+  // December's roll (applied, as autoRoll does), then January's: as predicted, January has $40 that the
+  // roll freed and February ends at 0; Ready to assign went down only by the $10 cover.
+  const { plan } = F.planRoll(d, M, N, 'pay');
+  assert.deepEqual(plan.map(p => [p.month, p.total]), [[M, 6000 + 2500]], "December's: Hobbies' $60 and Groceries' $25");
+  await F.applyRoll(plan, 'pay', 'Card payoff');
+  d = await load();
+  assert.equal(rowIn(d, M, 'fun').available, 0);
+  assert.equal(rowIn(d, N, 'fun').available, 4000);
+  assert.equal(rowIn(d, F2, 'fun').available, 0);
+  assert.equal(monthView(d, F2).ready_to_assign, rta - 1000);
+});
+
+test('three months ahead, cash and two cards: what rolls in each month, and only the rest to cover', async () => {
+  // Hobbies this month: $200 debit (its $200), then $30 Visa, $20 Store card, $10 debit: $60 short. January:
+  // $40 assigned, $15 on Visa. February: $25 debit. March: $5 on the Store card and $5 debit.
+  const tx = (id, acct, cents, m, day) => ({ id, account_id: acct, amount: -cents, date: `${m}-${day}`, category_id: 'fun' });
+  let d = await later([tx('h1', 'chk', 20000, M, '01'), tx('h2', 'visa', 3000, M, '05'), tx('h3', 'store', 2000, M, '06'), tx('h4', 'chk', 1000, M, '07'),
+    tx('h5', 'visa', 1500, N, '03'), tx('h6', 'chk', 2500, F2, '03'), tx('h7', 'store', 500, M3, '03'), tx('h8', 'chk', 500, M3, '04')], [[N, 4000]], {}, true);
+  await store.assign('fun', M, 20000);
+  d = await load();
+  const r = rowIn(d, M3, 'fun');
+  assert.equal(r.available, -7000);
+  // Before: March's own ledger had $15 Visa and $20 Store card from this month (rolling) and $35 to cover.
+  assert.equal(overspendLedger(d, M3, 'fun', r.available).card, 4000);
+  // This month's roll moves all $50 on cards (January's $40 paid its $15, this month's $10 debit and $15
+  // of Visa, which is freed), so $15 of that pays February's debit: $10 of it, and March's $10, are left.
+  const e = F.rollsBefore(d, M3, 'fun', null, r.available);
+  assert.deepEqual([e.total, e.byCard, e.byMonth], [5000, { visa: { [M]: 3000 }, store: { [M]: 2000 } }, { [M]: 5000 }]);
+  assert.equal(F.coverableOverspend(d, M3, r), 2000);
+  assert.deepEqual(fixFun(d, M3), [2000, 5000]);
+  assert.deepEqual(funLedger(d, M3), [1500, { store: 500 }], "the block: $15 cash and March's own $5 on the Store card");
+  assert.deepEqual(funLedger(d, F2), [1000, {}]);
+  // The Store card's part, then the rest; after the rolls March is 0 and nothing was set aside twice.
+  const rta = monthView(d, M3).ready_to_assign;
+  await F.coverFromMany(d, M3, ['fun'], [{ src: 'rta', amount: 500 }], 'Covered a part of Hobbies', { fun: 500 }, { card: 'store' });
+  d = await load();
+  assert.deepEqual(fixFun(d, M3), [1500, 5000]);
+  assert.equal(await F.coverFrom(d, M3, ['fun'], 'rta', 6500, 'Covered all of Hobbies', null), 1500);
+  d = await load();
+  assert.deepEqual(fixFun(d, M3), [0, 5000]);
+  const after = F.planRoll(d, M, F2, 'pay').after;
+  assert.equal(rowIn(after, M3, 'fun').available, 0);
+  assert.equal(monthView(after, M3).ready_to_assign, rta - 2000);
+});
+
+test("two months ahead: a pending roll of last month frees January's money ('shortly'), and one that ran doesn't", async () => {
+  // Last month: $15 on Visa for Hobbies, nothing this month. January: $15 assigned; February: $10 debit.
+  const P = addMonths(M, -1);
+  const extra = [{ id: 'p1', account_id: 'visa', amount: -1500, date: P + '-10', category_id: 'fun' }, { id: 'h2', account_id: 'chk', amount: -1000, date: F2 + '-04', category_id: 'fun' }];
+  for (const [through, when] of [[null, 'pending'], [addMonths(M, -2), 'pending'], [P, M], [M, null]]) {
+    const d = await later(extra, [[M, 0], [N, 1500]], through ? { rolled_through: through } : {});
+    const r = rowIn(d, F2, 'fun');
+    assert.equal(r.available, -1000);
+    const e = F.rollsBefore(d, F2, 'fun', null, r.available);
+    if (!when) {
+      // This month already rolled (closed early): nothing left to roll before February, all of it is to cover.
+      assert.equal(e.total, 0);
+      assert.equal(F.coverableOverspend(d, F2, r), 1000);
+      continue;
+    }
+    // Before, February's ledger had only the $10 debit (January's $15 paid last month's Visa): it asked for $10.
+    assert.deepEqual([e.total, e.byMonth, e.byWhen, e.whenByCard], [1000, { [M]: 1000 }, { [when]: 1000 }, { visa: { [when]: 1000 } }], `rolled through ${through}`);
+    assert.equal(F.coverableOverspend(d, F2, r), 0);
+    assert.deepEqual(fixFun(d, F2), [0, 1000]);
+    const t = await renderSheet({ data: d, month: F2, ids: ['fun'] });
+    const said = when === 'pending' ? 'shortly' : `on ${lastDayText(M)}`;
+    assert.ok(new RegExp(`\\$10\\.00 on cards moves to (\\S+ )?Card payoff ${said}, so it isn't covered here\\.`).test(t), t);
+    assert.match(t, /Nothing to cover here/);
+  }
+});
+
+test('rolling off, and this month: the same as before (the whole overspending, its own ledger)', async () => {
+  const extra = [visaHobby, { id: 'h2', account_id: 'chk', amount: -6000, date: F2 + '-04', category_id: 'fun' }];
+  for (const roll of [false, true]) {
+    const d = await later(extra, [[N, 3000]], {}, roll);
+    for (const m of roll ? [M] : [M, N, F2, M3]) {
+      const r = rowIn(d, m, 'fun');
+      assert.equal(F.rollsBefore(d, m, 'fun', null, r.available).total, 0, `${m} rolling ${roll}`);
+      assert.equal(F.coverableOverspend(d, m, r), -r.available);
+      assert.deepEqual(F.coverableLedger(d, m, 'fun', r.available), overspendLedger(d, m, 'fun', r.available));
+      assert.deepEqual(fixFun(d, m), [-r.available, 0]);
+    }
+  }
+  // Rolling off, February: all $90 covered there.
+  const d = await later(extra, [[N, 3000]], {}, false);
+  assert.match(await renderSheet({ data: d, month: F2, ids: ['fun'] }), /Cover \$90\.00 overspent/);
+  assert.equal(await F.coverFrom(d, F2, ['fun'], 'rta', 9000, 'Covered all of Hobbies', null), 9000);
+  assert.deepEqual(strip(await pref('covers:' + F2)), [{ to: 'fun', from: 'rta', amount: 9000, assignedAfter: 9000 }]);
 });

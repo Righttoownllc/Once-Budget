@@ -6,3 +6,7 @@ data
 *.db
 *.db-*
 docker-compose*.yml
+# Tests never ship in the image (npm test runs from a checkout, not the container).
+server/test
+web/test
+**/*.test.mjs

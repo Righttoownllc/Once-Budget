@@ -254,6 +254,7 @@ function measureTextZoom() {
     const z = parseFloat(getComputedStyle(s).fontSize) / 100;
     s.remove();
     document.documentElement.style.setProperty('--tz', String(z > 0 ? Math.round(z * 100) / 100 : 1));
+    document.documentElement.classList.toggle('tz-big', z > 1);   // for layouts that only change with larger text
   } catch {}
 }
 if (typeof document !== 'undefined') {
@@ -272,9 +273,14 @@ export const setLock = s => callNative('lock.set', s);
 
 /** Bridge v12: pair with a server (AUTH_MODE=password) using its QR or 6-digit code. */
 export const hasPairing = () => BRIDGE_VERSION >= 12;
-/** server.pair arguments. k: the server's screens-key fingerprint from a pairing link (budget://pair?…&k=…), sent only when present. */
-export const pairArgs = (url, code, away, k) => ({ url, code, away: away || '', ...(k ? { k: String(k) } : {}) });
-export const pairServer = (url, code, away, k) => callNative('server.pair', pairArgs(url, code, away, hasSignedScreens() ? k : ''));   // older apps never see k
+/**
+ * server.pair arguments. k: the server's screens-key fingerprint from a pairing link (budget://pair?…&k=…), sent only when present.
+ * cancellable: the caller tracks its attempts (onboarding.js pairTracker), so when a newer server.pair replaces
+ * this one the app may reject it at once ("Pairing was stopped: …"); without it the app holds the replaced
+ * call's reply and answers it with the newest attempt's result. Apps before it ignore the extra arg.
+ */
+export const pairArgs = (url, code, away, k, cancellable) => ({ url, code, away: away || '', ...(k ? { k: String(k) } : {}), ...(cancellable ? { cancellable: true } : {}) });
+export const pairServer = (url, code, away, k, cancellable) => callNative('server.pair', pairArgs(url, code, away, hasSignedScreens() ? k : '', cancellable));   // older apps never see k
 export const takeLaunchPair = () => (hasPairing() ? callNative('pair.takeLaunch') : Promise.resolve(null));
 /** The server's AUTH_MODE ("open", "password", "cloudflare", "local") from its public /healthz, or null if unknown. */
 export const serverAuthMode = () => apiFetch('/healthz').then(r => (r.ok ? r.json() : null))

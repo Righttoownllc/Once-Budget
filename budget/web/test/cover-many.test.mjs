@@ -70,7 +70,7 @@ test('coverFromMany: each part covers what is left after the parts before it, as
   const a = await assigned();
   assert.deepEqual([a.groc, a.dine, a.fun, a.car], [68420, 0, 0, 16080]);
   // The covers log has what three single covers would have written.
-  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'dine', amount: 4000 }, { to: 'groc', from: 'fun', amount: 2500 }, { to: 'groc', from: 'car', amount: 1920 }]);
+  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'dine', amount: 4000, assignedAfter: 64000 }, { to: 'groc', from: 'fun', amount: 2500, assignedAfter: 66500 }, { to: 'groc', from: 'car', amount: 1920, assignedAfter: 68420 }]);
   const batches = await store.historyList();
   assert.equal(batches.length, 1);
   assert.equal(batches[0].label, 'Covered $84.20 of groc');
@@ -96,7 +96,7 @@ test('coverFromMany: several overspent categories, then next month\'s money, wri
   assert.equal(used, 10420);
   const a = await assigned();
   assert.deepEqual([a.groc, a.fun2, a.dine, a[BORROW + '@' + N]], [68420, 3000, 0, -6420]);
-  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'dine', amount: 4000 }, { to: 'groc', from: 'next', amount: 4420 }, { to: 'fun2', from: 'next', amount: 2000 }]);
+  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'dine', amount: 4000, assignedAfter: 64000 }, { to: 'groc', from: 'next', amount: 4420, assignedAfter: 68420 }, { to: 'fun2', from: 'next', amount: 2000, assignedAfter: 3000 }]);
   assert.deepEqual(strip(await pref('borrow:' + M)), [{ cat: 'groc', amount: 4420 }, { cat: 'fun2', amount: 2000 }]);
   assert.equal((await store.historyList()).length, 1);
 });
@@ -148,7 +148,7 @@ test('coverFrom keeps its single-source behaviour', async () => {
   assert.equal(used, 5000);
   const a = await assigned();
   assert.deepEqual([a.groc, a.car], [65000, 13000]);
-  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'car', amount: 5000 }]);
+  assert.deepEqual(strip(await pref('covers:' + M)), [{ to: 'groc', from: 'car', amount: 5000, assignedAfter: 65000 }]);
   assert.equal((await store.historyList()).length, 1);
 });
 

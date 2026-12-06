@@ -111,7 +111,7 @@ if (authMode === 'password') {
     if (!allowed(ip(c), 'pair')) return html(c, loginPage('Too many tries. Wait 10 minutes and try again.'), 429);
     const f = await c.req.parseBody();
     const got = takePairCode(f.code);
-    if (!got) { failed(ip(c), 'pair'); return html(c, loginPage("That code isn't valid. Codes work once, for 10 minutes: ask for a new one."), 401); }
+    if (!got) { failed(ip(c), 'pair'); return html(c, loginPage("That code isn't valid. Codes work once, for 10 minutes: ask for a new one from Settings › Sync & server › Pair a phone (or /pair on this server)."), 401); }
     const uid = got.user_id || admin().id;
     if (!userById(uid)) return html(c, loginPage('That person was removed from this server.'), 401);
     const d = newDevice(String(f.name || '').trim() || 'Browser', 'browser', uid);
@@ -168,7 +168,7 @@ if (authMode === 'password') {
     // k: the keyId the phone expects (from the QR link or /api/pair-code). Another server's: refuse
     // before the code is used up or a device made, and don't count it as a wrong code. keyId (public)
     // lets a phone that trusts an old key show this server's current one for comparison.
-    if (b && b.k != null && String(b.k).toLowerCase() !== serverKeyId) return c.json({ error: 'This pairing code is for a different server.', keyId: serverKeyId }, 409);
+    if (b && b.k != null && String(b.k).toLowerCase() !== serverKeyId) return c.json({ error: "This pairing code is for a different server. Show a new code on the server you want, under Settings › Sync & server › Pair a phone (or /pair on that server).", keyId: serverKeyId }, 409);
     const got = takePairCode(b.code);
     if (!got) { failed(ip(c), 'pair'); return c.json({ error: "That code isn't valid. Codes work once, for 10 minutes: show a new one under Pair a phone (Settings › Sync & server in your server's browser page)." }, 401); }
     // The admin's phone paired at home: that's the home address (nobody else's pairing sets it).

@@ -31,3 +31,31 @@ test('car names keep their icons', () => {
   assert.equal(suggestIcon('Car payment'), '🚙');
   assert.equal(suggestIcon('Car loan'), '🚙');
 });
+
+// "car" inside "Daycare" gave the car; "card" inside "Gift cards" and "Cardio" gave 💳.
+test('names that only contain "car" or "card" get their own icons', () => {
+  assert.equal(suggestIcon('Daycare'), '🧒');
+  assert.equal(suggestIcon('Gift cards'), '🎁');
+  assert.equal(suggestIcon('Gift card'), '🎁');
+  assert.equal(suggestIcon('Giftcards'), '🎁');
+  assert.equal(suggestIcon('Cardio'), '🏋️');
+  assert.equal(suggestIcon('Cards'), '💳');
+  assert.equal(suggestIcon('Visa Demo card'), '💳');
+  assert.equal(suggestIcon('Scary movies'), '🎉', 'no car inside a word');
+});
+
+// "fund" contained "fun", so "Rainy day fund" or "House fund" got 🎉. "fun" is now a whole word;
+// a name that is only a fund gets the savings icon, and a more specific word still wins.
+test('"fund" is not "fun"', () => {
+  assert.equal(suggestIcon('Car fund'), '🚗');
+  assert.equal(suggestIcon('Rainy day fund'), '🐷');
+  assert.equal(suggestIcon('House fund'), '🐷');
+  assert.equal(suggestIcon('Funds'), '🐷');
+  assert.equal(suggestIcon('Christmas fund'), '🎁');
+  assert.equal(suggestIcon('Gym fund'), '🏋️');
+  assert.equal(suggestIcon('Emergency fund'), '🆘');
+  assert.equal(suggestIcon('Refund'), '');
+  assert.equal(suggestIcon('Fun money'), '🎉');
+  assert.equal(suggestIcon('Fun'), '🎉');
+  assert.equal(suggestIcon('Family fun'), '🎉');
+});

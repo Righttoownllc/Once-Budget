@@ -4,9 +4,10 @@
 // the size of shared tap-to-pay purchases.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { request as httpsRequest } from 'node:https';
 import { DatabaseSync } from 'node:sqlite';
@@ -167,8 +168,17 @@ describe('server-wide password cap', () => {
   let srv;
   const pub = n => ({ 'x-forwarded-for': `198.51.100.${n}` });
   const tryPw = (password, headers = {}, localAddress = '127.0.0.1') => srv.req('POST', '/login', { form: { password }, headers, localAddress });
-  before(async () => { srv = await startServer({ AUTH_MODE: 'password', TRUST_PROXY: '127.0.0.0/8' }); await setupPassword(srv); });
-  after(() => srv.stop());
+  // The server's clock is stopped (clockshim-qa.mjs, "=<ms>") and only moves when a test moves it, so
+  // the growing delay is checked to the millisecond however slowly the machine runs.
+  const clockDir = mkdtempSync(join(tmpdir(), 'budget-clock-')), clockFile = join(clockDir, 'now');
+  const advance = ms => writeFileSync(clockFile, '=' + (Number(readFileSync(clockFile, 'utf8').slice(1)) + ms));
+  before(async () => {
+    writeFileSync(clockFile, '=' + Date.now());
+    const shim = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'clockshim-qa.mjs')).href;
+    srv = await startServer({ AUTH_MODE: 'password', TRUST_PROXY: '127.0.0.0/8', CLOCK_FILE: clockFile, NODE_OPTIONS: `--import=${shim}` });
+    await setupPassword(srv);
+  });
+  after(async () => { await srv.stop(); rmSync(clockDir, { recursive: true, force: true }); });
 
   test('wrong passwords sent all at once from one address still count (at most 5 are checked)', async () => {
     const rs = await Promise.all(Array.from({ length: 12 }, () => srv.req('POST', '/login', { form: { password: 'nope' }, localAddress: '127.0.0.20' })));
@@ -183,7 +193,9 @@ describe('server-wide password cap', () => {
     assert.equal(blocked.status, 429, 'a fresh public address with the right password waits too');
     const home = await tryPw('correct horse battery', {}, '127.0.0.30');
     assert.equal(home.status, 302, 'the owner at home signs in at once');
-    await new Promise(r => setTimeout(r, 1100));   // 20 failures: 1 s
+    advance(999);   // 20 failures: 1 s
+    assert.equal((await tryPw('correct horse battery', pub(30))).status, 429, 'still waiting 1 ms before the delay ends');
+    advance(1);
     const ok = await tryPw('correct horse battery', pub(30));
     assert.equal(ok.status, 302, 'after the delay the right password works');
     assert.equal((await tryPw('nope', pub(31))).status, 401);
@@ -193,11 +205,21 @@ describe('server-wide password cap', () => {
   });
 
   test('a sustained attack from the internet never locks out the owner at home', async () => {
-    let stop = false, attacks = 0;
-    const attacker = (async () => { for (let n = 40; !stop; n = n < 250 ? n + 1 : 40) { await tryPw('guess' + n, pub(n)); attacks++; } })();
+    // The attacker never stops. Each round the clock moves past the longest delay (60 s), the attacker's
+    // next guess is checked (401) and closes the gate again, and a few more of its guesses are turned
+    // away (429); then the owner signs in at home in the middle of it. The clock doesn't move again
+    // before the final check, so the gate is shut then. Waits are for events, not for time.
+    let stop = false, attacks = 0, checked = 0;
+    const attacker = (async () => { for (let n = 40; !stop; n = n < 250 ? n + 1 : 40) { if ((await tryPw('guess' + n, pub(n))).status === 401) checked++; attacks++; } })();
+    const until = async (ok, what) => { for (const end = Date.now() + 60_000; !ok();) { if (Date.now() > end) throw new Error('timed out waiting for ' + what); await new Promise(r => setTimeout(r, 2)); } };
     try {
       for (let i = 0; i < 6; i++) {
-        await new Promise(r => setTimeout(r, 150));
+        const c0 = checked;
+        advance(61_000);
+        await until(() => checked > c0, `attacker guess ${i + 1} to be checked`);
+        const a0 = attacks;
+        await until(() => attacks >= a0 + 3, 'more attacker guesses');
+        assert.equal(checked, c0 + 1, 'one guess per opening of the gate');
         // A different home address each time (each has its own 5-try limit), plus a typo first.
         const at = `127.0.1.${i + 1}`;
         assert.equal((await tryPw('typo', {}, at)).status, 401, 'a home typo is checked, not held back');
@@ -206,6 +228,7 @@ describe('server-wide password cap', () => {
       assert.equal((await tryPw('correct horse battery', pub(251))).status, 429, 'the internet is still held back');
     } finally { stop = true; await attacker; }
     assert.ok(attacks > 20, `the attack kept going (${attacks} tries)`);
+    assert.equal(checked, 6, 'only one guess got through each time the delay ran out');
     // The per-address limit still applies at home: 5 wrong, then refused.
     for (let i = 0; i < 5; i++) assert.equal((await tryPw('nope', {}, '127.0.2.1')).status, 401);
     assert.equal((await tryPw('correct horse battery', {}, '127.0.2.1')).status, 429);

@@ -231,7 +231,9 @@ test('monthView and coverageAll match the old code for every month, raw too, wit
 });
 
 test('a changed copy of the data is worked out again, never served from the cache', { skip: noBusy }, () => {
-  const d = busy(), m = ym();
+  // The fixture's last month with category spending, not this month (which has none once the fixture
+  // is older than today), so the test doesn't depend on today's date.
+  const d = busy(), m = d.txs.filter(t => t.category_id && t.amount < 0).map(t => t.date.slice(0, 7)).sort().pop();
   const before = monthView(d, m), cover = coverageAll(d, m);
   const groc = before.groups.flatMap(g => g.rows).find(r => r.activity < 0);
   const card = d.accounts.find(a => a.type === 'credit');

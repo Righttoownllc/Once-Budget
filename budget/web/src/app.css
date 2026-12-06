@@ -96,6 +96,12 @@ input.money:not(.num) { font-variant-numeric: inherit; }
 .txrow .main { flex: 1; min-width: 0; cursor: pointer; }
 .txrow .main .p { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .txrow .main .s { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The category sheet's Recent rows: the payee and date keep about 10em (times the text zoom, --tz) beside
+   the amount and ✕ (.recacts, together); with less (large text, a narrow phone) they go under, right-aligned,
+   instead of cutting the payee to "Fictio…". Normal text keeps one line as before. */
+.recentwrap .txrow { flex-wrap: wrap; row-gap: 0; }
+.recentwrap .txrow .main { flex: 1 1 calc(10em * var(--tz, 1)); }
+.recentwrap .txrow > .recacts { display: flex; align-items: center; gap: 12px; flex: none; margin-left: auto; }
 .clr { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 15px; border: 2px solid #cfd5de; background: var(--card); padding: 0; min-height: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; }
 .clr.c1 { background: var(--pos); border-color: var(--pos); color: var(--on-pos); }
 .clr.c2 { background: var(--rec-bg); border-color: var(--rec-bg); color: var(--rec-ink); font-size: 12px; }
@@ -103,6 +109,22 @@ input.money:not(.num) { font-variant-numeric: inherit; }
 /* ---- accounts list ---------------------------------------------------- */
 .acct { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); text-decoration: none; color: inherit; }
 .acct:first-of-type { border-top: 0; }
+/* Large text (font 2.0 on a 320px phone): amounts never cut short. The balance stays beside the name while
+   both fit, else moves under it, right-aligned; the name gets ~9em (times the text zoom --tz, which em
+   doesn't follow) first, as Budget's .duewrap rows, so normal text looks as before. */
+.acct { flex-wrap: wrap; row-gap: 2px; }
+.tz-big .acct { column-gap: 8px; }
+.acct > .col { flex: 1 1 calc(9em * var(--tz, 1)); min-width: 0; max-width: 100%; overflow-wrap: break-word; }
+.acct > .money { flex: none; margin-left: auto; white-space: nowrap; }
+/* Ready to pay: the total the same way. Each card's Pay button too, but only with larger text (.tz-big:
+   the phone's font size above 1.0), so at normal size the row is as before; the button's text may wrap
+   inside it rather than run off the card. */
+.row.rtphead { flex-wrap: wrap; row-gap: 6px; }
+.row.rtphead > .eyebrow { min-width: 0; overflow-wrap: break-word; }
+.row.rtphead > .money { flex: none; margin-left: auto; white-space: nowrap; }
+.tz-big .row.rtprow { flex-wrap: wrap; row-gap: 6px; }
+.tz-big .row.rtprow > .linkish { flex: 1 1 calc(8em * var(--tz, 1)); max-width: 100%; overflow-wrap: break-word; }
+.tz-big .row.rtprow > .primary { flex: none; margin-left: auto; max-width: 100%; }
 
 /* ---- FAB & sheet ------------------------------------------------------- */
 .fab { position: fixed; right: 18px; bottom: calc(26px + env(safe-area-inset-bottom)); width: 62px; height: 62px; border-radius: 31px; background: var(--pos); color: var(--on-pos); font-size: 34px; font-weight: 300; padding: 0; box-shadow: 0 8px 20px rgba(47,133,90,.35); z-index: 20; }
@@ -122,6 +144,9 @@ input.money:not(.num) { font-variant-numeric: inherit; }
 input[type=date] { color-scheme: inherit; }
 .cover { background: var(--pos-bg); color: var(--pos-ink); border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
 .uncov { background: var(--neg-bg); color: var(--neg); border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
+/* Accounts' card pills wrap as a whole ("$98,875.43 not covered" never splits across lines as two pill
+   halves); one still too wide for the line (narrow phone, large text) wraps inside a rounded box. */
+.head > .cover, .head > .uncov { display: inline-block; max-width: 100%; border-radius: calc(.75em + 2px); margin: 1px 0; vertical-align: middle; }
 .pad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .pad button { height: 52px; border-radius: 12px; background: var(--bg); font-size: 22px; font-weight: 500; padding: 0; }
 .pad button.fn { background: var(--chip); font-size: 18px; }
@@ -297,7 +322,7 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .cellin:disabled { background: none; border-color: transparent; }
 /* "Spending · 6 months" and its average: side by side while they fit, else the average on its own line. */
 .row.trendhead { flex-wrap: wrap; row-gap: 2px; }
-.row.trendhead > .head { margin-left: auto; overflow-wrap: break-word; }
+.row.trendhead > .head { margin-left: auto; overflow-wrap: break-word; text-align: end; }
 .trend { display: flex; align-items: flex-end; gap: 4px; height: 44px; margin-top: 6px; }
 .trend .b { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 2px; position: relative; }
 .trend .b i { display: block; width: 100%; max-width: 28px; border-radius: 3px 3px 0 0; background: var(--pos); opacity: .75; }
@@ -343,6 +368,10 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .rtabtn:focus-visible, .aomline:focus-visible { outline: 2px solid var(--head-ink); border-radius: 6px; }
 .rtabtn:focus-visible { outline-offset: 3px; } .aomline:focus-visible { outline-offset: -1px; }
 .aomline b { color: #fff; font-weight: 600; }
+/* A 48px-tall tap area (33px drawn) without moving anything: it reaches 15px down into the tabs' top padding,
+   above their words, not up into Ready to assign, and stops short of its right padding (beside it on a
+   narrow phone: Hold for …). */
+.aomline { position: relative; } .aomline::before { content: ''; position: absolute; left: 0; right: 12px; top: 0; bottom: -15px; }
 @media (min-width: 520px) { .bbar { border-radius: 14px 14px 0 0; } }
 
 /* Tap-to-pay capture header inside Quick add */
@@ -356,8 +385,9 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .report-bar button, .nowrap { white-space: nowrap; }
 .report-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
 /* Large text: Save as PDF drops under ✕ and the month, right-aligned, instead of running off the edge. */
-/* Equal auto margins either side of the month navigator keep it centred between ✕ and Save as PDF. */
-.report-bar { flex-wrap: wrap; row-gap: 4px; } .report-bar > :nth-child(2), .report-bar > :last-child { margin-left: auto; }
+/* Equal auto margins either side of the month navigator keep it centred between ✕ and Save as PDF, and
+   between ✕ and the edge once Save as PDF has dropped to its own line (where flex-end puts it on the right). */
+.report-bar { flex-wrap: wrap; row-gap: 4px; justify-content: flex-end; } .report-bar > :nth-child(2) { margin-left: auto; margin-right: auto; }
 .report-page { max-width: 820px; margin: 0 auto; padding: 16px; background: var(--card); color: var(--ink); }
 .report-page h1 { font-size: 20px; margin: 0 0 2px; }
 .report-page h2 { font-size: 15px; margin: 18px 0 6px; border-bottom: 2px solid var(--ink); padding-bottom: 2px; }
@@ -577,13 +607,20 @@ button.primary.danger { background: var(--neg); }
 .hide-money .money { filter: blur(calc(max(7px, .38em) * var(--tz, 1))); transition: filter .15s; user-select: none; }
 /* .typing: only Quick add's typed amount box (QuickAdd.jsx). Not .amt: the category picker tiles use .amt too. */
 .hide-money .money.peek, .hide-money .money.typing, .hide-money input.money { filter: none; }
-/* An amount box (input.money) blurs its text instead, so its border stays sharp: at rest, not while you're
-   typing in it (or peeking). An amount shown as a placeholder stays blurred even then. */
-.hide-money input.money:not(:focus):not(.peek) { color: transparent; text-shadow: 0 0 calc(max(14px, .8em) * var(--tz, 1)) var(--ink); }
-.hide-money input.money::placeholder { color: transparent; text-shadow: 0 0 calc(max(14px, .8em) * var(--tz, 1)) var(--muted); }
+/* An amount box (input.money) blurs like a drawn amount, with the same filter (as soft, and growing with the
+   text), except while you're typing in it or peeking. The old text-shadow blur was cut off by the box's
+   inner text area into a hard-edged grey bar. A filter would blur a box's border too, so a bordered box
+   sits in a .mbox wrapper (same size and baseline as the box) that draws the border and background while
+   the box's own are see-through; a borderless .field box needs none. A placeholder amount (Tip clear's,
+   in a .field) stays blurred while its box is focused and still empty. */
+.mbox { display: inline-block; width: 100%; position: relative; isolation: isolate; }
+.mbox.inl { width: auto; }
+.hide-money input.money:not(:focus):not(.peek), .hide-money .field input.money:placeholder-shown:not(.peek) { filter: blur(calc(max(7px, .38em) * var(--tz, 1))); }
+.hide-money .mbox > input.money:not(:focus):not(.peek) { border-color: transparent; background-color: transparent; }
+.hide-money .mbox::before { content: ''; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.hide-money .mbox:has(> input:disabled)::before { content: none; }
 @media print { .hide-money .money { filter: none; } }
-@media print { .hide-money input.money:not(:focus):not(.peek) { color: var(--ink); text-shadow: none; } }
-@media print { .hide-money input.money::placeholder { color: revert; text-shadow: none; } }
+@media print { .hide-money input.money:not(:focus):not(.peek), .hide-money .field input.money:placeholder-shown:not(.peek) { filter: none; } }
 
 /* Payday forecast */
 .fverdict { font-weight: 600; font-size: 14px; padding: 8px 10px; border-radius: 10px; }
@@ -671,7 +708,8 @@ button.catbtn.small { min-height: 0; padding: 4px 6px; font-size: 12px; border: 
 .ctile { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--chip); color: inherit; text-align: left; font-weight: 500; width: 100%; }
 .ctiles .ctile:last-child { border-bottom: 0; }
 /* Long names wrap to two lines (large text), then end in an ellipsis. */
-.ctile .nm { font-size: 15px; line-height: 1.2; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+/* The whole name, however many lines it takes (two lines cut a long name off, mostly with large text). */
+.ctile .nm { font-size: 15px; line-height: 1.2; min-width: 0; overflow-wrap: anywhere; }
 .ctile .amt { font-size: 14px; font-weight: 700; flex: none; }
 .ctile.pos .amt { color: var(--pos-ink); } .ctile.zero .amt { color: var(--warn-ink); } .ctile.neg .amt { color: var(--neg); }
 .ctile.neg { background: var(--neg-bg); }
@@ -863,6 +901,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 .readysheet .matchok { color: var(--pos-ink); font-weight: 700; font-size: 14px; }
 .readysheet .matchoff { color: var(--warn-ink); font-weight: 600; font-size: 13px; }
 .schedlink { align-self: flex-start; font-size: 13px; font-weight: 600; color: var(--pos-ink); padding: 2px 0; min-height: 0; }
+/* In the category sheet (a scrolling column) it was squeezed to 8px tall, its text running into "Name". */
+.catdetail .schedlink { flex-shrink: 0; }
 .planrow.tap { cursor: pointer; } .planrow.tap:hover { background: var(--chip); border-radius: 8px; }
 
 /* Reports › Where it went (donut) */
@@ -887,6 +927,8 @@ body.modal-open .fab { display: none; }   /* never on top of a pop-up */
 .infobtn{width:20px;height:20px;min-height:0;padding:0;margin-left:4px;vertical-align:middle;border-radius:10px;border:1.5px solid currentColor;background:transparent;color:inherit;font:italic 700 12px/1 Georgia,serif;text-transform:none;letter-spacing:0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;opacity:.7;user-select:none;-webkit-tap-highlight-color:transparent;position:relative}
 .infobtn::after{content:"";position:absolute;inset:-10px}
 .infobtn:focus-visible{outline:2px solid var(--pos);outline-offset:2px}
+/* A category row is a button for the keyboard (Tab, Enter/Space): a plain rounded ring, only when reached by keyboard. */
+.crow:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; border-radius: 6px; }
 .infobtn:hover{opacity:1}
 .infosheet .infobody{display:flex;flex-direction:column;gap:2px;max-height:60vh;overflow:auto}
 .infosheet .infobody p{margin:0 0 10px;line-height:1.5}
@@ -912,6 +954,15 @@ body.modal-open .fab { display: none; }   /* never on top of a pop-up */
 .tiptag { font-size: 12px; color: var(--muted); }
 .warn.info { background: var(--chip); color: var(--ink); }
 button.warn { width: 100%; text-align: left; gap: 8px; }   /* a .warn that's a toggle: full width, as the div ones */
+/* Money check's toggles are buttons (keyboard, TalkBack): the old div bars' height (no button min-height),
+   with the touch area reaching 4px into the 8px gap above and below; "Show ›" / "Fix ›" / "Hide" never
+   split over two lines (the text beside it wraps instead). */
+button.warn { min-height: 0; position: relative; }
+button.warn::before { content: ''; position: absolute; inset: -4px 0; }
+button.warn > :last-child { flex: none; white-space: nowrap; }
+/* An account's "Reconcile ›" bar, now a button, wraps as the div it was: at large text on a narrow
+   phone "Reconcile ›" may take two lines rather than run into the padding. */
+button.warn.recon > :last-child { flex: 0 1 auto; white-space: normal; }
 .card.tipnote { padding: 10px 14px; font-size: 14px; }
 .head.tipnote { display: block; margin-top: 4px; }
 
@@ -1145,6 +1196,14 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
 /* Monthly report on a narrow phone: smaller text and tighter cells so the money columns fit; a table
    that still can't fit (the transactions list) scrolls sideways instead of being cut off. */
 .report-page .tscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+/* Large text: a table wider than the page scrolls sideways; a soft shadow at an edge with more table past it
+   shows that it does, instead of the columns looking cut off (covers that scroll with the table hide the
+   shadow at an end you've reached, so a table that fits shows none). */
+.report-page .tscroll { background:
+    linear-gradient(to right, var(--card) 12px, transparent) left / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--card) 12px, transparent) right / 24px 100% no-repeat local,
+    linear-gradient(to right, color-mix(in srgb, var(--ink) 22%, transparent), transparent) left / 12px 100% no-repeat scroll,
+    linear-gradient(to left, color-mix(in srgb, var(--ink) 22%, transparent), transparent) right / 12px 100% no-repeat scroll; }
 @media (max-width: 480px) {
   .report-page { padding: 12px 10px; }
   .report-page h1 { font-size: 18px; }
@@ -1153,7 +1212,7 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
   .report-page th, .report-page td { padding: 3px 3px; }
   .report-page td.indent { padding-left: 10px; }
 }
-@media print { .report-page .tscroll { overflow: visible; } }
+@media print { .report-page .tscroll { overflow: visible; background: none; } }
 /* Quick add: "This is a loan payment" */
 .loanpay { display: flex; flex-direction: column; gap: 6px; background: var(--chip); border-radius: 12px; padding: 8px 10px; }
 /* Confirmations (ask/tell) always sit above any open sheet, so their buttons can be tapped. */
@@ -1168,7 +1227,12 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
    the same). The icon is inline, so it sits on the name's first line; its small drop centres it on that
    line exactly as the old flex row did (the emoji's box is taller than the text's). */
 .catdetail-head { display: flow-root; }
+.sheet.catdetail:focus { outline: none; }   /* focus starts on the sheet itself (useSheetFocus); no ring round it */
 .catdetail-head > button { float: right; min-height: 48px; margin: -4px 0 -4px 8px; }
+/* With large text Close is a little taller than a line of the name, which kept line 2 beside it (wrapping
+   early); its space ends a little sooner as the text zoom (--tz) grows, so line 2 gets the whole width
+   (normal text: -4px, as before). Close's word stays above line 2's letters. */
+.catdetail-head > button { margin-bottom: min(-4px, calc(6px - 10px * var(--tz, 1))); }
 .catdetail-name { display: block; font-size: 18px; overflow-wrap: break-word; }
 .catdetail-name > .cicon { margin-right: 12px; vertical-align: -0.0275em; }
 .catdetail-head > .head { display: block; margin-top: 2px; }
@@ -1449,6 +1513,8 @@ code.cmd:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
    instead of the button covering "Of balance" at large text. */
 .row.covhead { flex-wrap: wrap; row-gap: 8px; }
 .row.covhead > button { margin-left: auto; }
+/* Each amount keeps its width (.row > * lets it shrink, and "Of balance" ran under Pay); the row wraps instead. */
+.row.covhead > .col { min-width: auto; }
 
 /* ---- First run (views/Onboarding.jsx; design: Issues/mockups/onboarding) ------------------------------
    All colours from the theme's variables, so Light, Dark and AMOLED follow. Sizes come from the content

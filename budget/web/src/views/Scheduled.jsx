@@ -32,17 +32,19 @@ export function Scheduled({ data }) {
     <Shell route="budget" top={top}>
       {editing && <Editor data={data} row={editing} onClose={() => setEditing(null)} />}
       <div class="card">
-        <div class="row between"><span class="eyebrow">Net per month</span><b class={'money ' + (monthly < 0 ? 'neg' : 'pos')}>{fmt(Math.round(monthly))}</b></div>
+        <div class="row between" style="flex-wrap:wrap"><span class="eyebrow">Net per month</span><b class={'money ' + (monthly < 0 ? 'neg' : 'pos')} style="margin-left:auto">{fmt(Math.round(monthly))}</b></div>
         {list.length === 0 && <p class="muted" style="margin:0">Nothing scheduled yet. Add rent, paycheck, subscriptions — they'll show up on the Budget tab when due.</p>}
         <div>
           {list.map(s => (
-            <div class="due" key={s.id}>
+            <div class="due duewrap" key={s.id}>
               <div class="main" onClick={() => setEditing(s)} style="cursor:pointer">
                 <div class="p">{isLoan(s.transfer_to) ? `${loanIcon(data, data.accounts.find(a => a.id === s.transfer_to))} ${acctName[s.transfer_to]} payment` : s.transfer_to ? `Transfer ${acctName[s.account_id]} → ${acctName[s.transfer_to]}` : s.payee}{s.auto ? <span class="pill" style="margin-left:6px">auto</span> : null}</div>
                 <div class="s">{FREQ[s.frequency]} · next {dayLabel(s.next_date)}{s.transfer_to ? '' : ` · ${acctName[s.account_id]}`}{s.category_id ? ` · ${catName[s.category_id]}` : s.transfer_to && !data.accounts.find(a => a.id === s.transfer_to)?.on_budget ? ' · ⚠ no category' : ''}</div>
               </div>
-              <span class={'money ' + (s.amount > 0 ? 'pos' : '')} style="font-weight:600">{fmt(s.amount)}</span>
-              {s.next_date <= today() && canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>}
+              <span class="dueacts">
+                <span class={'money ' + (s.amount > 0 ? 'pos' : '')} style="font-weight:600">{fmt(s.amount)}</span>
+                {s.next_date <= today() && canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>}
+              </span>
             </div>
           ))}
         </div>

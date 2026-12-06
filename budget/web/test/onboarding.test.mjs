@@ -517,7 +517,7 @@ test('A: an answer that comes after Back is dropped (sign-in, Save token, Connec
   assert.match(body('saveToken'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n\s*setTest\(t\);\s*if \(awaySignedIn\(t\)\) \{ keepAway/);
   assert.match(body('connectAddress'), /setBusy\(''\);\s*if \(!still\(at\)\) return;[^\n]*\n[\s\S]*go\(\{ step: next \}\);/);
   assert.match(body('afterHome'), /if \(!still\(at\)\) return false;\s*if \(t\) setTest\(t\);\s*replace\(\{ step: awayStep\(a, t\), paired \}\);\s*return true;/);
-  assert.match(body('doPair'), /if \(still\(at\)\) \{ setVia\('pair'\); took = await afterHome\(true, r, at\); \}/);
+  assert.match(body('doPair'), /if \(still\(at\) && P\.isNewest\(mine\)\) \{ setVia\('pair'\); took = await afterHome\(true, r, at\); \}/);
   assert.match(body('skipAway'), /if \(still\(at\)\) go\(\{ step: 'awayLater' \}\);/);
   assert.match(s, /loadServerBudgets\(\)\.then\(r => \{\s*if \(!still\(at\)\) return;/);
   // Saves go in turn with the put-backs, so Back mid-save puts back what that save wrote.
@@ -528,7 +528,7 @@ test('A: an answer that comes after Back is dropped (sign-in, Save token, Connec
 test('C: the pairing screens say where Pair a phone is', () => {
   const s = src('views/Onboarding.jsx');
   assert.match(s, /On a computer, open your Once Budget server in a browser and go to <b>Settings › Sync &amp; server › Pair a phone<\/b> \(or add <b>\/pair<\/b> to its address\)\./);
-  assert.equal((s.match(/Pair a phone/g) || []).length, 5);
+  assert.equal((s.match(/Pair a phone/g) || []).length, 6);
   for (const line of s.split('\n').filter(l => /Pair a phone/.test(l))) assert.match(line, /Settings › Sync (&amp;|&) server/, line.trim().slice(0, 80));
   assert.doesNotMatch(s, /On your server, open <b>Pair a phone<\/b>/);
 });
@@ -571,8 +571,11 @@ test('2: a pairing whose answer came after Back: its addresses go again (dropped
   const s = src('views/Onboarding.jsx');
   const i = s.indexOf('const doPair = async'), body = s.slice(i, s.indexOf('\n  };', i));
   assert.match(body, /const start = obUndo\(\)\?\.start;\s*noteUndo\(\{ pairing: true \}\);/, 'marked before it starts');
-  assert.match(body, /catch \(e\) \{\s*noteUndo\(\{ pairing: false \}\);/, 'a failed pairing saved no addresses');
-  assert.match(body, /if \(took\) noteUndo\(\{ pairing: false \}\);\s*else await putBackPairing\(start\);/, 'taken: kept; dropped: put back');
+  assert.match(body, /if \(!await P\.settle\(mine, 'failed'\) && P\.isNewest\(mine\)\) noteUndo\(\{ pairing: false \}\);/, 'a failed pairing saved no addresses');
+  assert.match(body, /if \(took\) \{ await P\.settle\(mine, 'took'\); noteUndo\(\{ pairing: false \}\); \}\s*else await P\.drop\(mine, start\);/, 'taken: kept; dropped: put back');
+  assert.match(s, /P\.begin\(code, \{ at, putBack: start => putBackRef\.current\(start\) \}\)/, 'each attempt puts back through its own screen');
+  assert.match(s, /useRef\(appPairs\)/, 'the app\'s one tracker (onboarding.js appPairs)');
+  assert.match(s, /putBackRef\.current = putBackPairing;/);
   assert.match(s, /const putBackPairing = start => queued\(async \(\) => \{[\s\S]*?droppedPairing\(start, [\s\S]*?\{ local: isLocal\(\), pastHome \}\);\s*if \(d\.patch\) await saveCfg\(d\.patch\)/);
   assert.match(s, /!\(u\.addr \|\| u\.away \|\| u\.token \|\| u\.pairing\)/, 'a pairing still out counts for the put-back');
 });

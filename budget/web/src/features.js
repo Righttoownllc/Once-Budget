@@ -1,6 +1,6 @@
 // Helpers for the v0.4.0 features. Pure functions over the loaded data.
 import { paydaysBetween, paySchedules } from './paydays.js';
-import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, dataMemo } from './budget.js';
+import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, dataMemo, coverBands, isPartCover } from './budget.js';
 import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db, atomically } from './store.js';
 import { fmt, monthLabel } from './budget.js';
 import { budgetId } from './platform.js';
@@ -679,14 +679,14 @@ export const rollSettings = data => ({
   through: data.prefs?.rolled_through || null,
 });
 
-/** What would roll for one month: [{ id, name, amount, assigned }] (amount = card share of the shortfall). */
+/** What would roll for one month: [{ id, name, amount, assigned, byCard }] (amount = card share of the shortfall; byCard: { acctId: cents } of it). */
 export function rollMoves(data, month, payoffId) {
   const v = monthView(data, month);
   const moves = [];
   for (const g of v.groups) for (const r of g.rows) {
     if (r.id === payoffId || r.id === HOLD || r.available >= 0) continue;   // income categories aren't in v.groups
-    const amount = overspendByAccount(data, month, r.id, r.available).card;   // card debt left in its ledger
-    if (amount > 0) moves.push({ id: r.id, name: r.name, amount, assigned: r.assigned });
+    const { card: amount, byCard } = overspendByAccount(data, month, r.id, r.available);   // card debt left in its ledger
+    if (amount > 0) moves.push({ id: r.id, name: r.name, amount, assigned: r.assigned, byCard });
   }
   return moves;
 }
@@ -1056,8 +1056,10 @@ async function coverWrite(data, month, ids, src, amount, caps, card = null) {
     // A part cover (caps, or a capped whole cover) is marked so the ledger knows what it paid: the cash
     // part, one card's part (card = its account id), or what's coverable here ('here'); with the
     // category's assigned right after it, so lowering the assignment later takes it back (overspendLedger).
+    // An ordinary cover (no part) gets assignedAfter too, so its note goes when the assignment is
+    // lowered by hand (coverNotes); the ledger, older versions' included, reads it only with a part.
     const part = caps ? (card ? 'card' : 'cash') : early > 0 ? 'here' : null;
-    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}), assignedAfter: r.assigned + take } : {}) });
+    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}) } : {}), assignedAfter: r.assigned + take });
     left -= take;
   }
   const used = amount - left;
@@ -1192,19 +1194,21 @@ export async function refillFrom(data, entry, t0 = today()) {
 }
 
 /**
- * What a category spent this month, by how it was paid: { spent, card, cash, cards: [{ id, name, amount }] }
- * (cents, positive). card = on-budget credit cards; cash = everything else (checking, savings, cash).
+ * What a category spent this month, by how it was paid: { spent, card, cash, cards: [{ id, name, amount }], offCard }
+ * (cents, positive). card = on-budget credit cards; cash = everything else (checking, savings, cash, and
+ * off-budget credit cards, as the Overspent block counts them: offCard says some of it was on one).
  */
 export function spendSplit(data, month, catId) {
   const acct = Object.fromEntries(data.accounts.map(a => [a.id, a]));
   const by = {};
   for (const t of data.txs) if (t.category_id === catId && !t.transfer_id && t.date.slice(0, 7) === month) by[t.account_id] = (by[t.account_id] || 0) - t.amount;
-  const out = { spent: 0, card: 0, cash: 0, cards: [] };
+  const out = { spent: 0, card: 0, cash: 0, cards: [], offCard: false };
   for (const [id, amt] of Object.entries(by)) {
     if (amt <= 0) continue;
     const a = acct[id];
     out.spent += amt;
-    if (a && a.type === 'credit') { out.card += amt; out.cards.push({ id, name: a.name, amount: amt }); } else out.cash += amt;
+    if (a && a.type === 'credit' && a.on_budget) { out.card += amt; out.cards.push({ id, name: a.name, amount: amt }); }
+    else { out.cash += amt; if (a && a.type === 'credit') out.offCard = true; }
   }
   out.cards.sort((x, y) => y.amount - x.amount);
   return out;
@@ -1221,36 +1225,81 @@ export function cardPartOfOverspend(data, month, row) {
   return overspendByAccount(data, month, row.id, row.available).card;
 }
 
+// The rolls still to run before `month` (this month or a later one, rolling on), worked out with planRoll
+// from the first month not rolled yet (as autoRoll picks it) through the month before `month`: { after
+// (the data once they've run), moves: Map catId -> [{ month, amount, byCard }], rolled: Map catId ->
+// cents }, or null. This month has some only while last month's roll (or an older one) hasn't run yet.
+// Cached per data, month and this month (the first month not rolled depends on today).
+const aheadMemo = new WeakMap();
+function rollsAhead(data, month) {
+  const s = rollSettings(data), now = ym();
+  if (!s.on || !s.payoff || month < now || !data.categories.some(c => c.id === s.payoff)) return null;
+  const memo = dataMemo(aheadMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs]);
+  const key = month + '|' + now;
+  let r = memo.get(key);
+  if (!r) {
+    const { plan, after } = planRoll(data, s.through ? addMonths(s.through, 1) : addMonths(now, -1), addMonths(month, -1), s.payoff);
+    const moves = new Map(), rolled = new Map();
+    for (const p of plan) for (const x of p.moves) {
+      if (!moves.has(x.id)) moves.set(x.id, []);
+      moves.get(x.id).push({ month: p.month, amount: x.amount, byCard: x.byCard });
+      rolled.set(x.id, (rolled.get(x.id) || 0) + x.amount);
+    }
+    memo.set(key, r = { after, moves, rolled });
+  }
+  return r;
+}
+
 /**
  * Card debt in a category's overspending in `month` that rolls to the payoff category at the end of an
  * EARLIER month, so it can't be covered in `month` (covering it there would only be surplus once that
- * roll has moved it). Only for a month after this one with rolling on: a card piece rolls at the end of
- * the month it was spent in, or, if that month has already ended, at the end of this month. ledger:
- * overspendLedger(data, month, catId, available) (computed here when left out).
+ * roll has moved it). Only with rolling on, for a month after this one, or this month while last month's
+ * roll (or an older one) hasn't run yet: what the rolls still to run before
+ * `month` move out of the category (rollsAhead: each month's roll on the result of the ones before it,
+ * so money assigned in a month in between, which those rolls free, counts), at most its overspending.
+ * A roll due for a month that has ended moves when autoRoll runs; this month's and later ones at their end.
+ * available: the category's available in `month`; left out, it's read from monthView (never taken as $0).
+ * ledger: with an available of $0 or more, the overspending to use instead (its card + cash).
  * Returns { total, byCard: { acctId: { rollMonth: cents } }, byMonth: { rollMonth: cents } }, and for
  * display, the same by when it moves (byWhen, whenByCard: keys as byMonth, or 'pending' for debt from
- * an ended month whose roll hasn't run yet: autoRoll moves it when the Budget screen opens).
+ * an ended month whose roll hasn't run yet: autoRoll moves it when the Budget screen opens). rollMonth
+ * is this month for a pending roll.
  */
-export function rollsBefore(data, month, catId, ledger = null, available = 0) {
+export function rollsBefore(data, month, catId, ledger = null, available) {
   const out = { total: 0, byCard: {}, byMonth: {}, byWhen: {}, whenByCard: {} };
   const s = rollSettings(data), now = ym();
-  if (!s.on || !s.payoff || month <= now || catId === s.payoff || catId === HOLD || !data.categories.some(c => c.id === s.payoff)) return out;
-  const o = ledger || overspendLedger(data, month, catId, available);
-  const pending = !s.through || s.through < addMonths(now, -1);   // last month's roll hasn't run
-  for (const p of o.pieces) {
-    if (!p.card) continue;
-    const at = p.month < now ? now : p.month;
-    if (at >= month) continue;
-    const k = (out.byCard[p.acct] ||= {});
-    k[at] = (k[at] || 0) + p.amount;
-    out.byMonth[at] = (out.byMonth[at] || 0) + p.amount;
-    out.total += p.amount;
-    const when = pending && p.month < now ? 'pending' : at;
-    const w = (out.whenByCard[p.acct] ||= {});
-    w[when] = (w[when] || 0) + p.amount;
-    out.byWhen[when] = (out.byWhen[when] || 0) + p.amount;
+  const ahead = catId === s.payoff || catId === HOLD ? null : rollsAhead(data, month);
+  if (!ahead) return out;
+  // No silent $0: without an available, the category's own (as monthView has it in `month`).
+  if (!Number.isFinite(available)) available = monthView(data, month).groups.flatMap(g => g.rows).find(r => r.id === catId)?.available ?? 0;
+  let left = available < 0 ? -available : ledger ? ledger.card + ledger.cash : 0;
+  for (const mv of ahead.moves.get(catId) || []) for (const [acct, cents] of Object.entries(mv.byCard)) {
+    const x = Math.min(cents, left);
+    if (x <= 0) continue;
+    left -= x;
+    const at = mv.month < now ? now : mv.month, when = mv.month < now ? 'pending' : at;
+    const k = (out.byCard[acct] ||= {});
+    k[at] = (k[at] || 0) + x;
+    out.byMonth[at] = (out.byMonth[at] || 0) + x;
+    out.total += x;
+    const w = (out.whenByCard[acct] ||= {});
+    w[when] = (w[when] || 0) + x;
+    out.byWhen[when] = (out.byWhen[when] || 0) + x;
   }
   return out;
+}
+
+/**
+ * The part of a category's overspending in `month` that can be covered there, as an overspendLedger
+ * (cash, card, byCard, pieces): its ledger once the rolls before `month` have run (rollsAhead), so
+ * with rollsBefore it makes up the whole overspending. This month, a past one, or rolling off:
+ * overspendLedger itself.
+ */
+export function coverableLedger(data, month, catId, available) {
+  const s = rollSettings(data);
+  const ahead = catId === s.payoff || catId === HOLD ? null : rollsAhead(data, month);
+  const r = ahead?.rolled.get(catId) || 0;
+  return r ? overspendLedger(ahead.after, month, catId, available + r) : overspendLedger(data, month, catId, available);
 }
 
 /** What of a category's overspending (a monthView row) can be covered in `month`: all of it, less rollsBefore. */
@@ -1259,12 +1308,56 @@ export function coverableOverspend(data, month, row) {
   return -row.available - rollsBefore(data, month, row.id, null, row.available).total;
 }
 
+// What of a category's available in `month` the rolls still to run before it leave over (rollsAhead):
+// its available after them less max(0, its available now), or 0. Carried into later months with it.
+function leftoverIn(data, month, catId) {
+  const ahead = rollsAhead(data, month);
+  if (!ahead?.moves.get(catId)?.length) return 0;
+  const row = (d) => monthView(d, month).groups.flatMap(g => g.rows).find(r => r.id === catId);
+  const now = row(data), after = row(ahead.after);
+  return now && after ? Math.max(0, after.available - Math.max(0, now.available)) : 0;
+}
+/**
+ * Money assigned in `month` (this month or a later one, rolling on) that will be left over once the
+ * rolls still to run before it have moved card debt it was meant to pay (assigned by hand to pay off
+ * card debt the roll moves to the payoff category anyway): { leftover, lead, when, tail } or null.
+ * leftover = what's left over in `month` (leftoverIn) less what was already left over in the month
+ * before (when that's this month or later: said there, and carried here with the rest of the
+ * available), when that's more than $0. The sentence is lead + the payoff category + when + tail:
+ * "December's $60.00 left on Visa moves to" 💳 Card payoff "on Dec 31" ", so $40.00 assigned here
+ * will be left over."
+ */
+export function rollLeftover(data, month, catId) {
+  const s = rollSettings(data), cur = ym();
+  if (month < cur || catId === s.payoff || catId === HOLD) return null;
+  const mv = rollsAhead(data, month)?.moves.get(catId);
+  if (!mv?.length) return null;
+  const prev = addMonths(month, -1);
+  const leftover = leftoverIn(data, month, catId) - (prev >= cur ? leftoverIn(data, prev, catId) : 0);
+  if (!(leftover > 0)) return null;
+  const card = id => data.accounts.find(a => a.id === id)?.name || 'a card';
+  const mon = m => new Date(m + '-15').toLocaleString(undefined, { month: 'long' });
+  const what = [], byWhen = {};
+  for (const x of mv) {
+    const w = x.month < cur ? 'pending' : x.month;
+    for (const [id, c] of Object.entries(x.byCard)) if (c > 0) { what.push(`${mon(x.month)}'s ${fmt(c)} left on ${card(id)}`); byWhen[w] = (byWhen[w] || 0) + c; }
+  }
+  if (!what.length) return null;
+  const list = what.length < 2 ? what[0] : `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}`;
+  return { leftover, lead: `${list} ${what.length < 2 ? 'moves' : 'move'} to`, when: rollWhenPhrase(byWhen), tail: `, so ${fmt(leftover)} assigned here will be left over.` };
+}
+
 /** A rollsBefore byWhen-style map as [when, cents] pairs, in the order they move ('pending' first). */
 export const rollWhens = byWhen => Object.entries(byWhen || {}).sort(([a], [b]) => (a === 'pending' ? -1 : b === 'pending' ? 1 : a.localeCompare(b)));
 
-/** When card debt moves to the payoff category, for a sentence: "shortly" (its roll is due) or "on Dec 31". */
+/**
+ * When card debt moves to the payoff category, for a sentence: "shortly" (its roll is due) or "on Dec 31".
+ * A due roll runs only for someone who can change everything (autoRoll), so for "Add purchases" and
+ * "View only" people it says who has to open the budget instead of "shortly" (which could be days).
+ */
+export const PENDING_LIMITED = 'when someone who can change everything opens the budget';
 export function rollWhenText(when) {
-  if (when === 'pending') return 'shortly';
+  if (when === 'pending') return canChangeAll() ? 'shortly' : PENDING_LIMITED;
   const [y, mo] = when.split('-').map(Number);
   return 'on ' + new Date(Date.UTC(y, mo, 0)).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).replace(' ', '\u00a0');
 }
@@ -1349,15 +1442,42 @@ export async function undoBorrow(data, month, item) {
 // ---- Where covers came from ------------------------------------------------------
 /**
  * household_prefs "covers:<month>": [{ to, from ('rta', 'next' or a category id), amount, date, part?, acct?, assignedAfter? }],
- * newest last. part 'cash' (with `to`'s assigned right after it) marks a cover of only the cash part;
+ * newest last; assignedAfter is `to`'s assigned right after the cover (ordinary covers logged before
+ * 1.75.0 have none). part 'cash' marks a cover of only the cash part;
  * part 'card' with acct (a credit card's account id) a cover of only that card's part; part 'here' a
  * whole-category cover in a later month with rolling on, capped to leave out card debt that rolls
  * before it (it pays cash, then that month's card pieces).
  */
 export const coverKey = month => 'covers:' + month;
-/** This month's covers into and out of a category: { got: [...], gave: [...] } (newest first). */
+/**
+ * This month's covers into and out of a category that are still in effect: { got: [...], gave: [...] }
+ * (newest first). A cover the user took back by lowering the receiving category's assignment by hand
+ * isn't listed: one with assignedAfter as far as its band is still there (coverBands, as the ledger
+ * counts part covers); one without (an ordinary cover), newest first, as far as the category's assigned
+ * in `month` still holds it. A part cover is listed exactly when the ledger counts it (its band among the
+ * month's part covers alone, as ledgerPrefs reads them). Covers from next month's money are always listed (BorrowNote shows what of
+ * them is still owed).
+ */
 export function coverNotes(data, month, catId) {
   let log = []; try { log = JSON.parse(data.prefs?.[coverKey(month)] || '[]'); } catch {}
+  if (!Array.isArray(log)) log = [];
+  const inEffect = new Set();
+  for (const to of new Set(log.map(x => x.to))) {
+    const mine = log.filter(x => x.to === to && x.from !== 'next');
+    const assigned = data.months.filter(b => b.category_id === to && b.month === month && !b.deleted).reduce((t, b) => t + (Number(b.assigned) || 0), 0);
+    const amts = coverBands(mine, assigned);
+    // Part covers as the ledger counts them: banded among the part covers alone (from any source), so
+    // a later ordinary cover over the same band doesn't hide one the ledger still counts.
+    const parts = log.filter(x => x.to === to && isPartCover(x)), partAmts = coverBands(parts, assigned);
+    const partAmt = new Map(parts.map((x, k) => [x, partAmts[k]]));
+    let room = Math.max(0, assigned);
+    for (let k = mine.length - 1; k >= 0; k--) {
+      const a = partAmt.has(mine[k]) ? partAmt.get(mine[k]) : mine[k].assignedAfter == null ? Math.min(amts[k], room) : amts[k];
+      room = Math.max(0, room - a);
+      if (a > 0) inEffect.add(mine[k]);
+    }
+  }
+  log = log.filter(x => x.from === 'next' || inEffect.has(x));
   const name = id => (id === 'rta' ? 'Ready to assign'
     : id === 'next' ? new Date(addMonths(month, 1) + '-15').toLocaleString(undefined, { month: 'long' }) + "'s money"
       : data.categories.find(c => c.id === id)?.name || 'a deleted category');

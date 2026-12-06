@@ -40,7 +40,7 @@ const ALLOW = {
   'widget.js': { widgetSnapshot: 'the home-screen widget: sent with hidden: moneyHidden(), and the widget masks them' },
   'main.jsx': { CatPill: 'its odometer digits (a, b) are drawn in <span class="roll money">' },
   'captures.js': { captureSummary: 'the tap-to-pay banner: main.jsx draws it through moneyText()' },
-  'features.js': { rollLabel: 'the month-end roll\'s undo-history label (beginBatch; Review draws it through moneyText())', rollWhenPhrase: 'when card debt moves to the payoff category: the Cover sheet and Money check draw it through moneyText()' },
+  'features.js': { rollLabel: 'the month-end roll\'s undo-history label (beginBatch; Review draws it through moneyText())', rollWhenPhrase: 'when card debt moves to the payoff category: the Cover sheet and Money check draw it through moneyText()', rollLeftover: "the category sheet's left-over note: LeftoverNote draws lead, when and tail through moneyText()" },
   'fun.js': { msg: 'celebration messages: watchMilestones() shows them as toasts' },
   'store.js': { labelFor: 'undo-history labels (see HOSTED)' },
   'views/Accounts.jsx': { msg: "NewAccount's onDone(msg): a toast" },
@@ -183,9 +183,10 @@ test('print and PDF keep amounts; typed amounts stay readable while editing', ()
   const css = readFileSync(new URL('app.css', SRC), 'utf8');
   assert.match(css, /@media print \{ \.hide-money \.money \{ filter: none; \} \}/);
   assert.match(css, /\.hide-money input\.money/);
-  // input.money's filter: none (below) keeps its border sharp; its text blurs instead while not focused.
-  assert.match(css, /\.hide-money input\.money:not\(:focus\):not\(\.peek\) \{ color: transparent; text-shadow:/);
-  assert.match(css, /@media print \{ \.hide-money input\.money:not\(:focus\):not\(\.peek\) \{ color: var\(--ink\); text-shadow: none; \} \}/);
+  // input.money's filter: none (below) is for typing; at rest the box blurs again (its border kept sharp by
+  // .mbox), and print undoes that too, an empty box's placeholder amount included (Tip clear).
+  assert.match(css, /\.hide-money input\.money:not\(:focus\):not\(\.peek\), \.hide-money \.field input\.money:placeholder-shown:not\(\.peek\) \{ filter: blur\(/);
+  assert.match(css, /@media print \{ \.hide-money input\.money:not\(:focus\):not\(\.peek\), \.hide-money \.field input\.money:placeholder-shown:not\(\.peek\) \{ filter: none; \} \}/);
 });
 
 // The blur is cancelled only for what's being typed: rules under .hide-money that set filter: none.

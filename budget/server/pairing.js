@@ -185,7 +185,7 @@ export async function tryPassword(ip, pw, local = false) {
   const k = 'login:' + ip, mark = tries.get(k).at(-1);
   if (!(await checkPassword(String(pw ?? '')))) return 'wrong';
   const l = tries.get(k); if (l) { const i = l.lastIndexOf(mark); if (i >= 0) l.splice(i, 1); }
-  const j = pwFails.lastIndexOf(mark); if (j >= 0) pwFails.splice(j, 1);
+  if (!local) { const j = pwFails.lastIndexOf(mark); if (j >= 0) pwFails.splice(j, 1); }   // a home try was never counted there: don't take back a public failure from the same millisecond
   return 'ok';
 }
 /** Signs every device out except one (after the server password changes). keepId null: all of them. */

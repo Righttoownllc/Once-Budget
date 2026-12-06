@@ -76,6 +76,7 @@ const TP = String(process.env.TRUST_PROXY || '').trim().toLowerCase();
 const TRUST_ALL = ['1', 'true', 'yes', '*', 'all'].includes(TP);
 const TRUST_LIST = TRUST_ALL || ['', '0', 'false', 'no'].includes(TP) ? [] : TP.split(',').map(s => s.trim()).filter(Boolean);
 export const trustProxySetting = TRUST_ALL ? 'all' : TRUST_LIST.join(',') || null;
+if (TRUST_ALL) console.warn(`[proxy] TRUST_PROXY=${TP} believes forwarded headers from anyone who can reach this port: if the port is also reachable without the proxy, a visitor can claim a private address and skip the server-wide password limit. List the proxy's address in TRUST_PROXY instead (for example 172.17.0.1), or make sure the port isn't published directly.`);
 const TPH = String(process.env.TRUST_PROXY_HEADER || '').trim().toLowerCase();
 export const trustProxyHeader = TPH === 'cf-connecting-ip' ? 'cf-connecting-ip' : 'x-forwarded-for';
 if (TPH && TPH !== trustProxyHeader) console.warn(`[proxy] TRUST_PROXY_HEADER=${TPH} isn't one of x-forwarded-for, cf-connecting-ip: using x-forwarded-for.`);

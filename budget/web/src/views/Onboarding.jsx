@@ -12,7 +12,7 @@ import { reloadApp } from '../store.js';
 import { isNative, isLocal, budgetId, hasPairing, hasServerBudgets, listBudgets, createServerBudget, setPendingAction, movePairWarning, otherServersNotice, hideUpdateBanner, captureAccess, openCaptureSettings, requestNotifications } from '../platform.js';
 import { serverSettings, saveServerSettings, testServer, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, loadServerBudgets, takeServerBudget } from '../connect.js';
 import { importBackupFile } from '../importjson.js';
-import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awaySignedIn, settleOnboarding, onboarded, obUndo, noteUndo, undoNow, keepAway, connectedEntry, tokenSecret, droppedPairing } from '../onboarding.js';
+import { obStage, setStage, endOnboarding, markOnboarded, tourCards, afterTour, pairErrorKind, shortAddress, sentence, setupSummary, awayStep, addressOutcome, awaySignedIn, settleOnboarding, onboarded, obUndo, noteUndo, undoNow, keepAway, connectedEntry, tokenSecret, droppedPairing, pairFailKind, appPairs } from '../onboarding.js';
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const depth = () => (history.state && typeof history.state.ob === 'number' ? history.state.ob : 0);
@@ -301,10 +301,16 @@ export function Onboarding({ data }) {
   // ---- 03a pairing ----
   // A pairing still out: `pairOut` is the one whose "Pairing with …" `busy` shows, with the screens it
   // started from. Back (the screens change) frees the screen at once; its late answer is dropped (still())
-  // and doesn't clear a newer wait's busy. `pairRun` is the last pairing's whole run, put-back included:
-  // pairing again waits for it, so a dropped answer's put-back can't undo the newer pairing.
+  // and doesn't clear a newer wait's busy. Pairing again doesn't wait for a dropped one still out: the app
+  // cancels it (a newer server.pair replaces it and it never saves; an older app finishes it first, then
+  // saves the newer one over it). `pairs` (onboarding.js pairTracker) keeps the attempts: a replaced one that
+  // paired all the same leaves its put-back to the newest while that's out (droppedPairAction), so it can't
+  // undo the newer pairing. A put-back already under way goes first (it's quick). Codes of tries dropped
+  // while out may be used up: a "code isn't valid" for one says so (pairFailKind 'used').
   const pairOut = useRef(null);
-  const pairRun = useRef(Promise.resolve());
+  // The tracker is the app's one (appPairs): a pairing left out by an earlier showing of this screen or by
+  // Settings is replaced too. Each attempt puts back through its own screen's put-back.
+  const pairs = useRef(appPairs), putBackRef = useRef(null);
   useEffect(() => { const p = pairOut.current; if (p && !still(p.at)) { pairOut.current = null; setBusy(''); } }, [stack]);
   const doPair = async (url, code, linkAway, fromLink, k) => {
     if (!validPair(url, code)) return ui.toast("Enter the server address and the 6-digit code from Pair a phone (Settings › Sync & server in your server's browser page)");
@@ -317,36 +323,37 @@ export function Onboarding({ data }) {
       if (!yes) return;
     }
     setPairErr(null); setPf({ url, code }); setBusy(`Pairing with ${shortAddress(url).replace(/:\d+$/, '')}…`);
-    const at = here(), mine = { at };
+    const P = pairs.current, at = here();
+    // One dropped by Back still out is replaced: its answer (if any) never counts, and it may have used its code.
+    const mine = P.begin(code, { at, putBack: start => putBackRef.current(start) });
     pairOut.current = mine;
     const free = () => { if (pairOut.current === mine) { pairOut.current = null; setBusy(''); } };
-    const before = pairRun.current;
-    let ran; pairRun.current = new Promise(res => { ran = res; });
-    try {
-      await before;   // one dropped by Back, still out: its answer and put-back first
-      if (!still(at)) return free();
-      // Out until its answer is taken: a restart meanwhile puts back what it saved (onboarding.js pairing).
-      const start = obUndo()?.start;
-      noteUndo({ pairing: true });
-      let r;
-      try { r = await pairWithCode(url, code, linkAway, k); }
-      catch (e) {
-        noteUndo({ pairing: false });
-        free(); dispatchEvent(new Event('budget:uiinfo'));
-        const message = e.message || "Couldn't pair with your server.";
-        if (still(at)) setPairErr({ kind: pairErrorKind(message), message, url });
-        return;
-      }
-      hideUpdateBanner(null); dispatchEvent(new Event('budget:uiinfo'));
-      const other = otherServersNotice(r, url);
-      if (other) await tell(other, { title: 'Screens from this server' }).catch(() => {});
-      if (still(at)) setPf({ url: '', code: '' });
-      let took = false;
-      if (still(at)) { setVia('pair'); took = await afterHome(true, r, at); }
-      if (took) noteUndo({ pairing: false });
-      else await putBackPairing(start);
+    await undoQ.current.catch(() => {});   // a put-back already under way (a dropped pairing's) first, never after this pairing
+    if (!still(at)) { await P.settle(mine, 'failed'); return free(); }   // nothing asked of the app: nothing saved
+    // Out until its answer is taken: a restart meanwhile puts back what it saved (onboarding.js pairing).
+    const start = obUndo()?.start;
+    noteUndo({ pairing: true });
+    let r;
+    try { r = await pairWithCode(url, code, linkAway, k); }
+    catch (e) {
       free();
-    } finally { ran(); }
+      if (mine.replaced) return void await P.settle(mine, 'failed');   // cancelled by the newer one: nothing saved, nothing to show
+      dispatchEvent(new Event('budget:uiinfo'));
+      const message = e.message || "Couldn't pair with your server.";
+      if (still(at)) setPairErr({ kind: pairFailKind(message, code, P.dropped), message, url });
+      if (!await P.settle(mine, 'failed') && P.isNewest(mine)) noteUndo({ pairing: false });
+      return;
+    }
+    hideUpdateBanner(null); dispatchEvent(new Event('budget:uiinfo'));
+    if (mine.replaced) { await P.drop(mine, start); return free(); }   // paired before the newer one began (older app)
+    const other = otherServersNotice(r, url);
+    if (other) await tell(other, { title: 'Screens from this server' }).catch(() => {});
+    if (still(at)) setPf({ url: '', code: '' });
+    let took = false;
+    if (still(at) && P.isNewest(mine)) { setVia('pair'); took = await afterHome(true, r, at); }
+    if (took) { await P.settle(mine, 'took'); noteUndo({ pairing: false }); }
+    else await P.drop(mine, start);
+    free();
   };
   /**
    * Back while pairing (or its check) was out: the answer is dropped, but the native side paired all the
@@ -359,6 +366,7 @@ export function Onboarding({ data }) {
     if (d.patch) await saveCfg(d.patch).catch(() => {});
     if (obUndo()) noteUndo(d.mark ? { addr: true, pairing: false } : { pairing: false });   // none once the stage moved on (the setup wizard)
   });
+  putBackRef.current = putBackPairing;
   // A pairing link (QR scanned with the camera app) while the first run is open: main.jsx hands it here.
   useEffect(() => {
     const take = () => {
@@ -639,7 +647,9 @@ export function Onboarding({ data }) {
     if (e) return (
       <Page big={big} top={srvTop(1, 'Pair with your server')}
         foot={<><button class="primary" onClick={retry}>Try again</button><button onClick={toAddress}>Set up by address instead</button><button class="ghost" onClick={phoneOnly}>Use this phone only for now</button></>}>
-        {e.kind === 'code' ? (
+        {e.kind === 'used' ? (
+          <ErrBox title="That code has been used"><p>Your earlier try with this code may have reached your server before you went back, and codes work once. Open <b>Pair a phone</b> again (<b>Settings › Sync &amp; server</b> in your server's browser page) to get a new code.</p></ErrBox>
+        ) : e.kind === 'code' ? (
           <ErrBox title="That code didn't work"><p>Codes work once, for 10 minutes. Open <b>Pair a phone</b> again (<b>Settings › Sync &amp; server</b> in your server's browser page) to get a new code.</p></ErrBox>
         ) : e.kind === 'reach' ? (
           <ErrBox title="Can't reach your server"><p>This phone got no answer from {e.url}. Check that:</p>
@@ -649,7 +659,7 @@ export function Onboarding({ data }) {
         ) : (
           <ErrBox title="Pairing didn't work"><p>{e.message}</p></ErrBox>
         )}
-        {pairFields(e.kind === 'code' ? 'code' : e.kind === 'reach' ? 'url' : '')}
+        {pairFields(e.kind === 'code' || e.kind === 'used' ? 'code' : e.kind === 'reach' ? 'url' : '')}
       </Page>
     );
     return (

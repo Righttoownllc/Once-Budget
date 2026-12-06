@@ -1,8 +1,8 @@
 import { createPortal } from 'preact/compat';
 import { useState } from 'preact/hooks';
 import { useModal, nav } from '../main.jsx';
-import { monthView, addMonths, monthLabel, fmt, today, overspendLedger } from '../budget.js';
-import { coverSources, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollsBefore, rollWhenPhrase, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
+import { monthView, addMonths, monthLabel, fmt, today } from '../budget.js';
+import { coverSources, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollsBefore, coverableLedger, rollWhenPhrase, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
 import { uuid } from '../store.js';
 import { catIcon } from '../icons.jsx';
 import { Help } from './Info.jsx';
@@ -63,20 +63,30 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
   const total = over.reduce((s, r) => s - r.available, 0);
   // The card part can wait: at month end it moves to the payoff category (when that's on).
   const cardPart = Object.fromEntries(over.map(r => [r.id, cardPartOfOverspend(data, month, r)]));
-  const cardTotal = Object.values(cardPart).reduce((s, x) => s + x, 0);
   // Whole categories, in a later month with rolling on: card debt that rolls to the payoff category at
   // the end of an earlier month isn't covered here (covering it would be set aside twice once it rolls).
   const early = only ? [] : over.map(r => rollsBefore(data, month, r.id, null, r.available));
   const earlyTotal = early.reduce((s, e) => s + e.total, 0);
   const earlyByWhen = {};
   for (const e of early) for (const [m, x] of Object.entries(e.byWhen)) earlyByWhen[m] = (earlyByWhen[m] || 0) + x;
-  const coverable = total - earlyTotal, cardHere = cardTotal - earlyTotal;
-  // One part only: what each category's ledger has on that part (whether or not card overspending rolls).
+  // What each category's ledger has that can be covered here, by part (whether or not card overspending
+  // rolls): in a later month with rolling on, once the rolls before it have run (coverableLedger).
+  const ledger = Object.fromEntries(over.map(r => [r.id, coverableLedger(data, month, r.id, r.available)]));
+  const coverable = total - earlyTotal;
+  // Several categories (Money check's Cover all): each one's coverable amount, as the heading's total
+  // counts it; one with nothing to cover here (all card debt that rolls first) isn't listed.
+  const overHere = over.map((r, i) => ({ r, amount: -r.available - (early[i]?.total || 0) })).filter(x => x.amount > 0);
+  // The card part and the cash part that can be covered here (the cash part is all of it when the card
+  // part doesn't wait for a roll: rolling off, or none on cards).
+  const waits = over.map((r, i) => cardPart[r.id] > 0 || early[i]?.total > 0);
+  const cardHere = over.reduce((s, r, i) => s + (waits[i] ? ledger[r.id].card : 0), 0);
+  const cashOf = over.map((r, i) => (waits[i] ? ledger[r.id].cash : -r.available));
+  const cashHere = cashOf.reduce((s, x) => s + x, 0);
+  // One part only: what each category's ledger has on that part.
   const onlyCard = only?.card || null;
-  const ledger = only ? Object.fromEntries(over.map(r => [r.id, overspendLedger(data, month, r.id, r.available)])) : null;
   const caps = only ? Object.fromEntries(over.map(r => [r.id, onlyCard ? Math.min(ledger[r.id].byCard[onlyCard] || 0, only.cap ?? Infinity) : ledger[r.id].cash]))
-    : part === 'cash' && cardHere > 0 ? Object.fromEntries(over.map(r => [r.id, -r.available - cardPart[r.id]])) : null;
-  const left = only ? Object.values(caps).reduce((s, x) => s + x, 0) : part === 'cash' && cardHere > 0 ? total - cardTotal : coverable;
+    : part === 'cash' && cardHere > 0 ? Object.fromEntries(over.map((r, i) => [r.id, cashOf[i]])) : null;
+  const left = only || (part === 'cash' && cardHere > 0) ? Object.values(caps).reduce((s, x) => s + x, 0) : coverable;
   const payoffCat = data.categories.find(c => c.id === rollSettings(data).payoff);
   const payoffName = payoffCat?.name || 'your payoff category';
   const t0 = today();
@@ -241,13 +251,13 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
       <span class="head">{moneyText(onlyLine())}</span>
     </> : <>
       <div class="row between"><b class="ttl">{coverable > 0 ? <>Cover <span class="money">{fmt(coverable)}</span> overspent</> : 'Nothing to cover here'} <Help k="cover" /></b><button class="ghost" onClick={onClose}>Cancel</button></div>
-      <span class="head">{moneyText(over.length === 1 ? `${over[0].name} is overspent in ${monthLabel(month)}.` : over.map(r => `${r.name} ${fmt(r.available)}`).join(' · '))}{coverable > 0 && ' Where should the money come from?'}</span>
+      <span class="head">{moneyText(over.length === 1 || !overHere.length ? `${over.length === 1 ? over[0].name : what} ${over.length === 1 ? 'is' : 'are'} overspent in ${monthLabel(month)}.` : overHere.map(x => `${x.r.name} ${fmt(-x.amount)}`).join(' · '))}{coverable > 0 && ' Where should the money come from?'}</span>
       {earlyTotal > 0 && <span class="head rollsout" role="note">{moneyText(rollsOutLine())}</span>}
     </>}
     {!only && cardHere > 0 && <>
       <div class="seg" role="group" aria-label="How much to cover">
         <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All <span class="money">{fmt(coverable)}</span></button>
-        <button class={part === 'cash' ? 'on' : ''} aria-pressed={part === 'cash'} onClick={() => setPart('cash')}>{moneyText(total > cardTotal ? `Cash part ${fmt(total - cardTotal)}` : 'Leave it on the card')}</button>
+        <button class={part === 'cash' ? 'on' : ''} aria-pressed={part === 'cash'} onClick={() => setPart('cash')}>{moneyText(cashHere > 0 ? `Cash part ${fmt(cashHere)}` : 'Leave it on the card')}</button>
       </div>
       <span class="head"><span class="money">{fmt(cardHere)}</span> of it was on a credit card. {part === 'cash' ? `That part stays on the card: at the end of the month it moves to ${payoffName}, and your debt plan pays it.` : 'Covering it now sets the money aside to pay that card.'}</span>
     </>}

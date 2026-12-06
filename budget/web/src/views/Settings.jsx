@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Shell } from '../main.jsx';
 import { db, sync, syncState, TABLES, put, putMany, canChangeAll, APP_VERSION, CHANGELOG, updateAvailable, beginBatch, endBatch, historyList, undoBatch, reloadApp } from '../store.js';
 import { confirmUndo, undoToast } from '../main.jsx';
@@ -11,10 +11,10 @@ import { setPref } from '../store.js';
 import { ym, addMonths, monthLabel, fmt } from '../budget.js';
 import { CatInput } from './CatInput.jsx';
 import { reminderSettings, saveReminderSettings, testReminder } from '../reminders.js';
-import { serverSettings, saveServerSettings, testServer, useServer, merge, disconnect, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, loadServerBudgets, asksForBudget, connectData } from '../connect.js';
+import { serverSettings, saveServerSettings, testServer, useServer, merge, disconnect, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, pairAttempt, loadServerBudgets, asksForBudget, connectData } from '../connect.js';
 import { autoBackupOn, setAutoBackupOn } from '../autobackup.js';
 import { importBackupFile } from '../importjson.js';
-import { replayTour } from '../onboarding.js';
+import { replayTour, appPairs } from '../onboarding.js';
 import { hasAutoBackup, autoBackup, lastAutoBackup, listAutoBackups, restoreAutoBackup, backupFolder, pickBackupFolder, clearBackupFolder } from '../autobackup.js';
 import { tapHaptics, setTapHaptics, hasAppLock, lockSettings, setLock, moneyHidden, setMoneyHidden, hasWidget, pinWidget } from '../platform.js';
 import { hasServerBudgets, createServerBudget, hasBudgets, takePendingAction, hasPairing, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing, BRIDGE_VERSION } from '../platform.js';
@@ -382,6 +382,10 @@ function ServerCard({ data }) {
   const [form, setForm] = useS({ home: '', away: '', cfClientId: '', cfClientSecret: '' });
   const [test, setTest] = useS(null);
   const [busy, setBusy] = useS('');
+  // doPair's attempts (onboarding.js appPairs, the app's one tracker): a newer one replaces one still out,
+  // from this screen, an earlier showing of it (left and opened again) or the first run's pairing step.
+  // Nothing to put back here: a replaced one that paired all the same (older app) is saved over by the newer one.
+  const pairs = useRef(appPairs);
   const [choice, setChoice] = useS(null);   // { boot, phone } when both sides hold data
   const [pickFrom, setPickFrom] = useS(null);   // { main, list } when the server has several budgets
   const [open, setOpen] = useS(false);
@@ -436,15 +440,16 @@ function ServerCard({ data }) {
       const q = move || `Connect ${myName ? `"${myName}"` : 'this budget'} to your server at ${url}?`;
       if (!(await ask(q, { title: 'Pair with your server', ok: 'Connect', ...(move ? { safe: true, danger: true } : {}) }))) return;
     }
-    setBusy('Pairing…');
-    let r;
-    try {
-      r = await pairWithCode(url, code, away, k);
-    } catch (e) {
+    // A pairing link can start a newer try while this one is out: only the newest's answer counts
+    // (pairAttempt). A replaced one shows nothing and leaves busy to the newest.
+    const res = await pairAttempt(pairs.current, code, () => pairWithCode(url, code, away, k), setBusy);
+    if (!res) return;
+    if (res.error) {
       // The app's message says what to do (a changed key: trust it in Settings, then pair again).
-      setBusy(''); dispatchEvent(new Event('budget:uiinfo'));   // a changed key shows its note
-      return tell(e.message || "Couldn't pair with your server.", { title: 'Pairing' });
+      dispatchEvent(new Event('budget:uiinfo'));   // a changed key shows its note
+      return tell(res.error.message || "Couldn't pair with your server.", { title: 'Pairing' });
     }
+    const { r } = res;
     // Paired. From here nothing may leave the form on "Pairing…": the later steps (who's signed in,
     // the key note, sync) only refresh what's shown, and their failures show up there, not here.
     setForm(f => ({ ...f, home: r.home || f.home, away: r.away ?? f.away })); setCfg(c => ({ ...c, home: r.home || c.home, away: r.away ?? c.away }));

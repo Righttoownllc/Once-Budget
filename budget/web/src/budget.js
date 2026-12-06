@@ -207,11 +207,16 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
     if (rolled[m]?.[t.category_id]) (((inMonth[m] ||= {})[t.category_id] ||= {})[id] = (inMonth[m][t.category_id][id] || 0) - t.amount);
   }
   // Rolled overspending lands on each card at the end of its month, split by that month's purchases.
+  // Card debt carried from an earlier month that was left unrolled (Settings' "Not now") and moved
+  // by this roll lands on the card it's on (categoryHistory's rollOlder), not on this month's cards.
   const rollAt = {};
-  for (const [m, moved] of Object.entries(rolled)) for (const [cid, amt] of Object.entries(moved)) {
+  for (const [m, moved] of Object.entries(rolled)) for (const [cid, all] of Object.entries(moved)) {
+    const older = all > 0 ? rollOlderOf({ accounts, txs, prefs, months }, m, cid) : null;
+    let amt = all;
+    for (const [id, x] of Object.entries(older || {})) if (cards.has(id)) { ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + x); amt -= x; }
     const by = inMonth[m]?.[cid] || {};
     const ids = Object.keys(by), tot = ids.reduce((s, id) => s + by[id], 0);
-    if (!tot) continue;
+    if (!tot || amt <= 0) continue;
     let rest = amt;
     ids.forEach((id, i) => { const share = i === ids.length - 1 ? rest : Math.round(amt * by[id] / tot); ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + share); rest -= share; });
   }
@@ -297,6 +302,8 @@ function assignedByCat(months) {
 // log, which only tracks what's still owed and shrinks as later income repays it). Entries without
 // `part` (ordinary covers, and every cover logged before `part` existed) are just assigned money:
 // nothing to look up.
+/** A 'covers:M' entry the ledger counts as a part cover (coverNotes lists them by the same rule). */
+export const isPartCover = x => !!(x && x.to && (x.part === 'cash' || x.part === 'here' || (x.part === 'card' && x.acct)) && x.amount > 0);
 const prefIndex = new WeakMap();
 function ledgerPrefs(prefs) {
   let idx = prefIndex.get(prefs);
@@ -308,7 +315,7 @@ function ledgerPrefs(prefs) {
         if (k.startsWith('rolled:')) { for (const [cid, amt] of Object.entries(JSON.parse(val))) if (amt > 0) add(idx.rolled, cid, k.slice(7), p => (p || 0) + amt); }
         else if (k.startsWith('covers:')) {
           for (const x of JSON.parse(val)) {
-            if (x.to && (x.part === 'cash' || x.part === 'here' || (x.part === 'card' && x.acct)) && x.amount > 0) add(idx.partCovers, x.to, k.slice(7), p => [...(p || []), x]);
+            if (isPartCover(x)) add(idx.partCovers, x.to, k.slice(7), p => [...(p || []), x]);
           }
         }
       } catch {}
@@ -317,6 +324,30 @@ function ledgerPrefs(prefs) {
   }
   return idx;
 }
+/**
+ * How much of each cover into one category in one month (a 'covers:M' log, oldest first) is still in
+ * place, given the category's assigned in M now: [cents] by log index. Each cover with assignedAfter put
+ * its money in the band (assignedAfter - amount, assignedAfter] of M's assigned. Newest first, a cover
+ * counts the part of its band that's still under the assigned and not claimed by a newer one, then
+ * claims its band: so after the assigned was lowered by hand and a part covered again, the covers never
+ * count more than the increase actually in place. One without assignedAfter counts in full.
+ */
+export function coverBands(log, assigned) {
+  const amts = [], claimed = [];
+  for (let k = log.length - 1; k >= 0; k--) {
+    const x = log[k];
+    if (x.assignedAfter == null) { amts[k] = x.amount; continue; }
+    const lo = x.assignedAfter - x.amount, hi = Math.min(x.assignedAfter, assigned);
+    let a = Math.max(0, hi - lo), at = lo;
+    if (a > 0) for (const [cl, ch] of claimed) { if (ch <= at) continue; if (cl >= hi) break; a -= Math.min(hi, ch) - Math.max(at, cl); at = ch; }
+    amts[k] = Math.max(0, a);
+    claimed.push([lo, x.assignedAfter]);
+    claimed.sort((p, q) => p[0] - q[0]);
+    for (let j = claimed.length - 1; j > 0; j--) if (claimed[j][0] <= claimed[j - 1][1]) { claimed[j - 1][1] = Math.max(claimed[j - 1][1], claimed[j][1]); claimed.splice(j, 1); }
+  }
+  return amts;
+}
+
 // Memo: (txs, months, prefs, accounts) -> Map cat -> history ({ ms: [month], st: [state at its end] }).
 const histMemo = new WeakMap();
 const memoFor = (...keys) => { let m = histMemo; for (const k of keys.slice(0, -1)) { let n = m.get(k); if (!n) m.set(k, n = new WeakMap()); m = n; } let last = m.get(keys[keys.length - 1]); if (!last) m.set(keys[keys.length - 1], last = new Map()); return last; };
@@ -400,22 +431,7 @@ function categoryHistory(data, catId) {
   for (const m of ms) {
     const assigned = asg.get(m) || 0;
     const roll = rolls.get(m) || 0;
-    // Each part cover put its money in the band (assignedAfter - amount, assignedAfter] of M's
-    // assigned. Newest first, a cover counts the part of its band that's still under the assigned and
-    // not claimed by a newer one, then claims its band: so after the assigned was lowered by hand and
-    // a part covered again, the covers never count more than the increase actually in place.
-    const log = cc.get(m) || [], amts = [], claimed = [];
-    for (let k = log.length - 1; k >= 0; k--) {
-      const x = log[k];
-      if (x.assignedAfter == null) { amts[k] = x.amount; continue; }
-      const lo = x.assignedAfter - x.amount, hi = Math.min(x.assignedAfter, assigned);
-      let a = Math.max(0, hi - lo), at = lo;
-      if (a > 0) for (const [cl, ch] of claimed) { if (ch <= at) continue; if (cl >= hi) break; a -= Math.min(hi, ch) - Math.max(at, cl); at = ch; }
-      amts[k] = Math.max(0, a);
-      claimed.push([lo, x.assignedAfter]);
-      claimed.sort((p, q) => p[0] - q[0]);
-      for (let j = claimed.length - 1; j > 0; j--) if (claimed[j][0] <= claimed[j - 1][1]) { claimed[j - 1][1] = Math.max(claimed[j - 1][1], claimed[j][1]); claimed.splice(j, 1); }
-    }
+    const log = cc.get(m) || [], amts = coverBands(log, assigned);
     let covered = 0;
     const parts = log.map((x, k) => { covered += amts[k]; return [x, amts[k]]; });
     let g = surplus + assigned - roll - covered;
@@ -434,9 +450,15 @@ function categoryHistory(data, catId) {
         : x.part === 'here' ? pay(card, payMonth(card, m, pay(cash, a)))
           : pay(card, pay(cash, a));
     }
+    // What the roll took from card debt carried from before M, per card (payoffHeld: such debt was left
+    // unrolled, as Settings' "Not now" leaves it, and isn't among M's purchases).
+    const older = () => { const o = {}; for (const p of card) if (p.month < m) o[p.acct] = (o[p.acct] || 0) + p.amt; return o; };
+    const olderBefore = roll ? older() : null;
     left += pay(cash, pay(card, roll, true));
+    let rollOlder = null;
+    if (olderBefore) { const now = older(); for (const [a, x] of Object.entries(olderBefore)) if (x > (now[a] || 0)) (rollOlder ||= {})[a] = x - (now[a] || 0); }
     surplus = g + left;
-    h.st.push({ surplus, card: card.map(p => ({ ...p })), cash: cash.map(p => ({ ...p })), total: sum(card) + sum(cash) });
+    h.st.push({ surplus, card: card.map(p => ({ ...p })), cash: cash.map(p => ({ ...p })), total: sum(card) + sum(cash), rollOlder });
   }
   memo.set(catId, h);
   return h;
@@ -471,6 +493,13 @@ export function overspendLedger(data, month, catId, available) {
     if (p.acct) out.byAcct[p.acct] = (out.byAcct[p.acct] || 0) + p.amt;
   }
   return out;
+}
+
+/** What `month`'s roll moved out of a category from card debt carried from earlier months: { acctId: cents } or null. */
+function rollOlderOf(data, month, catId) {
+  const h = categoryHistory(data, catId);
+  const i = h.ms.indexOf(month);
+  return i < 0 ? null : h.st[i].rollOlder;
 }
 
 /** overspendLedger without the pieces: { card, cash, byCard, byAcct }. */

@@ -93,10 +93,10 @@ test('coverFrom marks cash-part covers and records the assigned right after', as
   // Read back into the ledger with the assignment it made: the card part is left.
   const after = { ...data, months: [{ category_id: 'groc', month: M, assigned: 31000 }], prefs: { ...data.prefs, ...store.prefs } };
   assert.equal(cardPartOfOverspend(after, M, row(after, M)), 3000);
-  // "All" is not marked.
+  // "All" has no part (the ledger counts it as assigned money), only the assigned right after (coverNotes).
   reset();
   await coverFrom(data, M, ['groc'], 'rta', 4000, 'all');
-  assert.deepEqual(JSON.parse(store.prefs['covers:' + M]).map(({ date, ...x }) => x), [{ to: 'groc', from: 'rta', amount: 4000 }]);
+  assert.deepEqual(JSON.parse(store.prefs['covers:' + M]).map(({ date, ...x }) => x), [{ to: 'groc', from: 'rta', amount: 4000, assignedAfter: 34000 }]);
   // From next month's money: marked the same way in covers:M (from 'next'); the borrow log only tracks what's owed.
   reset();
   await coverFrom(data, M, ['groc'], 'next', 1000, 'cash part', { groc: 1000 });

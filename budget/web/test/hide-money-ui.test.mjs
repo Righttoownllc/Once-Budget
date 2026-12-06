@@ -114,34 +114,62 @@ test('with Hide balances off, pressing an amount neither peeks nor drops a click
 // A box holding an amount you already have (not one you're typing from scratch) is class "money": its text
 // blurs at rest and is readable while focused. Quick add's big amount (.typing) stays readable throughout.
 const BOXES = [
-  ['views/Grid.jsx', /<input class="num cellin money" inputMode="decimal"/, 'Budget table Assigned cell (wide screens)'],
+  ['views/Grid.jsx', /<span class="mbox inl"><input class="num cellin money" inputMode="decimal"/, 'Budget table Assigned cell (wide screens)'],
   ['views/Grid.jsx', /<span class="lbl">Assigned<\/span><input class="num money"/, 'Budget table cell sheet (phones)'],
-  ['views/Budget.jsx', /<input class="num money" inputMode="decimal" value=\{val \?\? \(c\.assigned \/ 100\)/, 'category sheet, Assigned this month'],
-  ['views/Budget.jsx', /'Monthly target'\}<input class="num money"/, 'category sheet, target'],
-  ['views/Budget.jsx', /'Target each month'\}<input class="money"/, 'Needs, target'],
+  ['views/Budget.jsx', /<span class="mbox"><input class="num money" inputMode="decimal" value=\{val \?\? \(c\.assigned \/ 100\)/, 'category sheet, Assigned this month'],
+  ['views/Budget.jsx', /'Monthly target'\}<span class="mbox"><input class="num money"/, 'category sheet, target'],
+  ['views/Budget.jsx', /'Target each month'\}<span class="mbox"><input class="money"/, 'Needs, target'],
   ['views/Budget.jsx', /Amount to hold<\/span><input class="num money"/, 'Hold amount'],
   ['views/Budget.jsx', /<span class="lbl">Amount<\/span><input class="num money" inputMode="decimal" value=\{val\}/, 'Move amount'],
-  ['views/Debt.jsx', /return <input class=\{money \? 'money' : undefined\}/, 'Debt planner box'],
+  ['views/Debt.jsx', /const box = <input class=\{money \? 'money' : undefined\}[^\n]*\n\s*return money \? <span class="mbox">\{box\}<\/span> : box;/, 'Debt planner box'],
   ['views/Debt.jsx', /Minimum a month<Draft money value=/, 'Debt planner minimum'],
-  ['views/Debt.jsx', /on top of the minimums<input class="money"/, 'Debt planner extra'],
+  ['views/Debt.jsx', /on top of the minimums<span class="mbox"><input class="money"/, 'Debt planner extra'],
   ['views/Scheduled.jsx', /<span class="lbl">Amount<\/span><input class="num money"/, 'Scheduled editor amount'],
-  ['views/Accounts.jsx', /<input class="num money" inputMode="decimal" value=\{stmt\}/, 'reconcile balance'],
-  ['views/Accounts.jsx', /Minimum payment<input class="num money" inputMode="decimal" value=\{ed\.min\}/, 'account minimum payment'],
+  ['views/Accounts.jsx', /<span class="mbox"><input class="num money" inputMode="decimal" value=\{stmt\}/, 'reconcile balance'],
+  ['views/Accounts.jsx', /Minimum payment<span class="mbox"><input class="num money" inputMode="decimal" value=\{ed\.min\}/, 'account minimum payment'],
   ['views/TipClear.jsx', /<input class="money" inputMode="decimal" autofocus placeholder=\{\(total \/ 100\)/, 'tip clear (the amount is its placeholder)'],
-  ['views/QuickAdd.jsx', /<input class="num money" inputMode="decimal" style="width:96px/, 'Quick add split amounts'],
+  ['views/QuickAdd.jsx', /<span class="mbox" style="width:96px"><input class="num money" inputMode="decimal" style="min-height:36px/, 'Quick add split amounts'],
 ];
 for (const [f, re, what] of BOXES) test(`amount box blurs at rest: ${what}`, () => assert.match(read(f), re));
 
-test('amount boxes blur their text at rest, not while focused; a placeholder amount stays blurred', () => {
+test('amount boxes blur like a drawn amount at rest, not while focused; a placeholder amount stays blurred', () => {
   const rule = sel => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].split(',').some(s => s.trim() === sel)).map(m => m[2]).join(';');
-  const rest = rule('.hide-money input.money:not(:focus):not(.peek)');
-  assert.match(rest, /color: transparent/);
-  assert.match(rest, /text-shadow: 0 0 calc\(max\(14px, \.8em\) \* var\(--tz, 1\)\) var\(--ink\)/);
-  assert.match(rule('.hide-money input.money::placeholder'), /color: transparent; text-shadow:/);
-  // Only the resting rule hides the text: nothing blurs a focused box.
+  // The same filter as a drawn amount (.hide-money .money), so the box's text is just as soft. The old
+  // text-shadow was cut off by the box's inner text area into a hard-edged grey bar.
+  const blur = 'filter: blur(calc(max(7px, .38em) * var(--tz, 1)))';
+  assert.ok(rule('.hide-money .money').includes(blur));
+  assert.ok(rule('.hide-money input.money:not(:focus):not(.peek)').includes(blur));
+  assert.doesNotMatch(css, /text-shadow:[^;}]*var\(--(ink|muted)\)/, 'no text-shadow blur left');
+  // Tip clear's box shows the amount as its placeholder and opens focused: it stays blurred until you type.
+  assert.ok(rule('.hide-money .field input.money:placeholder-shown:not(.peek)').includes(blur));
+  assert.match(read('views/TipClear.jsx'), /<label class="field">[^\n]*\n\s*<input class="money"[^>]*placeholder=\{\(total \/ 100\)/);
+  // Only the resting rule (and the empty placeholder one) blur: nothing blurs a focused box with text in it.
   assert.doesNotMatch(css, /input\.money:focus[^{,]*\{[^}]*(transparent|blur)/);
   // Quick add's amount box has no input.money resting rule applied to it: it's a div.
   assert.match(read('views/QuickAdd.jsx'), /<div class=\{'amt money typing ' \+/);
+});
+
+// A filter blurs the whole element, border too. A bordered amount box sits in .mbox, which draws the
+// border and background (behind the box) while the box's own are see-through, so the edge stays sharp.
+test('a bordered amount box keeps a sharp border while its text blurs', () => {
+  const rule = sel => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].split(',').some(s => s.trim() === sel)).map(m => m[2]).join(';');
+  assert.match(rule('.mbox'), /display: inline-block; width: 100%; position: relative; isolation: isolate/, 'the box\'s own size and baseline');
+  assert.match(rule('.mbox.inl'), /width: auto/, 'a fixed-width box (Budget table cell)');
+  assert.match(rule('.hide-money .mbox > input.money:not(:focus):not(.peek)'), /border-color: transparent; background-color: transparent/);
+  const before = rule('.hide-money .mbox::before');
+  for (const d of ['position: absolute', 'inset: 0', 'z-index: -1', 'border: 1px solid var(--line)', 'border-radius: 10px', 'background: var(--card)']) assert.ok(before.includes(d), d);
+  assert.match(rule('.hide-money .mbox:has(> input:disabled)::before'), /content: none/, 'a locked cell has no border');
+  // Every bordered amount box has the wrapper; the borderless ones are in a .field (no border to keep).
+  const SRC_FILES = ['views/Grid.jsx', 'views/Budget.jsx', 'views/Debt.jsx', 'views/Accounts.jsx', 'views/QuickAdd.jsx', 'views/Scheduled.jsx', 'views/TipClear.jsx'];
+  for (const f of SRC_FILES) {
+    const src = read(f);
+    for (const m of src.matchAll(/<input class=(?:"[^"]*\bmoney\b[^"]*"|\{money \? 'money' : undefined\})/g)) {
+      const before = src.slice(Math.max(0, m.index - 300), m.index);
+      const wrapped = /<span class="mbox[^"]*"[^>]*>$/.test(before) || /const box = $/.test(before);
+      const inField = /<(label|div) class="field"[^>]*>(?:(?!<\/(label|div)>)[\s\S])*$/.test(before);
+      assert.ok(wrapped || inField, `${f}: amount box at ${m.index} is neither in .mbox nor in a .field`);
+    }
+  }
 });
 
 // ---- large text ----------------------------------------------------------------------------------------

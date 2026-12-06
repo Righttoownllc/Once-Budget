@@ -225,7 +225,10 @@ Hostnames that pass through a proxy that rewrites the Host header also need `ALL
 Keep `TRUST_PROXY` as narrow as you can: the proxy's own address, not `private` or `true`, when
 anything else on your network can reach the server's port. Everything it covers is believed about the
 visitor's address, so a broad value lets any computer on the LAN pick a new address for each password
-try (the server-wide cap above still applies). A forwarded `X-Forwarded-Host` is never used instead of
+try (the server-wide cap above still applies). With `true`, if the server's port can also be reached
+directly (not only through the proxy), a visitor can send an `X-Forwarded-For` with a private address
+and skip the server-wide cap entirely; the server prints a warning at startup when `TRUST_PROXY` is
+`true`. List the proxy's address instead, or make sure the port isn't published directly. A forwarded `X-Forwarded-Host` is never used instead of
 the Host the connection carried: both must be names the server answers to, so even a broad value
 can't be used to get past the open-mode name check.
 

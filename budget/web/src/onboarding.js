@@ -149,6 +149,85 @@ export function pairErrorKind(message = '') {
   if (/enter your server.s address/i.test(m)) return 'reach';
   return 'other';
 }
+/** A pairing code as the server reads it (digits only): "123 456" and "123456" are the same code. */
+export const pairCode = c => String(c || '').replace(/\D/g, '');
+/**
+ * pairErrorKind for a pairing with `code`, plus 'used': a code the server turned down after an earlier try
+ * with it was dropped while out (Back, or replaced by this one). That try may have reached the server, and
+ * codes work once, so the person needs a new code. dropped: the pairCode()s of those tries.
+ */
+export function pairFailKind(message, code, dropped) {
+  const k = pairErrorKind(message);
+  return k === 'code' && !!dropped && dropped.has(pairCode(code)) ? 'used' : k;
+}
+/**
+ * Pairing again doesn't wait for one dropped by Back that's still out: the app cancels it (a newer
+ * server.pair replaces an older one, which then never saves its answer). An older app finishes the older
+ * one first and then saves the newer one over it. Either way the older one may have paired all the same
+ * (home, away and device key saved) before the newer one began; what then happens to that, from the
+ * newest pairing on the page (newest: { state: 'out' | 'took' | 'failed' | 'dropped' }, null for none):
+ *   'now'   put it back now (no newer pairing, or the newer one didn't take: nothing of its own is saved)
+ *   'owe'   a newer pairing is out: leave it, so the put-back can't undo that one; it's put back when
+ *           that one ends without taking (or not at all if it takes)
+ *   'none'  a newer pairing took: it saved after this one, so what's saved is its own
+ */
+export const droppedPairAction = (mine, newest) => (!newest || newest === mine ? 'now'
+  : newest.state === 'out' ? 'owe' : newest.state === 'took' ? 'none' : 'now');
+/**
+ * The newest pairing ended (state 'took', 'failed' or 'dropped'), with a put-back owed by a dropped older
+ * one ('owe' above) or none: whether to run that put-back now. A pairing that took keeps what it saved;
+ * one dropped after pairing runs its own put-back (the same addresses from before), so the owed one goes
+ * with it. A failed one saved nothing: the older pairing's put-back is due now.
+ */
+export const owedPutBack = (state, owed) => !!owed && state !== 'took' && state !== 'dropped';
+/**
+ * The pairings of one page (views/Onboarding.jsx doPair), newest last. putBack(start): a dropped pairing's
+ * put-back (droppedPairing, queued with the other saves); an attempt begun with its own `putBack` in extra
+ * uses that one. An attempt is { code, state, replaced, … }:
+ *   begin(code, extra)  a new attempt; one still out is replaced (its answer never counts, its code may be used)
+ *   settle(a, state)    a ended without pairing ('failed'), or took ('took'); true when it ran an owed put-back
+ *   drop(a, start)      a paired but its answer is dropped (Back, or replaced): put back now, owe it, or not
+ *   dropped             pairCode()s of tries dropped while out (pairFailKind 'used')
+ */
+export function pairTracker(putBack = () => {}) {
+  let newest = null, owed = null;
+  const dropped = new Set();
+  const putFor = a => a.putBack || putBack;
+  const settle = async (a, state) => {
+    a.state = state;
+    if (newest !== a) return false;
+    const o = owed; owed = null;
+    if (!owedPutBack(state, o)) return false;
+    await o.put(o.start);
+    return true;
+  };
+  return {
+    dropped,
+    begin(code, extra = {}) {
+      if (newest && newest.state === 'out') { newest.replaced = true; dropped.add(pairCode(newest.code)); }
+      newest = { ...extra, code, state: 'out' };
+      return newest;
+    },
+    isNewest: a => newest === a,
+    owed: () => owed,
+    settle,
+    async drop(a, start) {
+      dropped.add(pairCode(a.code));   // it paired: the server has taken this code
+      const act = droppedPairAction(a, newest);
+      await settle(a, 'dropped');
+      if (act === 'owe') owed = { start, put: putFor(a) };
+      else if (act === 'now') await putFor(a)(start);
+    },
+  };
+}
+/**
+ * The app's one pairing tracker, shared by every pairing screen and every time one is shown (Settings ›
+ * Sync & server, the first run's pairing step): the app's server.pair has one attempt out at a time, so a
+ * newer try from any of them (a screen left and opened again, or the other screen) replaces an older one
+ * still out, and that one's answer ("Pairing was stopped: …" included) never counts or shows. Onboarding
+ * begins its attempts with their own putBack (that screen's put-back); Settings has none to put back.
+ */
+export const appPairs = pairTracker();
 // ---- away from home (Cloudflare) ----------------------------------------------------------------------
 /**
  * After the home address works (paired, or connected by address): which screen comes next, from the away

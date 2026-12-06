@@ -201,3 +201,93 @@ test('category sheet: Close keeps its word, the name flows under it, the amounts
   assert.doesNotMatch(g, /min-width:\s*0/, 'a select narrower than its option would cut it: wrap instead');
   assert.match(g, /flex:\s*1 1 calc\(\d+(\.\d+)?em \* var\(--tz, 1\)\)/, 'the wrap point follows the phone\'s text zoom');
 });
+
+// ---- 1.74.12: large text, layout, keyboard and screen reader (checked on an emulator's WebView at font
+// scale 1.0/1.3/1.5/2.0, 412 and 320px wide, light and dark, Hide balances on and off) -------------------
+const src = f => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8');
+const rulesIn = (sel, text = css) => [...text.replace(/@media[^{]*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  .filter(m => m[1].split(',').some(s => s.trim() === sel)).map(m => m[2]).join(';');
+
+test('Scheduled rows wrap like Budget\'s Due rows (one word a line and the amount over the date at font 2.0)', () => {
+  const s = src('views/Scheduled.jsx');
+  assert.match(s, /<div class="due duewrap" key=\{s\.id\}>/);
+  assert.match(s, /<span class="dueacts">\s*<span class=\{'money ' \+ \(s\.amount > 0 \? 'pos' : ''\)\}[^\n]*\n\s*\{s\.next_date <= today\(\)[^\n]*Post<\/button>\}\s*<\/span>/, 'the amount and Post move together');
+  assert.match(s, /<div class="row between" style="flex-wrap:wrap"><span class="eyebrow">Net per month<\/span><b [^>]*style="margin-left:auto">/, 'Net per month: the amount takes its own line rather than running off');
+});
+
+test('Reports: a table too wide for large text shows an edge shadow where it scrolls; print has none', () => {
+  const t = rulesIn('.report-page .tscroll');
+  assert.match(t, /overflow-x:\s*auto/);
+  assert.equal((t.match(/no-repeat local/g) || []).length, 2, 'covers that move with the table (hide the shadow at an end you reached)');
+  assert.equal((t.match(/no-repeat scroll/g) || []).length, 2, 'shadows fixed at the edges');
+  assert.match(css, /@media print \{ \.report-page \.tscroll \{ overflow: visible; background: none; \} \}/);
+});
+
+test('category sheet: Recent rows, the schedule link, a long name beside Close, the trend average', () => {
+  // Recent: the payee keeps ~10em (x text zoom) beside the amount and ✕, else they go under it.
+  assert.match(rulesIn('.recentwrap .txrow'), /flex-wrap:\s*wrap/);
+  assert.equal(rulesIn('.recentwrap .txrow .main').trim(), 'flex: 1 1 calc(10em * var(--tz, 1));');
+  assert.match(rulesIn('.recentwrap .txrow > .recacts'), /display: flex; align-items: center; gap: 12px; flex: none; margin-left: auto/, 'the amount and ✕ move as one');
+  assert.match(src('views/Budget.jsx'), /<span class="recacts">\s*<span class=\{'money '[^\n]*\{fmt\(t\.amount\)\}<\/span>\s*<button class="ghost"[^\n]*aria-label="Delete"[^\n]*✕<\/button>\s*<\/span>/);
+  assert.match(src('views/Budget.jsx'), /<div class="recentwrap"><RecentForCategory /);
+  // The schedule link was flex-shrunk to 8px in the scrolling sheet, its text on "Name".
+  assert.match(rulesIn('.catdetail .schedlink'), /flex-shrink:\s*0/);
+  // Close's float ends a little sooner as the text zoom grows: exactly -4px at normal text.
+  const mb = rulesIn('.catdetail-head > button').match(/margin-bottom:\s*min\(-4px, calc\((\d+)px - (\d+)px \* var\(--tz, 1\)\)\)/);
+  assert.ok(mb, 'margin-bottom follows --tz');
+  const at = tz => Math.min(-4, Number(mb[1]) - Number(mb[2]) * tz);
+  assert.equal(at(1), -4, 'normal text: as before');
+  assert.equal(at(0.85), -4, 'small text: as before');
+  // Close is max(48, 1.4 x 15px x tz + 18px) tall, drawn 4px above the name's first line (18px x 1.4 x tz).
+  for (const tz of [1.5, 2]) assert.ok(Math.max(48, 21 * tz + 18) - 4 + at(tz) <= 25.2 * tz, `at ${tz} line 2 starts below Close`);
+  assert.match(rulesIn('.row.trendhead > .head'), /text-align:\s*end/, 'the average stays right when it wraps');
+});
+
+test('card Ready to pay: Of balance keeps its width (it ran under Pay)', () => {
+  assert.match(rulesIn('.row.covhead > .col'), /min-width:\s*auto/);
+  assert.match(css, /\.row > \* \{ min-width: 0; \}/, 'what it overrides');
+});
+
+test('Money check: Show › / Fix › / Hide keep their line; the bars look as before', () => {
+  assert.match(rulesIn('button.warn > :last-child'), /flex:\s*none;\s*white-space:\s*nowrap/);
+  assert.match(rulesIn('button.warn'), /min-height:\s*0/, 'the old div bars\' height, not a button\'s 40px');
+  assert.match(rulesIn('button.warn::before'), /inset:\s*-4px 0/, 'a taller touch area inside the 8px gaps');
+});
+
+test('Age of money: a 48px tap area that doesn\'t move the header or reach into Ready to assign', () => {
+  assert.match(rulesIn('.aomline'), /position:\s*relative/);
+  const b = rulesIn('.aomline::before');
+  assert.match(b, /top:\s*0/, 'not up into Ready to assign');
+  assert.match(b, /bottom:\s*-15px/, '33px drawn + 15px = 48px');
+  assert.match(b, /right:\s*12px/, 'clear of Hold for … beside it on a narrow phone');
+});
+
+test('category picker tiles show the whole name (two lines cut long names at large text)', () => {
+  const nm = rulesIn('.ctile .nm');
+  assert.doesNotMatch(nm, /line-clamp|overflow:\s*hidden/);
+  assert.match(nm, /overflow-wrap:\s*anywhere/);
+});
+
+test('Money check toggles are buttons that say whether they\'re open', () => {
+  const b = src('views/Budget.jsx');
+  assert.doesNotMatch(b, /<div class="warn[^"]*" onClick/, 'no clickable div bars left');
+  for (const st of ['overOpen', 'rollOpen', 'tipsOpen', 'uncatOpen', 'dupOpen'])
+    assert.match(b, new RegExp(`<button type="button" class="warn[^"]*" aria-expanded=\\{${st}\\} onClick=\\{\\(\\) => set\\w+\\(o => !o\\)\\}>`), st);
+  // The › is decoration: TalkBack reads "Show" / "Fix" with the expanded state.
+  assert.equal((b.match(/<>(Show|Fix)<span aria-hidden="true"> ›<\/span><\/>/g) || []).length, 5);
+});
+
+test('category sheet: focus moves in, Tab stays inside, the page behind is inert, focus goes back on close', () => {
+  const m = src('main.jsx'), b = src('views/Budget.jsx');
+  assert.match(m, /<div inert=\{sheet \|\| whatsNew \|\| menu \|\| pageInert \? true : undefined\}>\{view\}<\/div>/);
+  assert.match(m, /export function useSheetFocus\(ref\)/);
+  const f = m.slice(m.indexOf('export function useSheetFocus'), m.indexOf('\ndocument.addEventListener', m.indexOf('export function useSheetFocus')));
+  assert.match(f, /const before = document\.activeElement;/);
+  assert.match(f, /setPageInert\(\+\+pageInertCount\)/);
+  assert.match(f, /setPageInert\(--pageInertCount\)/);
+  assert.match(f, /e\.key !== 'Tab'/);
+  assert.match(f, /before\.focus\(/);
+  const sheet = b.slice(b.indexOf('function CatSheet('), b.indexOf('\n}\n', b.indexOf('function CatSheet(')));
+  assert.match(sheet, /useSheetFocus\(ref\);/);
+  assert.match(sheet, /<div class="sheet catdetail" role="dialog" aria-modal="true" aria-label=\{c\.name\} ref=\{ref\} tabIndex=\{-1\}>/);
+});

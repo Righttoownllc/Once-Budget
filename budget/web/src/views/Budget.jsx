@@ -2,8 +2,8 @@ import { createPortal } from 'preact/compat';
 import { Fragment } from 'preact';
 import { PaydayCheck } from './Forecast.jsx';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Shell, useUI, useModal, nav } from '../main.jsx';
-import { monthView, ym, today, addDays, addMonths, monthLabel, fmt, parseMoney, readMoney, HOLD, dayLabel, goalNeed, goalProgress, monthsUntil, balances, coverageAll, newestFirst, overspendLedger } from '../budget.js';
+import { Shell, useUI, useModal, useSheetFocus, nav } from '../main.jsx';
+import { monthView, ym, today, addDays, addMonths, monthLabel, fmt, parseMoney, readMoney, HOLD, dayLabel, goalNeed, goalProgress, monthsUntil, balances, coverageAll, newestFirst } from '../budget.js';
 import { assign, put, remove, restore, beginBatch, endBatch, haptic, canChangeAll, setPref } from '../store.js';
 import { SearchResults } from './Search.jsx';
 import { CoverSheet } from './Cover.jsx';
@@ -18,7 +18,7 @@ import { Icon, IconField, NameField } from './IconField.jsx';
 import { catIcon } from '../icons.jsx';
 import { Dashboard, useWidth, WIDE_MIN } from './Dashboard.jsx';
 import { overPlan, planCheck, notDupKey } from '../features.js';
-import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, rollWhens, rollWhenText, rollWhenPhrase, overspentToFix, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom } from '../features.js';
+import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, coverableLedger, rollWhens, rollWhenText, rollWhenPhrase, overspentToFix, rollLeftover, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom } from '../features.js';
 import { Help } from './Info.jsx';
 import { staleTips, TIP_REMIND_DAYS } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
@@ -114,7 +114,8 @@ export function Budget({ data }) {
   const ot = overspentToFix(data, month, mc.overspent);
   const payoffCat = ot.rolls.total > 0 || ot.fix.some(x => x.early.total > 0) ? data.categories.find(c => c.id === rollSettings(data).payoff) : null;
   const goOver = id => { setOpenCat(id); setTimeout(() => document.getElementById('cat-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50); };
-  const toPayoff = byWhen => <>{catIcon(data, payoffCat) && <span aria-hidden="true">{catIcon(data, payoffCat)} </span>}{payoffCat?.name} {moneyText(rollWhenPhrase(byWhen))}</>;
+  // The icon is joined to the name by a no-break space, so 💳 never wraps away from "Card payoff".
+  const toPayoff = byWhen => <>{catIcon(data, payoffCat) && <span aria-hidden="true">{catIcon(data, payoffCat)}{'\u00a0'}</span>}{payoffCat?.name} {moneyText(rollWhenPhrase(byWhen))}</>;
   const next = addMonths(month, 1);
   const nextName = monthLabel(next).split(' ')[0];
   const prevName = monthLabel(addMonths(month, -1)).split(' ')[0];
@@ -200,9 +201,9 @@ export function Budget({ data }) {
         )}
         {ot.fix.length > 0 && (
           <>
-            <div class="warn" onClick={() => setOverOpen(o => !o)}>
-              <span>{ot.fix.length} overspent · <span class="money">{fmt(-ot.total)}</span></span><span>{overOpen ? 'Hide' : 'Fix ›'}</span>
-            </div>
+            <button type="button" class="warn" aria-expanded={overOpen} onClick={() => setOverOpen(o => !o)}>
+              <span>{ot.fix.length} overspent · <span class="money">{fmt(-ot.total)}</span></span><span>{overOpen ? 'Hide' : <>Fix<span aria-hidden="true"> ›</span></>}</span>
+            </button>
             {overOpen && (
               <div>
                 {ot.fix.map(({ r, amount, early }) => (
@@ -250,9 +251,9 @@ export function Budget({ data }) {
           const st = staleTips(data);
           return (
             <>
-              <div class="warn info" onClick={() => setTipsOpen(o => !o)}>
-                <span>💵 {st.length} tip{st.length === 1 ? '' : 's'} not posted yet · <span class="money">{fmt(st.reduce((s, t) => s + t.tip_pending, 0))}</span></span><span>{tipsOpen ? 'Hide' : 'Show ›'}</span>
-              </div>
+              <button type="button" class="warn info" aria-expanded={tipsOpen} onClick={() => setTipsOpen(o => !o)}>
+                <span><span aria-hidden="true">💵 </span>{st.length} tip{st.length === 1 ? '' : 's'} not posted yet · <span class="money">{fmt(st.reduce((s, t) => s + t.tip_pending, 0))}</span></span><span>{tipsOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
+              </button>
               {tipsOpen && (
                 <div>
                   <span class="head">Your bank still shows these without the tip after {TIP_REMIND_DAYS}+ days. Tap one when you've checked your bank.</span>
@@ -273,9 +274,9 @@ export function Budget({ data }) {
         })()}
         {mc.uncategorized.length > 0 && (
           <>
-            <div class="warn amber" onClick={() => setUncatOpen(o => !o)}>
-              <span>{mc.uncategorized.length} uncategorized · <span class="money">{fmt(mc.uncategorized.reduce((s, t) => s + t.amount, 0))}</span></span><span>{uncatOpen ? 'Hide' : 'Show ›'}</span>
-            </div>
+            <button type="button" class="warn amber" aria-expanded={uncatOpen} onClick={() => setUncatOpen(o => !o)}>
+              <span>{mc.uncategorized.length} uncategorized · <span class="money">{fmt(mc.uncategorized.reduce((s, t) => s + t.amount, 0))}</span></span><span>{uncatOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
+            </button>
             {uncatOpen && (
               <div>
                 {mc.uncategorized.slice(0, 30).map(t => (
@@ -294,7 +295,7 @@ export function Budget({ data }) {
         )}
         {mc.dups.length > 0 && (
           <>
-            <div class="warn amber" onClick={() => setDupOpen(o => !o)}><span>{mc.dups.length} possible duplicate{mc.dups.length === 1 ? '' : 's'}</span><span>{dupOpen ? 'Hide' : 'Show ›'}</span></div>
+            <button type="button" class="warn amber" aria-expanded={dupOpen} onClick={() => setDupOpen(o => !o)}><span>{mc.dups.length} possible duplicate{mc.dups.length === 1 ? '' : 's'}</span><span>{dupOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span></button>
             {dupOpen && mc.dups.map(([a, b]) => (
               <div key={a.id + b.id} style="border:1px solid var(--line);border-radius:10px;padding:4px 8px">
                 {[a, b].map(t => (
@@ -450,7 +451,7 @@ export function Budget({ data }) {
                         <button type="button" class={editing.type === 'by_date' ? 'on' : ''} onClick={() => setNeedEdit({ ...editing, type: 'by_date' })}>By a date</button>
                       </div>
                       <div class="row" style="gap:8px">
-                        <label class="head" style="flex:1">{editing.type === 'by_date' ? 'Save up' : 'Target each month'}<input class="money" inputMode="decimal" value={editing.amount} onInput={e => setNeedEdit({ ...editing, amount: e.target.value })} autoFocus /></label>
+                        <label class="head" style="flex:1">{editing.type === 'by_date' ? 'Save up' : 'Target each month'}<span class="mbox"><input class="money" inputMode="decimal" value={editing.amount} onInput={e => setNeedEdit({ ...editing, amount: e.target.value })} autoFocus /></span></label>
                         {editing.type === 'by_date' && <label class="head" style="flex:1">By<input type="date" value={editing.date} onInput={e => setNeedEdit({ ...editing, date: e.target.value })} /></label>}
                       </div>
                       <div class="row" style="flex-wrap:wrap">
@@ -624,12 +625,13 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
         <>
           {closed && <div class="head">🔒 Month closed — assignments locked.</div>}
           {split && <Overspent data={data} month={month} c={c} closed={closed} onCover={part => setCovering({ part })} />}
+          <LeftoverNote data={data} month={month} c={c} />
           <PaidWith data={data} month={month} c={c} />
           <BorrowNote data={data} month={month} c={c} />
           <div class="edit" style={closed ? 'opacity:.5;pointer-events:none' : ''}>
             <label class="head" style="display:flex;flex-direction:column;gap:2px">Assigned this month
-              <input class="num money" inputMode="decimal" value={val ?? (c.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
-                onInput={e => setVal(e.target.value)} onBlur={commit} onKeyDown={e => e.key === 'Enter' && e.target.blur()} aria-label="Assigned this month" />
+              <span class="mbox"><input class="num money" inputMode="decimal" value={val ?? (c.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
+                onInput={e => setVal(e.target.value)} onBlur={commit} onKeyDown={e => e.key === 'Enter' && e.target.blur()} aria-label="Assigned this month" /></span>
             </label>
             {over && !split && <button class="primary" onClick={() => setCovering({ part: null })}>Cover <span class="money">{fmt(-c.available)}</span></button>}
             {c.assigned > 0 && <button class="ghost" onClick={() => assign(c.id, month, 0)}>Zero</button>}
@@ -653,7 +655,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
                 <option value="by_date">Save amount by a date</option>
               </Select>
             </label>
-            <label class="head">{c.goal_type === 'by_date' ? 'Save up' : 'Monthly target'}<input class="num money" inputMode="decimal" value={target ?? (c.target ? (c.target / 100).toFixed(2) : '')} placeholder="none" onInput={e => setTarget(e.target.value)} onBlur={saveMeta} /></label>
+            <label class="head">{c.goal_type === 'by_date' ? 'Save up' : 'Monthly target'}<span class="mbox"><input class="num money" inputMode="decimal" value={target ?? (c.target ? (c.target / 100).toFixed(2) : '')} placeholder="none" onInput={e => setTarget(e.target.value)} onBlur={saveMeta} /></span></label>
           </div>
           {c.target > 0 && c.goal_type !== 'by_date' && !data.scheduled.some(s => s.category_id === c.id && !s.deleted) && (
             <button class="link schedlink" onClick={() => setScheduling({ payee: c.name.replace(/^\p{Extended_Pictographic}\s*/u, ''), amount: -c.target, category_id: c.id, frequency: 'monthly' })}>⟳ Schedule <span class="money">{fmt(c.target)}</span> as a monthly bill</button>
@@ -676,7 +678,10 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   );
   return (
     <div class={'cat ' + view + (open ? ' open' : '') + (picked ? ' picked' : '') + (pour ? ' pour' : '')} id={'cat-' + c.id}>
-        <div class="crow" onClick={onToggle}>
+        {/* A button for the keyboard and screen readers (Tab, Enter/Space), so the sheet's focus restore
+            lands back on this row; it looks and taps as before. */}
+        <div class="crow" onClick={onToggle} role="button" tabIndex={0} aria-expanded={open || picked}
+          onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggle(); } }}>
           <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={moneyMask(`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`)}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
           <span class="amts"><span class="arow">
             <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
@@ -923,10 +928,12 @@ function BorrowNote({ data, month, c }) {
 /** A category's details as a pop-up: its name and numbers on top, everything else below. */
 function CatSheet({ c, data, month, onClose, children }) {
   useModal(onClose);
+  const ref = useRef(null);
+  useSheetFocus(ref);
   const spent = -Math.min(0, c.activity);
   return createPortal((
     <div class="scrim" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div class="sheet catdetail" role="dialog" aria-modal="true" aria-label={c.name}>
+      <div class="sheet catdetail" role="dialog" aria-modal="true" aria-label={c.name} ref={ref} tabIndex={-1}>
         <div class="handle" />
         {/* Close floats top right and the name flows around it, so with large text a long name gets the
             whole width under Close instead of a narrow column beside it. */}
@@ -950,14 +957,16 @@ function CatSheet({ c, data, month, onClose, children }) {
 const long = cents => Math.abs(cents) >= 1000000;
 
 /**
- * A category's overspending in `month` (this month or later), in parts from its ledger (overspendLedger,
+ * A category's overspending in `month` (this month or later), in parts from its ledger (overspendLedger; in a later month, coverableLedger,
  * whether or not card overspending rolls): the cash or debit part, then one part per on-budget credit
  * card, each with its own Cover, and "Cover all" for the lot. In a later month, card debt that rolls to
  * the payoff category before it (carried from this month) is shown for information, with no Cover.
  */
 function Overspent({ data, month, c, closed, onCover }) {
   const total = -c.available;
-  const o = overspendLedger(data, month, c.id, c.available);
+  // What can be covered here: in a later month, the ledger once the rolls before it have run
+  // (coverableLedger); otherwise overspendLedger.
+  const o = coverableLedger(data, month, c.id, c.available);
   const acct = id => data.accounts.find(a => a.id === id);
   // Left on the card: with rolling on, it moves to the payoff category at the end of the month the
   // purchase rolls in (this month's, or for a later month, card debt carried from this month rolls at
@@ -967,12 +976,13 @@ function Overspent({ data, month, c, closed, onCover }) {
   // Card debt that rolls before `month` (a later month, viewed now) can't be covered here: covering
   // it in `month` would only be surplus after that roll (rollsBefore, as the Cover sheet and coverFrom
   // use). By the month it rolls in.
-  const early = rollsBefore(data, month, c.id, o);
-  const cards = Object.entries(o.byCard).filter(([, amount]) => amount > 0)
-    .map(([id, amount]) => {
-      const before = rollWhens(early.whenByCard[id]);
-      return { id, amount, name: acct(id)?.name || 'Credit card', before, here: amount - before.reduce((t, [, x]) => t + x, 0) };
+  const early = rollsBefore(data, month, c.id, null, c.available);
+  const cards = [...new Set([...Object.keys(o.byCard), ...Object.keys(early.whenByCard)])]
+    .map(id => {
+      const before = rollWhens(early.whenByCard[id]), here = o.byCard[id] || 0;
+      return { id, amount: here + before.reduce((t, [, x]) => t + x, 0), name: acct(id)?.name || 'Credit card', before, here };
     })
+    .filter(k => k.amount > 0)
     .sort((x, y) => y.amount - x.amount);
   const n = (o.cash > 0 ? 1 : 0) + cards.length;
   // "Cover all": only with two or more parts that have their own Cover, for what those cover.
@@ -985,7 +995,7 @@ function Overspent({ data, month, c, closed, onCover }) {
   const how = n > 1 ? `Paid ${['two', 'three', 'four', 'five'][n - 2] || n} ways` : o.cash > 0 ? `All ${cashName.toLowerCase()}` : cards.length === 1 ? `All on ${cards[0].name}` : '';
   const pIcon = payoff ? catIcon(data, payoff) : '';
   // when: a month (moves at its end) or 'pending' (an ended month's roll, due now): rollWhenText.
-  const toPayoff = when => <>{pIcon && <span aria-hidden="true">{pIcon} </span>}{payoff.name} {rollWhenText(when)}</>;
+  const toPayoff = when => <>{pIcon && <span aria-hidden="true">{pIcon}{'\u00a0'}</span>}{payoff.name} {rollWhenText(when)}</>;
   const leave = payoff ? <>it moves to {toPayoff(month)}</> : `${c.name} stays overspent into ${monthLabel(addMonths(month, 1)).split(' ')[0]} until it's covered`;
   return (
     <section class="osplit" aria-label="Overspending">
@@ -1020,6 +1030,19 @@ function Overspent({ data, month, c, closed, onCover }) {
   );
 }
 
+/**
+ * With rolling on (this month while an earlier roll is pending, or a later one): money assigned here
+ * that a roll still to run will leave unused,
+ * because the card debt it was meant to pay moves to the payoff category anyway (rollLeftover).
+ */
+function LeftoverNote({ data, month, c }) {
+  const l = rollLeftover(data, month, c.id);
+  if (!l) return null;
+  const payoff = data.categories.find(x => x.id === rollSettings(data).payoff);
+  const pIcon = catIcon(data, payoff);
+  return <div class="head leftover">{moneyText(l.lead)} {pIcon && <span aria-hidden="true">{pIcon}{'\u00a0'}</span>}{payoff?.name} {moneyText(l.when)}{moneyText(l.tail)}</div>;
+}
+
 /** How this month's spending in a category was paid: credit cards (each) versus cash or debit. */
 function PaidWith({ data, month, c }) {
   const p = spendSplit(data, month, c.id);
@@ -1030,7 +1053,7 @@ function PaidWith({ data, month, c }) {
       <div class="pwbar" aria-hidden="true"><i class="pwcard" style={`width:${Math.round(p.card / p.spent * 100)}%`} /></div>
       <div class="row between head">
         <span><span class="pwdot pwcard" /> On cards <b class="money">{fmt(p.card)}</b>{p.cards.length > 1 || (p.cards.length === 1 && p.cash) ? <> ({moneyText(p.cards.map(x => `${x.name} ${fmt(x.amount)}`).join(', '))})</> : p.cards.length === 1 ? <> ({p.cards[0].name})</> : null}</span>
-        <span><span class="pwdot" /> Cash or debit <b class="money">{fmt(p.cash)}</b></span>
+        <span><span class="pwdot" /> {p.offCard ? 'Cash, debit or off-budget card' : 'Cash or debit'} <b class="money">{fmt(p.cash)}</b></span>
       </div>
     </div>
   );
@@ -1142,8 +1165,10 @@ function RecentForCategory({ c, data, ui }) {
             <div class="p">{t.transfer_id ? 'Loan payment' : t.payee || '(no payee)'}</div>
             <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]}{t.memo ? ` · ${t.memo}` : ''}</div>
           </div>
-          <span class={'money ' + (t.amount > 0 ? 'pos' : '')} style="font-weight:600" onClick={() => ui.open({ tx: t })}>{fmt(t.amount)}</span>
-          <button class="ghost" style="min-height:32px;padding:4px 8px" aria-label="Delete" onClick={async () => { await remove('transactions', t.id); ui.toast(`Deleted ${t.payee || 'transaction'}`, { undo: () => restore('transactions', t.id) }); }}>✕</button>
+          <span class="recacts">
+            <span class={'money ' + (t.amount > 0 ? 'pos' : '')} style="font-weight:600" onClick={() => ui.open({ tx: t })}>{fmt(t.amount)}</span>
+            <button class="ghost" style="min-height:32px;padding:4px 8px" aria-label="Delete" onClick={async () => { await remove('transactions', t.id); ui.toast(`Deleted ${t.payee || 'transaction'}`, { undo: () => restore('transactions', t.id) }); }}>✕</button>
+          </span>
         </div>
       ))}
     </div>

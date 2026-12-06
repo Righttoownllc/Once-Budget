@@ -59,7 +59,7 @@ export function Accounts({ data }) {
   const defId = getDefaultAccount();
   const section = (title, list) => list.length > 0 && (
     <div class="card">
-      <div class="row between"><span class="eyebrow">{title}</span><span class="eyebrow money">{fmt(sum(list))}</span></div>
+      <div class="row between grphead"><span class="eyebrow">{title}</span><span class="eyebrow money">{fmt(sum(list))}</span></div>
       <div>
         {list.map(a => (
           <a class={'acct ' + acctTone(a.type) + (a.id === defId ? ' def' : '')} href={'#/accounts/' + a.id} key={a.id}>
@@ -101,10 +101,10 @@ function ReadyToPay({ data, cards }) {
   const payoff = data.categories.find(x => x.id === data.prefs?.payoff_category_id && !x.deleted);
   return (
     <div class="card" style="background:var(--pos-bg)">
-      <div class="row between"><span class="eyebrow" style="color:var(--pos-ink)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
+      <div class="row between rtphead"><span class="eyebrow" style="color:var(--pos-ink)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
       {items.map(({ a, c }) => (
         <div class="col" key={a.id} style="gap:4px">
-          <div class="row between">
+          <div class="row between rtprow">
             <button type="button" class="col linkish" style="text-align:left;background:none;padding:0" aria-expanded={open === a.id} onClick={() => setOpen(open === a.id ? null : a.id)}>
               <span style="font-weight:500">{a.name} <span class="head">{open === a.id ? '▴' : '▾'}</span></span><span class="head"><span class="money">{fmt(c.ready)}</span> of <span class="money">{fmt(c.debt)}</span> covered{moneyText(c.uncovered ? ` · ${fmt(c.uncovered)} not yet` : '')}</span></button>
             {canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={() => ui.open({ account_id: from, pay_to: a.id, amount: c.ready })}>Pay <span class="money">{fmt(c.ready)}</span></button>}
@@ -127,7 +127,7 @@ function ReconBadge({ acct }) {
 function CoverTag({ acct, data }) {
   const c = cardCoverage(acct, data, ym());
   return c.uncovered > 0
-    ? <><span class="cover"><span class="money">{fmt(c.ready)}</span> ready</span> <span class="uncov"><span class="money">{fmt(c.uncovered)}</span> not covered</span></>
+    ? <><span class="cover"><span class="money">{fmt(c.ready)}</span> ready</span> <span class="uncov"><span class="money">{fmt(c.uncovered)}</span> {'not\u00a0covered'}</span></>
     : <span class="cover"><span class="money">{fmt(c.ready)}</span> ready to pay</span>;
 }
 
@@ -257,7 +257,7 @@ export function AccountDetail({ data, id }) {
         <div class="col acctname"><span class="eyebrow">{TYPES[acct.type]}{acct.closed ? ' · closed' : ''}</span><span class="title">{acct.name}</span></div>
         <div class="row acctacts">
           <button class="round" aria-label="Account settings" onClick={() => setSettings(s => !s)}>⋯</button>
-          {sel ? <button class="white" onClick={() => setSel(null)}>Done</button> : <button class="white" onClick={() => setRecon(r => !r)}>Reconcile</button>}
+          {sel ? <button class="white" onClick={() => setSel(null)}>Done</button> : <button class="white" aria-expanded={recon} onClick={() => setRecon(r => !r)}>Reconcile</button>}
         </div>
       </div>
     </>
@@ -280,8 +280,8 @@ export function AccountDetail({ data, id }) {
       {settings && <AccountSettings acct={acct} data={data} onDone={() => setSettings(false)} onImport={() => { setSettings(false); setCsv(true); }} />}
       {csv && <CsvImport acct={acct} data={data} onDone={() => setCsv(false)} />}
       {recon && <Reconcile account={acct} txs={data.txs.filter(t => t.account_id === id)} onDone={() => setRecon(false)} />}
-      {!recon && reconcileAge(acct) !== null && reconcileAge(acct) >= 30 && <div class="warn amber" onClick={() => setRecon(true)}><span>Last reconciled {reconcileAge(acct)} days ago</span><span>Reconcile ›</span></div>}
-      {!recon && reconcileAge(acct) === null && data.txs.some(t => t.account_id === id) && <div class="warn amber" onClick={() => setRecon(true)}><span>Never reconciled against the bank</span><span>Reconcile ›</span></div>}
+      {!recon && reconcileAge(acct) !== null && reconcileAge(acct) >= 30 && <button type="button" class="warn amber recon" onClick={() => setRecon(true)}><span>Last reconciled {reconcileAge(acct)} days ago</span><span>Reconcile<span aria-hidden="true"> ›</span></span></button>}
+      {!recon && reconcileAge(acct) === null && data.txs.some(t => t.account_id === id) && <button type="button" class="warn amber recon" onClick={() => setRecon(true)}><span>Never reconciled against the bank</span><span>Reconcile<span aria-hidden="true"> ›</span></span></button>}
 
       <div class="search"><input type="search" placeholder={`Search ${acct.name}…`} value={tq} onInput={e => setTq(e.target.value)} /></div>
       {tq.trim() ? <SearchResults data={data} q={tq} account_id={id} /> : <>
@@ -392,7 +392,7 @@ function AccountSettings({ acct, data, onDone, onImport }) {
       <label class="toggle"><input type="checkbox" checked={ed.on_budget} onChange={e => setEd({ ...ed, on_budget: e.target.checked })} /> <span>Counts in the budget{ed.on_budget ? '' : ' (off budget: tracked, but not in Ready to Assign)'}</span></label>
       {isDebt && <div class="grid2">
         <label>Interest rate (APR %)<input class="num" inputMode="decimal" value={ed.apr} onInput={e => setEd({ ...ed, apr: e.target.value })} placeholder={ed.type === 'credit' ? 'e.g. 21.99' : 'e.g. 6.4'} /></label>
-        <label>Minimum payment<input class="num money" inputMode="decimal" value={ed.min} onInput={e => setEd({ ...ed, min: e.target.value })} placeholder="0.00" /></label>
+        <label>Minimum payment<span class="mbox"><input class="num money" inputMode="decimal" value={ed.min} onInput={e => setEd({ ...ed, min: e.target.value })} placeholder="0.00" /></span></label>
       </div>}
       {ed.type === 'loan' && <label>Kind of loan<Select value={ed.kind} onChange={e => setEd({ ...ed, kind: e.target.value })}>{LOAN_KINDS.map(([k, l, i]) => <option value={k}>{i} {l}</option>)}</Select></label>}
       <label class="toggle"><input type="checkbox" checked={ed.nw} onChange={e => setEd({ ...ed, nw: e.target.checked })} /> <span>Counts in net worth</span></label>
@@ -510,7 +510,7 @@ function Reconcile({ account, txs, onDone }) {
   return (
     <div class="card form">
       <b>Reconcile {account.name}</b>
-      <label><span>Balance on your bank's site right now</span><input class="num money" inputMode="decimal" value={stmt} onInput={e => setStmt(e.target.value)} placeholder="0.00" autoFocus /></label>
+      <label><span>Balance on your bank's site right now</span><span class="mbox"><input class="num money" inputMode="decimal" value={stmt} onInput={e => setStmt(e.target.value)} placeholder="0.00" autoFocus /></span></label>
       <div class="head">Cleared in app: <b class="money">{fmt(account.cleared_balance)}</b></div>
       {account.tips_pending > 0 && <div class="head">💵 <span class="money">{fmt(account.tips_pending)}</span> in tips hasn't posted at your bank yet. Those purchases stay uncleared: tap the circle on each once your bank shows the full amount.</div>}
       {diff !== null && (diff === 0

@@ -109,7 +109,7 @@ test('/api/pair with a wrong k: 409, no code used, no device, not a failed try; 
   for (const k of wrongs) {
     const r = await pair({ code, name: 'Wrong server phone', k });
     assert.equal(r.status, 409, `k=${JSON.stringify(k)}`);
-    assert.deepEqual(r.json, { error: 'This pairing code is for a different server.', keyId });
+    assert.deepEqual(r.json, { error: "This pairing code is for a different server. Show a new code on the server you want, under Settings › Sync & server › Pair a phone (or /pair on that server).", keyId });
     assert.ok(!('token' in r.json));
   }
   assert.equal(devCount(), before, 'no device was created');

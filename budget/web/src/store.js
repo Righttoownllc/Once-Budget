@@ -404,13 +404,25 @@ export async function assign(category_id, month, assigned) {
   const cents = toCents(assigned);
   if (cents === undefined) refuseBadMoney('budget_months', { assigned }, 'assigned');
   assigned = cents;
-  // Reuse the live row for this category/month; fall back to reviving a soft-deleted one.
-  const rows = await db.budget_months.where('[category_id+month]').equals([category_id, month]).toArray();
-  const live = rows.filter(r => !r.deleted);
-  const existing = live[0] || rows[0];
-  // If duplicates somehow exist, fold them into one so the view and the server agree.
-  for (const extra of live.slice(1)) await put('budget_months', { ...extra, deleted: 1 });
-  return put('budget_months', { ...(existing || {}), category_id, month, assigned, deleted: 0 });
+  // Look up and write in one transaction: two assigns for the same category/month at once (two covers
+  // tapped together) then run one after the other, so the second finds the first's row instead of
+  // inserting a second one (which would count the money twice). Inside atomically() it joins that one.
+  // The redraw waits for the commit, as in atomically(): a listener's reads would otherwise join this
+  // transaction and fail on tables outside it.
+  quietDepth++;
+  try {
+    return await db.transaction('rw', db.budget_months, db.outbox, db.history, async () => {
+      // Reuse the live row for this category/month; fall back to reviving a soft-deleted one.
+      const rows = await db.budget_months.where('[category_id+month]').equals([category_id, month]).toArray();
+      const live = rows.filter(r => !r.deleted);
+      const existing = live[0] || rows[0];
+      // If duplicates somehow exist, fold them into one so the view and the server agree.
+      for (const extra of live.slice(1)) await put('budget_months', { ...extra, deleted: 1 });
+      return put('budget_months', { ...(existing || {}), category_id, month, assigned, deleted: 0 });
+    });
+  } finally {
+    if (--quietDepth === 0) notify();
+  }
 }
 
 // --- reads (filter soft-deleted) ---------------------------------------

@@ -35,8 +35,34 @@ export const statusText = r => (r.status === 200 ? `OK · v${r.version || '?'}${
 export const statusDot = r => (r.status === 200 ? 'green' : r.needsLogin ? 'amber' : 'red');
 /** A typed or linked pairing: an address and a 6-digit code (spaces and dashes allowed). */
 export const validPair = (url, code) => !!url && /\d{6}/.test((code || '').replace(/\D/g, ''));
-/** Pair with the server's one-time code (server.pair). Resolves the shell's answer ({home, away, otherServers}), rejects with its message. */
-export const pairWithCode = async (url, code, away, k) => (await pairServer(url.trim(), code.replace(/\D/g, ''), away, k)) || {};
+/**
+ * Pair with the server's one-time code (server.pair). Resolves the shell's answer ({home, away, otherServers}), rejects with its message.
+ * Its callers (Onboarding and Settings doPair) track their attempts (pairAttempt / pairTracker), so it's
+ * sent cancellable: a newer try makes the app reject this one at once.
+ */
+export const pairWithCode = async (url, code, away, k) => (await pairServer(url.trim(), code.replace(/\D/g, ''), away, k, true)) || {};
+/**
+ * One pairing of a screen where another may start before it answers (Settings doPair: a pairing link can
+ * arrive while a typed one is out). P: onboarding.js pairTracker; pair(): the server.pair call. Shows
+ * `busy` from the start. A replaced attempt (the app cancelled it, or an older app answered it after the
+ * newer one began, which then saves over it) resolves null and touches nothing: busy and any message
+ * belong to the newest. Else { r } (busy left on: the caller carries on) or { error } (busy cleared).
+ */
+export async function pairAttempt(P, code, pair, setBusy, busyText = 'Pairing…') {
+  setBusy(busyText);
+  const mine = P.begin(code);
+  try {
+    const r = await pair();
+    if (mine.replaced || !P.isNewest(mine)) { await P.settle(mine, 'dropped'); return null; }
+    await P.settle(mine, 'took');
+    return { r };
+  } catch (error) {
+    await P.settle(mine, 'failed');
+    if (mine.replaced || !P.isNewest(mine)) return null;
+    setBusy('');
+    return { error };
+  }
+}
 /** The server's budgets ({main, list}), or null when it can't say. */
 export const loadServerBudgets = () => serverBudgets().catch(() => null);
 /** Ask which server budget to use: there's more than one, or this phone budget isn't the main one. */

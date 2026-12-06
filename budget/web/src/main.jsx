@@ -6,12 +6,13 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
 import './app.css';
-import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair, runScreensUpdate, screensKeyState, blocksUpdate, hideUpdateBanner, updateBannerHidden, takeSeenVersion, serverAuthMode, signInFix, cmpVer } from './platform.js';
+import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair, runScreensUpdate, screensKeyState, blocksUpdate, hideUpdateBanner, updateBannerHidden, takeSeenVersion, serverAuthMode, signInFix, cmpVer, webServerBudget } from './platform.js';
 import { captures, onCaptures, refreshCaptures, captureDraft, captureSummary, sendCaptureHints, logConfirmed, setCaptureData, canLogCapture } from './captures.js';
 import { reSignIn, serverSettings } from './connect.js';
 import { ask, tell, setDialogHost } from './dialog.js';
 import { DialogCard } from './DialogCard.jsx';
 import { moneyText } from './money.jsx';
+import { postSubscription } from './push.js';   // also re-posts the subscription when Hide balances changes, and once per start
 import { subscribe, bootstrapIfEmpty, sync, syncState, APP_VERSION, CHANGELOG, updateAvailable, historyList, undoBatch, redo, redoable, reloadApp, access, canChangeAll, canAddPurchases, dataVersion, lastLocalTx } from './store.js';
 import { loadAll, monthView, ym, fmt } from './budget.js';
 import { catIcon } from './icons.jsx';
@@ -77,6 +78,37 @@ export function useModal(onClose, guard) {
         if (history.state && history.state.modal) { suppressPop++; history.back(); }
       }
       if (!modalStack.length) { document.body.classList.remove('modal-open'); document.documentElement.classList.remove('modal-open'); }
+    };
+  }, []);
+}
+/**
+ * A sheet that's part of a screen (the category sheet) gets what Quick add, What's new and the menu
+ * get from App: the screen behind it is inert while it's open. Also, focus moves into the sheet, Tab
+ * and Shift+Tab stay inside it, and on close focus goes back to whatever had it before.
+ */
+let setPageInert = () => {};
+let pageInertCount = 0;
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+export function useSheetFocus(ref) {
+  useEffect(() => {
+    const before = document.activeElement;
+    setPageInert(++pageInertCount);
+    const el = ref.current;
+    el?.focus({ preventScroll: true });
+    const onKey = e => {
+      if (e.key !== 'Tab' || !el) return;
+      const f = [...el.querySelectorAll(FOCUSABLE)].filter(x => x.offsetParent !== null || x === document.activeElement);
+      if (!f.length) { e.preventDefault(); return; }
+      const first = f[0], last = f[f.length - 1], at = document.activeElement;
+      if (e.shiftKey && (at === first || at === el)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (at === last || !el.contains(at))) { e.preventDefault(); first.focus(); }
+    };
+    el?.addEventListener('keydown', onKey);
+    return () => {
+      el?.removeEventListener('keydown', onKey);
+      setPageInert(--pageInertCount);
+      // After the inert attribute is gone (the next render), so the old element can take focus again.
+      setTimeout(() => { if (before && before.isConnected && before !== document.body) before.focus({ preventScroll: true }); });
     };
   }, []);
 }
@@ -420,7 +452,8 @@ export async function enablePush() {
   const reg = await navigator.serviceWorker.ready;
   const { key } = await (await fetch('/api/push/key')).json();
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(key) });
-  await fetch('/api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sub.toJSON()) });
+  // The budget that is open (x-budget); null for your main one, which a header-less post reaches. This post may create the subscription.
+  await postSubscription(sub, { budget: webServerBudget() });   // with hideAmounts: Hide balances on means "Payee $••••" reminders
   return sub;
 }
 export async function disablePush() {
@@ -538,6 +571,8 @@ function App() {
   const data = useData();
   const [sheet, setSheet] = useState(null);
   const [whatsNew, setWhatsNew] = useState(null);
+  const [pageInert, setPageInertState] = useState(0);   // a category sheet is open (useSheetFocus)
+  setPageInert = setPageInertState;
   const [toast, setToast] = useState(null);
   // Hide balances switched: draw again so hover titles (money.jsx moneyMask) follow it; the blur itself is CSS.
   const [, setPrivacy] = useState(0);
@@ -708,7 +743,7 @@ function App() {
 
   return (
     <UI.Provider value={ui}>
-      <div inert={sheet || whatsNew || menu ? true : undefined}>{view}</div>
+      <div inert={sheet || whatsNew || menu || pageInert ? true : undefined}>{view}</div>
       {data && !showOb && !['report', 'recap', 'budgets'].includes(route) && <BottomBar onMenu={() => setMenu(true)} />}
       {menu && <Menu data={data} onClose={() => setMenu(false)} />}
       {data && !sheet && !showOb && canAddPurchases() && !['report', 'recap', 'about', 'budgets', 'more', 'badges', 'history', 'setup'].includes(route) && <button class="fab" aria-label="Add transaction" onClick={() => ui.open({ account_id: route === 'accounts' && arg ? arg : undefined })}>+</button>}

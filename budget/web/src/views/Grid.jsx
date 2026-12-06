@@ -66,9 +66,9 @@ function AssignCell({ r, month, locked }) {
   const [v, setV] = useState(null);
   if (!r) return null;
   return (
-    <input class="num cellin money" inputMode="decimal" disabled={locked} value={v ?? (r.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
+    <span class="mbox inl"><input class="num cellin money" inputMode="decimal" disabled={locked} value={v ?? (r.assigned / 100).toFixed(2)} onFocus={e => e.target.select()}
       onInput={e => setV(e.target.value)} onBlur={async () => { if (v !== null) { const c = readMoney(v); setV(null); if (c !== null && c !== r.assigned) await assign(r.id, month, c); } }}
-      onKeyDown={e => e.key === 'Enter' && e.target.blur()} />
+      onKeyDown={e => e.key === 'Enter' && e.target.blur()} /></span>
   );
 }
 

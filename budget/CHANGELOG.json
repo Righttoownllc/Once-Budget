@@ -1,5 +1,44 @@
 [
   {
+    "version": "1.75.1",
+    "date": "2026-12-06",
+    "changes": [
+      "New app version (APK): reminders no longer carry bill amounts behind the scenes where apps with notification access could read them, and Hide balances always re-hides a reminder that just appeared",
+      "Pairing again while a slow pairing is still running starts straight away; the earlier try is stopped and can never save over the new one. If it already used its code, the screen says \"That code has been used\"",
+      "Browser reminders follow Hide balances: a browser with it on gets \"Payee $••••\" instead of amounts. Turning reminders on signs up the budget that's open; a shared browser is never signed up for another household's reminders by itself",
+      "Accounts at large text: balances and Pay stay fully on screen on narrow phones; amount labels don't split",
+      "Keyboard: Budget category rows can be reached with Tab and opened with Enter or Space; Reconcile is a real button",
+      "\"House fund\" and similar get 🐷 instead of 🎉; 💳 stays with \"Card payoff\"; clearer left-over note: \"December's $60.00 left on Demo Card moves to 💳 Card payoff on Dec 31, so $40.00 assigned here will be left over\"",
+      "Server: warns at startup when TRUST_PROXY trusts every address; test files are left out of the Docker image"
+    ]
+  },
+  {
+    "version": "1.75.0",
+    "date": "2026-12-05",
+    "changes": [
+      "New app version (APK): bill reminders start with the budget name when you have more than one budget, so grouped notifications show which budget they're for; \"Send test\" now reads \"Test reminder\"; the launch screen follows your theme (light, dark or black) instead of always navy",
+      "Card payoff: card debt left unmoved after \"Not now\" now lands on the card it's on, so Card payoff never shows money paid down without a payment and Ready to assign doesn't drop on its own",
+      "Two Cover taps at once no longer take the money twice",
+      "This month: card debt from last month that hasn't moved to Card payoff yet isn't asked for again; it shows as moving shortly",
+      "New note when money you assigned by hand will be left over once card debt moves to Card payoff, for example \"All of December's $60.00 on Demo Card moves to 💳 Card payoff on Dec 31, so $40.00 assigned here will be left over\"",
+      "Cover notes go away when a cover is taken back by hand; off-budget cards count as \"Cash, debit or off-budget card\"; Cover all for several categories lists what it actually covers",
+      "Large text: Scheduled rows, Reports, the category sheet's Recent list and name, Debt and the category picker fit and wrap properly; Age of money is easier to tap",
+      "Keyboard and screen readers: Money check's toggles are real buttons, and the category sheet keeps focus while open",
+      "Hide balances: amount boxes use the same soft blur as other amounts; printing shows amounts",
+      "Icons: Daycare, Gift cards and Cardio get the right icons; pairing messages say where to find Pair a phone"
+    ]
+  },
+  {
+    "version": "1.74.11",
+    "date": "2026-12-05",
+    "changes": [
+      "With Roll card overspending on, two or more months ahead: Cover, Cover all and Money check work out every month-end move still to come first, so they ask only for what's really left",
+      "Money assigned in a month in between (for example January money paying December's card debt) is counted correctly, so a later month no longer asks for money the move frees anyway",
+      "The current month, past months and rolling off are unchanged",
+      "Arrives through Update ready from your server: no app update needed"
+    ]
+  },
+  {
     "version": "1.74.10",
     "date": "2026-12-05",
     "changes": [
