@@ -1395,6 +1395,67 @@ export function overspentToFix(data, month, overspent) {
   return { fix, total, rolling, rolls };
 }
 
+/**
+ * When card debt left in a category in `month` moves to the payoff category, for rollWhenText: `month`
+ * (at its end) for this month or a later one, 'pending' for an ended month whose roll hasn't run yet
+ * (autoRoll runs it when the Budget screen opens), or null when it won't move: rolling off, no payoff
+ * category, or a month whose roll has already run (what's left there stays until it's covered).
+ */
+export function cardRollWhen(data, month) {
+  const s = rollSettings(data), now = ym();
+  if (!s.on || !s.payoff || !data.categories.some(c => c.id === s.payoff && !c.deleted)) return null;
+  if (month >= now) return month;
+  const from = s.through ? addMonths(s.through, 1) : addMonths(now, -1);
+  return month >= from ? 'pending' : null;
+}
+
+/**
+ * One overspent category's overspending in `month` by how it was paid, as the category sheet's
+ * Overspent block splits it: cash (cash, debit or an off-budget card: coverableLedger's cash part, the
+ * one to cover now) and cards [{ id, name, amount, here, before }] (one per on-budget card, most first:
+ * here = what can be covered in `month`, before = [[when, cents]] card debt that moves to the payoff
+ * category before `month`, rollsBefore). card = all of the cards' amounts. offCard: some of the cash
+ * part was on an off-budget card.
+ */
+export function overspendParts(data, month, row) {
+  const o = coverableLedger(data, month, row.id, row.available);
+  const early = rollsBefore(data, month, row.id, null, row.available);
+  const acct = id => data.accounts.find(a => a.id === id);
+  const cards = [...new Set([...Object.keys(o.byCard), ...Object.keys(early.whenByCard)])]
+    .map(id => {
+      const before = rollWhens(early.whenByCard[id]), here = o.byCard[id] || 0;
+      return { id, name: acct(id)?.name || 'Credit card', here, before, amount: here + before.reduce((t, [, x]) => t + x, 0) };
+    })
+    .filter(k => k.amount > 0)
+    .sort((x, y) => y.amount - x.amount || x.name.localeCompare(y.name));
+  const offCard = o.pieces.some(p => !p.card && p.acct && acct(p.acct)?.type === 'credit' && !acct(p.acct)?.on_budget);
+  return { cash: o.cash, cards, card: cards.reduce((t, k) => t + k.amount, 0), early: early.total, offCard };
+}
+
+/**
+ * The Budget header's three status tiles for `month`, and the lists they filter to:
+ * cash: the cash or debit part of every overspent category (what has to be covered now; card debt never
+ * counts, nor card debt that already rolls to the payoff category before `month`); cashCats [{ r, ...parts }]
+ * with a cash part, most cash first. card: everything overspent on budget cards (the coverable card
+ * parts and card debt that rolls before `month`); cardCats, those with any, most first. payoffDebt: the
+ * payoff category's shortfall (moneyCheck), listed under On cards, not counted in either total.
+ * check: Money check's bookkeeping items (no overspending, no payoff debt): { uncategorized, dups,
+ * cardDebt, staleBorrow, count }. when: cardRollWhen (null: the card parts don't move by themselves).
+ * Category order ties break by name, so the list doesn't jump.
+ */
+export function statusTiles(data, month, mc = moneyCheck(data, month)) {
+  const cats = mc.overspent.map(r => ({ r, ...overspendParts(data, month, r) }));
+  const byName = (a, b) => a.r.name.localeCompare(b.r.name);
+  const cashCats = cats.filter(x => x.cash > 0).sort((a, b) => b.cash - a.cash || byName(a, b));
+  const cardCats = cats.filter(x => x.card > 0).sort((a, b) => b.card - a.card || byName(a, b));
+  const check = { uncategorized: mc.uncategorized.length, dups: mc.dups.length, cardDebt: mc.cardDebt.length, staleBorrow: mc.staleBorrow ? 1 : 0 };
+  check.count = check.uncategorized + check.dups + check.cardDebt + check.staleBorrow;
+  return {
+    cash: cashCats.reduce((t, x) => t + x.cash, 0), card: cardCats.reduce((t, x) => t + x.card, 0),
+    cashCats, cardCats, payoffDebt: mc.payoffDebt, check, when: cardRollWhen(data, month),
+  };
+}
+
 /** Clears the part of a "take from next month" that no longer covers anything. */
 export async function clearStaleBorrow(sb, data) {
   const month = addMonths(sb.month, -1);

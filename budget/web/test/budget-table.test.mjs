@@ -13,68 +13,50 @@ const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').rep
 const jsx = readFileSync(new URL('../src/views/Budget.jsx', import.meta.url), 'utf8');
 const rules = sel => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].split(',').some(s => s.trim() === sel)).map(m => m[2]).join(';');
 
-test('rows and header wrap by content (flex-wrap), not a fixed four-column grid', () => {
-  for (const sel of ['.ccols', '.crow']) {
-    const r = rules(sel);
-    assert.match(r, /display:\s*flex/, sel);
-    assert.match(r, /flex-wrap:\s*wrap/, sel);
-    assert.doesNotMatch(r, /grid-template-columns/, sel);
-  }
-  assert.doesNotMatch(css, /\.c(cols|row)[^{]*\{[^}]*grid-template-columns/, 'no grid columns left anywhere (media/container rules too)');
+// v1.76: the list rows are no longer a four-column table (the Table view, #/grid, keeps the grid). Each
+// row is the whole name with only Available beside it, the bar, and a quiet "Spent $X of $Y · Group"
+// line; the name wraps instead of being cut to "Gro…". The same content-sized rules keep it safe at 2.0.
+test('rows wrap by content (flex-wrap), not a fixed grid; the bar and the Spent line get their own lines', () => {
+  const r = rules('.crow');
+  assert.match(r, /display:\s*flex/);
+  assert.match(r, /flex-wrap:\s*wrap/);
+  assert.doesNotMatch(css, /\.crow[^{]*\{[^}]*grid-template-columns/, 'no grid columns left anywhere (media/container rules too)');
   assert.match(rules('.crow .thin'), /flex:\s*0 0 100%/, 'the progress bar keeps its own line');
+  assert.match(rules('.crow > .meta'), /flex:\s*0 0 100%/, 'the Spent line too');
+  assert.match(rules('.crow > .meta'), /flex-wrap:\s*wrap/, 'the group moves under "Spent …" at large text');
+  assert.doesNotMatch(css, /\.ccols|\.amts|\.arow/, 'the column header and the three-amount unit are gone');
+  assert.doesNotMatch(jsx, /ColHeads|class="amts"/);
 });
 
-test('name: grows (1000) against the amounts (1), its minimum is a sample of ~6 characters, not its own text', () => {
-  for (const sel of ['.crow > .n', '.ccols > .cn']) {
-    assert.match(rules(sel), /flex:\s*1000 1 0/, sel);
-    assert.match(rules(sel), /min-width:\s*min-content/, sel);
-    assert.match(rules(sel + '::before'), /content:\s*"0{6}"/, sel + ' ghost');
+test('name: grows (1000) against Available, wraps, never "…"; its minimum is a ~6 character sample', () => {
+  assert.match(rules('.crow > .n'), /flex:\s*1000 1 0/);
+  assert.match(rules('.crow > .n'), /min-width:\s*min-content/);
+  assert.match(rules('.crow > .n'), /overflow-wrap:\s*break-word/);
+  assert.match(rules('.crow > .n::before'), /content:\s*"0{6}"/);
+  for (const sel of ['.crow .n', '.crow > .n', '.crow .n .nline', '.crow .n .nm']) {
+    assert.doesNotMatch(rules(sel), /text-overflow:\s*ellipsis|white-space:\s*nowrap/, sel + ': no "Gro…"');
+    assert.doesNotMatch(rules(sel), /min-width:\s*0\b/, sel);
   }
-  // Nothing else may zero the name's minimum (an older rule did: the name then shrank to nothing at 1.3).
-  for (const sel of ['.crow .n', '.crow > .n', '.ccols > .cn']) assert.doesNotMatch(rules(sel), /min-width:\s*0\b/, sel);
-  // The real name (and the header's word "Category") never widens the minimum: a long name is cut beside
-  // the amounts or moves to its own line, instead of squeezing the amounts.
-  for (const sel of ['.crow .n .nline', '.crow .n .grp', '.ccols > .cn > span']) assert.match(rules(sel), /contain:\s*inline-size/, sel);
+  assert.doesNotMatch(css, /\.crow > span \{[^}]*white-space:\s*nowrap/, 'no catch-all nowrap on the row\'s parts');
+  assert.match(rules('.crow .n .nline'), /contain:\s*inline-size/, 'the real name never widens the minimum');
+  // The ✓ / ▲ badge stays whole after the last word.
+  assert.match(rules('.crow .n .nline .pill'), /display:\s*inline-block/);
 });
 
-test('the three amounts are one unit (.amts), so it is the name that takes its own line, never "Available" alone', () => {
-  assert.match(jsx, /const ColHeads = \(\) => <div class="ccols"><span class="cn"><span>Category<\/span><\/span><span class="amts"><span class="arow"><span>Assigned<\/span><span>Spent<\/span><span>Available<\/span><\/span><\/span><\/div>;/);
-  assert.match(jsx, /<span class="amts"><span class="arow">\s*<span class=\{'a money'[\s\S]*?<Roll class=\{'s money[\s\S]*?<Roll class=\{'av money[\s\S]*?<\/span><\/span>/);
-  for (const sel of ['.crow > .amts', '.ccols > .amts']) {
-    assert.match(rules(sel), /display:\s*block/, sel + ': a block, so its ghost is not a flex item');
-    assert.match(rules(sel), /flex:\s*1 1 auto/, sel);
-    assert.match(rules(sel), /max-width:\s*100%/, sel + ': at 2.0 the ghost is wider than the row; the unit never is');
-    assert.doesNotMatch(rules(sel), /min-width:\s*min-content/, sel + ': the ghost must not become a minimum (it would overflow at 2.0)');
-  }
-  // Header and rows share the same ghost in the same font, so they wrap together.
-  assert.equal(rules('.crow > .amts::before'), rules('.ccols > .amts::before'));
-  const ghost = rules('.crow > .amts::before');
-  assert.match(ghost, /content:\s*"\$[\d,. $]+"/);
-  assert.match(ghost, /font-size:\s*15px/, 'a fixed font size (text zoom still enlarges it, like the amounts)');
-  const common = rules('.crow > .n::before');
-  for (const want of [/display:\s*block/, /height:\s*0/, /visibility:\s*hidden/, /white-space:\s*pre/, /text-transform:\s*none/, /letter-spacing:\s*0/]) assert.match(common, want);
-  // Inside the unit: just under the old 68/84/88px columns as starting widths, plus an equal share of the
-  // ghost's width (normal text looks as before), never
-  // narrower than their amount, sharing extra room; they may wrap when even that doesn't fit (2.0).
-  assert.match(rules('.crow .arow'), /flex-wrap:\s*wrap/);
-  assert.match(rules('.crow .arow > *'), /flex:\s*1 0 66px/);
-  assert.match(rules('.crow .arow > *'), /min-width:\s*min-content/);
-  assert.match(rules('.crow .arow > :nth-child(2)'), /flex-basis:\s*82px/);
-  assert.match(rules('.crow .arow > :nth-child(3)'), /flex-basis:\s*86px/);
+test('Available sits beside the name at its own size, and moves under it only when it must', () => {
+  assert.match(jsx, /<span class="avw"><Roll class=\{'av money ' \+ avCls\} value=\{c\.available\} \/><\/span>/);
+  assert.match(rules('.crow > .avw'), /flex:\s*none/);
+  assert.match(rules('.crow > .avw'), /margin-left:\s*auto/);
+  assert.match(rules('.crow > .avw'), /max-width:\s*100%/);
+  assert.match(jsx, /<span class="meta"><span>\{spentLine\}<\/span>\{showGroup && <span class="grp">\{c\.group_name\}<\/span>\}<\/span>/);
+  // The repeated two-line note is gone: the chips say how it was paid.
+  assert.doesNotMatch(jsx, /Overspent by \$\{fmt|tap to cover|over plan \(spent/);
 });
 
-test('no em/rem/ch widths, bases or em breakpoints in the table rules', () => {
-  const tbl = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => /\.c(cols|row)\b/.test(m[1])).map(m => m[2]).join(';');
+test('no em/rem/ch widths, bases or em breakpoints in the row rules', () => {
+  const tbl = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => /\.crow\b/.test(m[1])).map(m => m[2]).join(';');
   assert.doesNotMatch(tbl, /(^|[;\s])((min-|max-)?width|flex(-basis)?|gap|column-gap)\s*:[^;]*\d(\.\d+)?(em|rem|ch)\b/);
-  assert.doesNotMatch(css, /@(media|container)[^{]*\d(\.\d+)?em\)[^{]*\{[^}]*\.c(cols|row)/);
-});
-
-test('narrow screens (≤400px, or a narrow widget) still put the name on its own line', () => {
-  const media = css.match(/@media \(max-width: 400px\) \{([\s\S]*?)\n\}/)[1];
-  assert.match(media, /\.ccols > \.cn \{ display: none; \}/);
-  assert.match(media, /\.crow > \.n \{ flex-basis: 100%;/);
-  const cont = css.match(/@container \(max-width: 400px\) \{([\s\S]*?)\n\}/)[1];
-  assert.match(cont, /\.crow > \.n \{ flex-basis: 100%;/);
+  assert.doesNotMatch(css, /@(media|container)[^{]*\d(\.\d+)?em\)[^{]*\{[^}]*\.crow/);
 });
 
 test('group headings: "… left" moves under a long name instead of running off the card', () => {

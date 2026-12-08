@@ -467,19 +467,15 @@ test("card debt from an ended month whose roll hasn't run moves to Card payoff s
   assert.equal(F.rollWhenPhrase({ [M]: 3500, pending: 1500 }), `($15.00 shortly and $35.00 on ${lastDayText(M).replace(' ', '\u00a0')})`);
 });
 
-// The Money check block draws its count, total, rows and "Cover all" from overspentToFix.
-test('Money check on the Budget screen uses what can be covered', () => {
+// v1.76: overspending left Money check for the header's status tiles (statusTiles, which builds on
+// overspentToFix's rule through coverableLedger and rollsBefore; tested in status-tiles.test.mjs).
+test('Money check on the Budget screen no longer lists overspending', () => {
   const b = readFileSync(new URL('../src/views/Budget.jsx', import.meta.url), 'utf8');
-  const blk = b.slice(b.indexOf('{/* 5. Money check */}'), b.indexOf('{staleTips(data).length > 0'));
-  assert.doesNotMatch(blk, /mc\.overspent/, 'nothing counts the full overspending');
-  assert.match(blk, /\$\{ot\.fix\.length \+ mc\.uncategorized\.length/, 'the "to fix" pill');
-  assert.match(blk, /\{ot\.fix\.length\} overspent · <span class="money">\{fmt\(-ot\.total\)\}<\/span>/);
-  assert.match(blk, /<span class="money neg" style="font-weight:600">\{fmt\(-amount\)\}<\/span>/);
-  assert.match(blk, /\{ot\.fix\.length > 1 && !closed && \(\s*<button class="primary" style="margin-top:6px" onClick=\{\(\) => setCovering\(\{ month, ids: ot\.fix\.map\(x => x\.r\.id\) \}\)\}>Cover all · <span class="money">\{fmt\(ot\.total\)\}<\/span>/);
-  // The rolling note: no Cover button.
-  const roll = blk.slice(blk.indexOf('{ot.rolls.total > 0 && ('));
-  assert.ok(roll.length < blk.length);
-  assert.doesNotMatch(roll, /Cover/);
+  const blk = b.slice(b.indexOf('{/* 5. Money check'), b.indexOf('<PlanCheck data={data}'));
+  assert.doesNotMatch(blk, /mc\.overspent|overspentToFix|ot\.fix|payoffDebt|Cover all/, 'no overspending, no card debt to fund');
+  assert.match(blk, /\$\{fixN\} to fix/, 'the "to fix" pill counts moneyCheckFixes: the bookkeeping items and an off Unaccounted line');
+  assert.match(b, /moneyCheckFixes = \(mc, T\) => T\.check\.count \+ \(mc\.unaccounted !== 0 \? 1 : 0\)/);
+  assert.match(blk, /<CheckItems data=\{data\} mc=\{mc\} ui=\{ui\} \/>/);
 });
 
 // ---- A capped whole-category cover (part 'here') mixed with part covers --------------------------

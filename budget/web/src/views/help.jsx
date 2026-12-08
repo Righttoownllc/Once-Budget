@@ -17,8 +17,9 @@ export const HELP = {
 
   moneycheck: { title: 'Money check', body: <>
     <p>A quick health check of this month. When everything's fine it says <b>All accounted for</b>. Otherwise it lists what needs a look:</p>
-    <p><b>Overspent</b> categories (cover them from another category), <b>uncategorized</b> transactions, card spending that isn't covered yet, possible <b>duplicates</b>, and money that isn't accounted for. Tips your bank still hasn't posted after 10 days are listed too, as a reminder.</p>
-    <p>Tap the card to open it, and tap an item to fix it.</p>
+    <p><b>Uncategorized</b> purchases, card starting debt that isn't budgeted, possible <b>duplicates</b>, and money that isn't accounted for. Tips your bank still hasn't posted after 10 days are listed too, as a reminder.</p>
+    <p>Overspending isn't here: the tiles under Ready to assign show it. <b>Cash to cover</b> is what was paid with cash or debit (cover it now), <b>On cards</b> is card overspending and card debt to fund. Tap a tile to list those categories, with a Cover for each.</p>
+    <p>Tap the card to open it, and tap an item to fix it. <b>To check</b> lists the same items.</p>
   </> },
 
   needs: { title: 'Below target', body: <>

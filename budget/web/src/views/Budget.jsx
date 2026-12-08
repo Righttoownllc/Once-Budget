@@ -18,7 +18,7 @@ import { Icon, IconField, NameField } from './IconField.jsx';
 import { catIcon } from '../icons.jsx';
 import { Dashboard, useWidth, WIDE_MIN } from './Dashboard.jsx';
 import { overPlan, planCheck, notDupKey } from '../features.js';
-import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, coverableLedger, rollWhens, rollWhenText, rollWhenPhrase, overspentToFix, rollLeftover, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom } from '../features.js';
+import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, coverableLedger, rollWhens, rollWhenText, rollWhenPhrase, rollLeftover, statusTiles, overspendParts, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom } from '../features.js';
 import { Help } from './Info.jsx';
 import { staleTips, TIP_REMIND_DAYS } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
@@ -42,39 +42,38 @@ export function Budget({ data }) {
   // Income card: one line until opened (remembered on this device).
   const [incomeOpen, setIncomeOpen] = useState(() => { try { return localStorage.getItem('budget.incomeOpen') === '1'; } catch { return false; } });
   const setIncomeOpenS = o => { setIncomeOpen(o); try { localStorage.setItem('budget.incomeOpen', o ? '1' : '0'); } catch {} };   // Needs list: { id, amount, type, date } being edited
-  const setSort = k => { setSortState(k); try { localStorage.setItem(SORT_KEY, k); } catch {} };
+  const setSort = k => { setSortState(k); setTileS(null); setPin(null); setDone(null); try { localStorage.setItem(SORT_KEY, k); } catch {} };
   const ui = useUI();
   const [month, setMonth] = useState(ym());
   const [openCat, setOpenCat] = useState(null);
   const [holdOpen, setHoldOpen] = useState(false);
   const [adding, setAdding] = useState(null);
   const [checkOpen, setCheckOpen] = useState(false);
-  const [uncatOpen, setUncatOpen] = useState(false);
-  const [tipsOpen, setTipsOpen] = useState(false);
-  const [tipAsk, setTipAsk] = useState(null);
-  const [overOpen, setOverOpen] = useState(false);
-  const [rollOpen, setRollOpen] = useState(false);
-  const [dupOpen, setDupOpen] = useState(false);
-  // Money check duplicates: after a dismiss or delete the next card slides under the finger, so a quick
-  // second tap would act on a pair nobody looked at (and its toast would push out the first one's Undo).
-  // Taps on the list's buttons are ignored for 600 ms after each one.
-  const dupHold = useRef(0);
-  const dupTap = fn => async () => {
-    if (Date.now() < dupHold.current) return;
-    dupHold.current = Infinity;   // and while it runs
-    try { await fn(); } finally { dupHold.current = Date.now() + 600; }   // counted from when the card goes
-  };
-  const catName = Object.fromEntries(data.categories.map(c => [c.id, c.name]));
-  const acctName = Object.fromEntries(data.accounts.map(a => [a.id, a.name]));
   const [roll, setRoll] = useState(null);
-  const [covering, setCovering] = useState(null);   // { month, ids, done? }: the Cover sheet
+  const [covering, setCovering] = useState(null);   // { month, ids, part?, pin?, all?, done? }: the Cover sheet
+  // Counts closed "Cover all cash" sheets, so the Cash to cover list can put focus somewhere sensible
+  // (its button may have gone with the emptied list).
+  const [allDone, setAllDone] = useState(0);
   const [q, setQ] = useState('');
+  // The header's status tiles filter the list: 'cash', 'card' or 'check' (null: every category). The
+  // filter belongs to this screen, not to a row, so it outlives the category and Cover sheets. It ends on
+  // Show all, tapping the selected tile again, another month, a sort tab, or leaving the Budget tab
+  // (this component unmounts). pin: { id, at, assigned, tile }, a category kept in the filtered list
+  // while its sheet (or the Cover sheet opened from its row) is open, even once covered, so the sheet
+  // never vanishes mid-flow; done: the same once closed, for the "cash covered" line (shown only when
+  // the category has left the list and its assigned changed, so a plain close or an Undo shows nothing).
+  const [tile, setTileS] = useState(null);
+  const [pin, setPin] = useState(null);
+  const [done, setDone] = useState(null);
+  const endFilter = () => { setTileS(null); setPin(null); setDone(null); };
+  useEffect(endFilter, [month]);
   // Links between categories (where a cover came from, what a borrow covered): open that category.
   useEffect(() => {
     const go = e => {
       const { id, month: m } = e.detail || {};
       if (m) setMonth(m);
       setQ('');
+      endFilter();
       if (sortPref === 'needs') setSort('remaining');
       setOpenCat(id);
       setTimeout(() => document.getElementById('cat-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150);
@@ -109,13 +108,10 @@ export function Budget({ data }) {
   const anyUsed = v.groups.some(g => g.rows.some(r => r.assigned || r.activity || r.available));
   const sort = anyUsed || sortPref === 'needs' ? sortPref : 'groups';
   const mc = moneyCheck(data, month);
-  // Overspent categories by what can be covered here: in a later month with rolling on, card debt that
-  // moves to the payoff category before it isn't "to fix" (as the category sheet and Cover sheet say).
-  const ot = overspentToFix(data, month, mc.overspent);
-  const payoffCat = ot.rolls.total > 0 || ot.fix.some(x => x.early.total > 0) ? data.categories.find(c => c.id === rollSettings(data).payoff) : null;
-  const goOver = id => { setOpenCat(id); setTimeout(() => document.getElementById('cat-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50); };
-  // The icon is joined to the name by a no-break space, so 💳 never wraps away from "Card payoff".
-  const toPayoff = byWhen => <>{catIcon(data, payoffCat) && <span aria-hidden="true">{catIcon(data, payoffCat)}{'\u00a0'}</span>}{payoffCat?.name} {moneyText(rollWhenPhrase(byWhen))}</>;
+  // The status tiles: cash to cover, what's on cards, bookkeeping to check (statusTiles).
+  const T = statusTiles(data, month, mc);
+  const fixN = moneyCheckFixes(mc, T);
+  const setTile = k => { setTileS(k); setPin(null); setDone(null); if (!side) setOpenCat(null); setQ(''); };
   const next = addMonths(month, 1);
   const nextName = monthLabel(next).split(' ')[0];
   const prevName = monthLabel(addMonths(month, -1)).split(' ')[0];
@@ -148,13 +144,14 @@ export function Budget({ data }) {
         </div>
         {month < ym() ? <button class="white" onClick={() => setReview(month)}>Review</button> : <button class="white" onClick={() => setHoldOpen('hold')}>Hold for {nextName}</button>}
       </div>
+      <StatusTiles T={T} tile={tile} searching={!!q.trim()} onTile={k => setTile(tile === k ? null : k)} />
     </>
   );
 
   const budgetBody = () => (
     <>
       <div class="search"><input type="search" placeholder="Search transactions…" value={q} onInput={e => setQ(e.target.value)} /><a href="#/grid" class="chip" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center">Table</a></div>
-      <div class="viewbar">
+      {!tile && <div class="viewbar">
         <div class="seg sortseg" role="group" aria-label="Show categories">
           {[['remaining', 'Remaining'], ['spent', 'Spent'], ['needs', 'Needs'], ['groups', 'Groups']].map(([k, l]) => (
             <button class={sortPref === k ? 'on' : ''} aria-pressed={sortPref === k} onClick={() => setSort(k)}>
@@ -162,8 +159,13 @@ export function Budget({ data }) {
             </button>
           ))}
         </div>
-      </div>
-      {q.trim() ? <BudgetSearch view={view} data={data} q={q} v={v} month={month} rta={v.ready_to_assign} openCat={openCat} setOpenCat={setOpenCat} ui={ui} /> : <>
+      </div>}
+      {q.trim() ? <BudgetSearch view={view} data={data} q={q} v={v} month={month} rta={v.ready_to_assign} openCat={openCat} setOpenCat={setOpenCat} ui={ui} /> : tile ? <>
+      {closed && <div class="lock"><span style="font-size:18px">🔒</span><div class="col" style="flex:1"><b>{monthLabel(month)} is closed</b><span>Its overspending can't be covered. Reopen it under Settings › Budget rules if you need to.</span></div></div>}
+      <FilterView tile={tile} T={T} data={data} v={v} month={month} mc={mc} ui={ui} closed={closed} side={side} wide={wide}
+        openCat={openCat} setOpenCat={setOpenCat} pin={pin} setPin={setPin} done={done} setDone={setDone}
+        setTile={setTile} setCovering={setCovering} allDone={allDone} onBankCheck={() => setHoldOpen('check')} />
+    </> : <>
       {roll && (
         <div class="card" style="background:var(--neg-bg)">
           <b class="neg">{monthLabel(roll.month)} ended <span class="money">{fmt(-roll.total)}</span> overspent in {roll.over.length} categor{roll.over.length === 1 ? 'y' : 'ies'}.</b>
@@ -182,13 +184,12 @@ export function Budget({ data }) {
       <Borrows data={data} month={month} ui={ui} />
       {closed && <div class="lock"><span style="font-size:18px">🔒</span><div class="col" style="flex:1"><b>{monthLabel(month)} is closed</b><span>Assignments are locked. Reopen under Settings › Budget rules if you need to change it.</span></div></div>}
 
-      {/* 5. Money check */}
+      {/* 5. Money check: bookkeeping only. Overspending and the payoff category's card debt live in the
+          header's tiles (Cash to cover, On cards). */}
       <div class="card mcheck">
         <div class="row between" onClick={() => setCheckOpen(o => !o)} style="cursor:pointer">
           <span class="eyebrow">Money check <Help k="moneycheck" /></span>
-          <span class={'pill ' + (mc.unaccounted === 0 && !ot.fix.length && !mc.uncategorized.length && !mc.cardDebt.length && !mc.dups.length && !mc.payoffDebt && !mc.staleBorrow ? '' : 'amber')}>
-            {mc.unaccounted === 0 && !ot.fix.length && !mc.uncategorized.length && !mc.cardDebt.length && !mc.dups.length && !mc.payoffDebt && !mc.staleBorrow ? '✓ All accounted for' : `${ot.fix.length + mc.uncategorized.length + mc.cardDebt.length + mc.dups.length + (mc.payoffDebt ? 1 : 0) + (mc.staleBorrow ? 1 : 0)} to fix`}
-          </span>
+          <span class={'pill ' + (fixN ? 'amber' : '')}>{fixN ? `${fixN} to fix` : '✓ All accounted for'}</span>
         </div>
         {checkOpen && (
           <div>
@@ -199,144 +200,7 @@ export function Budget({ data }) {
             <div class="ln tot"><span>= Unaccounted</span><span class={'money ' + (mc.unaccounted === 0 ? 'pos' : 'neg')}>{fmt(mc.unaccounted)} {mc.unaccounted === 0 ? '✓' : ''}</span></div>
           </div>
         )}
-        {ot.fix.length > 0 && (
-          <>
-            <button type="button" class="warn" aria-expanded={overOpen} onClick={() => setOverOpen(o => !o)}>
-              <span>{ot.fix.length} overspent · <span class="money">{fmt(-ot.total)}</span></span><span>{overOpen ? 'Hide' : <>Fix<span aria-hidden="true"> ›</span></>}</span>
-            </button>
-            {overOpen && (
-              <div>
-                {ot.fix.map(({ r, amount, early }) => (
-                  <div class="due duewrap" key={r.id}>
-                    <div class="main" onClick={() => goOver(r.id)} style="cursor:pointer">
-                      <div class="p">{r.name}</div>
-                      <div class="s">{r.group_name} · <span class="money">{fmt(r.assigned)}</span> assigned, <span class="money">{fmt(-Math.min(0, r.activity))}</span> spent</div>
-                      {early.total > 0 && <div class="s">+ <span class="money">{fmt(early.total)}</span> on cards moves to {toPayoff(early.byWhen)}</div>}
-                    </div>
-                    <span class="dueacts">
-                      <span class="money neg" style="font-weight:600">{fmt(-amount)}</span>
-                      <button class="primary" style="min-height:34px;padding:5px 10px" disabled={closed} onClick={() => setCovering({ month, ids: [r.id] })}>Cover</button>
-                    </span>
-                  </div>
-                ))}
-                {ot.fix.length > 1 && !closed && (
-                  <button class="primary" style="margin-top:6px" onClick={() => setCovering({ month, ids: ot.fix.map(x => x.r.id) })}>Cover all · <span class="money">{fmt(ot.total)}</span></button>
-                )}
-              </div>
-            )}
-          </>
-        )}
-        {/* Overspending that's all card debt moving to the payoff category before this month: not to fix. */}
-        {ot.rolls.total > 0 && (
-          <>
-            <button type="button" class="warn info" aria-expanded={rollOpen} onClick={() => setRollOpen(o => !o)}>
-              <span><span class="money">{fmt(ot.rolls.total)}</span> on cards moves to {toPayoff(ot.rolls.byWhen)}</span><span>{rollOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
-            </button>
-            {rollOpen && (
-              <div>
-                {ot.rolling.map(({ r }) => (
-                  <div class="due duewrap" key={r.id}>
-                    <div class="main" onClick={() => goOver(r.id)} style="cursor:pointer">
-                      <div class="p">{r.name}</div>
-                      <div class="s">{r.group_name} · on cards</div>
-                    </div>
-                    <span class="dueacts"><span class="money neg" style="font-weight:600">{fmt(r.available)}</span></span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-        {staleTips(data).length > 0 && (() => {
-          const st = staleTips(data);
-          return (
-            <>
-              <button type="button" class="warn info" aria-expanded={tipsOpen} onClick={() => setTipsOpen(o => !o)}>
-                <span><span aria-hidden="true">💵 </span>{st.length} tip{st.length === 1 ? '' : 's'} not posted yet · <span class="money">{fmt(st.reduce((s, t) => s + t.tip_pending, 0))}</span></span><span>{tipsOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
-              </button>
-              {tipsOpen && (
-                <div>
-                  <span class="head">Your bank still shows these without the tip after {TIP_REMIND_DAYS}+ days. Tap one when you've checked your bank.</span>
-                  {st.map(t => (
-                    <div class="txrow" key={t.id}>
-                      <div class="main" onClick={() => setTipAsk(t)}>
-                        <div class="p">{t.payee || '(no payee)'}</div>
-                        <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]} · bank shows <span class="money">{fmt(Math.abs(t.amount + t.tip_pending))}</span></div>
-                      </div>
-                      <span class="money" style="font-weight:600" onClick={() => setTipAsk(t)}>{fmt(t.amount)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {tipAsk && <TipClear tx={tipAsk} onClose={() => setTipAsk(null)} />}
-            </>
-          );
-        })()}
-        {mc.uncategorized.length > 0 && (
-          <>
-            <button type="button" class="warn amber" aria-expanded={uncatOpen} onClick={() => setUncatOpen(o => !o)}>
-              <span>{mc.uncategorized.length} uncategorized · <span class="money">{fmt(mc.uncategorized.reduce((s, t) => s + t.amount, 0))}</span></span><span>{uncatOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
-            </button>
-            {uncatOpen && (
-              <div>
-                {mc.uncategorized.slice(0, 30).map(t => (
-                  <div class="txrow" key={t.id}>
-                    <div class="main" onClick={() => ui.open({ tx: t })}>
-                      <div class="p">{t.payee || '(no payee)'}</div>
-                      <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]}{t.memo ? ` · ${t.memo}` : ''}</div>
-                    </div>
-                    <span class="money" style="font-weight:600" onClick={() => ui.open({ tx: t })}>{fmt(t.amount)}</span>
-                  </div>
-                ))}
-                {mc.uncategorized.length > 30 && <span class="head">…and {mc.uncategorized.length - 30} more. Use an account's Select mode to categorize in bulk.</span>}
-              </div>
-            )}
-          </>
-        )}
-        {mc.dups.length > 0 && (
-          <>
-            <button type="button" class="warn amber" aria-expanded={dupOpen} onClick={() => setDupOpen(o => !o)}><span>{mc.dups.length} possible duplicate{mc.dups.length === 1 ? '' : 's'}</span><span>{dupOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span></button>
-            {dupOpen && mc.dups.map(([a, b]) => (
-              <div key={a.id + b.id} style="border:1px solid var(--line);border-radius:10px;padding:4px 8px">
-                {[a, b].map(t => (
-                  <div class="txrow" key={t.id} style="padding:6px 0">
-                    <div class="main" onClick={() => ui.open({ tx: t })}>
-                      <div class="p">{t.transfer_id ? (t.category_id ? `Loan payment · ${catName[t.category_id]}` : 'Transfer') : t.payee || '(no payee)'}</div>
-                      <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]}{!t.transfer_id ? ` · ${t.category_id ? catName[t.category_id] : 'uncategorized'}` : ''}</div>
-                    </div>
-                    <span class="money" style="font-weight:600">{fmt(t.amount)}</span>
-                    <button class="ghost" style="min-height:32px;padding:4px 8px" onClick={dupTap(async () => { const legs = t.transfer_id ? data.txs.filter(x => x.transfer_id === t.transfer_id) : [t]; for (const x of legs) await remove('transactions', x.id); ui.toast('Deleted', { undo: async () => { for (const x of legs) await restore('transactions', x.id); } }); })}>✕</button>
-                  </div>
-                ))}
-                <span class="head">Same account, same amount, same day or next. Keep one; if it's a loan payment, keep the Transfer and give it the category.</span>
-                {canChangeAll() && <div class="row" style="justify-content:flex-end"><button class="ghost" onClick={dupTap(async () => { const k = notDupKey(a.id, b.id); await setPref(k, '1'); ui.toast('Marked not a duplicate', { undo: () => remove('household_prefs', k) }); })}>Not a duplicate</button></div>}
-              </div>
-            ))}
-          </>
-        )}
-        {mc.payoffDebt && (
-          <div class="warn amber">
-            <span>Card debt to fund: <b class="money">{fmt(mc.payoffDebt.amount)}</b> in {mc.payoffDebt.cat.name}</span>
-            {v.ready_to_assign > 0 && <button class="link" onClick={async () => {
-              const add = Math.min(v.ready_to_assign, mc.payoffDebt.amount);
-              const all = add >= v.ready_to_assign;
-              if (!(await ask(`Assign ${fmt(add)} to ${mc.payoffDebt.cat.name}?${all ? `\n\nThat's all of your Ready to assign: nothing will be left for other categories this month.` : `\n\n${fmt(v.ready_to_assign - add)} stays in Ready to assign.`}`, { title: all ? 'Use all of Ready to assign?' : 'Fund card debt?', ok: `Assign ${fmt(add)}` }))) return;
-              await assign(mc.payoffDebt.cat.id, month, mc.payoffDebt.cat.assigned + add);
-              ui.toast(`Funded ${fmt(add)} toward ${mc.payoffDebt.cat.name}`);
-            }}>Fund <span class="money">{fmt(Math.min(v.ready_to_assign, mc.payoffDebt.amount))}</span></button>}
-          </div>
-        )}
-        {mc.cardDebt.map(({ a, uncovered }) => (
-          <a class="warn amber" key={a.id} href={'#/accounts/' + a.id} style="text-decoration:none">
-            <span>{a.name}: <span class="money">{fmt(-uncovered)}</span> starting debt not budgeted</span><span>View ›</span>
-          </a>
-        ))}
-        {mc.staleBorrow && (
-          <div class="warn amber">
-            <span><span class="money">{fmt(mc.staleBorrow.extra)}</span> taken from {monthLabel(mc.staleBorrow.month).split(' ')[0]}'s money no longer covers anything (not counted)</span>
-            <button class="ghost" style="min-height:32px;padding:4px 10px" onClick={async () => { await clearStaleBorrow(mc.staleBorrow, data); ui.toast('Cleared'); }}>Clear</button>
-          </div>
-        )}
+        <CheckItems data={data} mc={mc} ui={ui} />
       </div>
 
       <PlanCheck data={data} month={month} ui={ui} closed={closed} onOpen={id => {
@@ -485,7 +349,6 @@ export function Budget({ data }) {
               <span class="eyebrow">{sort === 'spent' ? 'Most spent first' : 'Lowest remaining first'} <Help k="categories" /></span>
               <span class="eyebrow money">{fmt(v.totals.available)} left</span>
             </div>
-            {view === 'list' && rows.length > 0 && <ColHeads />}
             <div class="clist">
               {rows.map(c => <CategoryRow key={c.id} view={view} c={c} showGroup month={month} open={openCat === c.id && !side} picked={side && openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />)}
             </div>
@@ -512,7 +375,6 @@ export function Budget({ data }) {
               <input name="name" placeholder="New category" autoFocus /><button class="primary">Add</button>
             </form>
           )}
-          {view === 'list' && g.rows.length > 0 && <ColHeads />}
           <div class="clist">
             {g.rows.map(c => <CategoryRow key={c.id} view={view} c={c} month={month} open={openCat === c.id && !side} picked={side && openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />)}
           </div>
@@ -535,7 +397,8 @@ export function Budget({ data }) {
       {wide ? <Dashboard data={data} month={month} onLayout={setHasDetail} body={<div class="card budgetw">{budgetBody()}</div>} detail={() => <CategoryDetail c={v.groups.flatMap(g => g.rows).find(c => c.id === openCat)} view="list" month={month} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />} /> : budgetBody()}
       {holdOpen && <ReadySheet start={holdOpen === 'hold' ? 'hold' : 'check'} data={data} v={v} month={month} nextName={nextName} closed={closed} onClose={() => setHoldOpen(false)} />}
       {review && <Review data={data} month={review} onClose={() => setReview(null)} />}
-      {covering && <CoverSheet data={data} month={covering.month} ids={covering.ids} ui={ui} onDone={covering.done} onClose={() => setCovering(null)} />}
+      {covering && <CoverSheet data={data} month={covering.month} ids={covering.ids} part={covering.part || null} ui={ui} onDone={covering.done}
+        onClose={() => { const p = covering.pin, all = covering.all; setCovering(null); if (p) { setPin(null); setDone(p); } if (all) setAllDone(x => x + 1); }} />}
     </Shell>
   );
 }
@@ -544,6 +407,493 @@ export function Budget({ data }) {
 function CategoryDetail({ c, ...rest }) {
   if (!c) return <div class="card"><span class="eyebrow">Category detail</span><span class="head">Tap a category to see its details, trend and transactions here.</span></div>;
   return <div class="card detailw"><span class="eyebrow">{c.group_name}</span><CategoryRow key={c.id} c={c} open inline onToggle={() => {}} {...rest} /></div>;
+}
+
+/**
+ * The header's three status tiles, under Ready to assign: what has to be covered now (cash or debit
+ * overspending), what's overspent on cards, and bookkeeping to check. Each is a toggle that filters the
+ * category list (aria-pressed). Nothing wrong: "✓ $0.00" / "✓ 0". On cards keeps no ✓ while the payoff
+ * category still has card debt to fund (it's listed there).
+ */
+function StatusTiles({ T, tile, searching, onTile }) {
+  const p = { tile, onTile };
+  // The live region stays on the page (it's in the header, which never goes away), so TalkBack reads what
+  // the list now shows ("4 categories with cash to cover") after a tile is pressed; focus stays on the tile.
+  // Search results show over the filter, so it says nothing then.
+  return (
+    <>
+      <div class="stiles" role="group" aria-label="This month's status: tap one to list those categories">
+        <StatusTile {...p} k="cash" label="Cash to cover" ok={!T.cash}><span class="money">{fmt(T.cash)}</span></StatusTile>
+        <StatusTile {...p} k="card" label="On cards" ok={!T.card && !T.payoffDebt}><span class="money">{fmt(T.card)}</span></StatusTile>
+        <StatusTile {...p} k="check" label="To check" ok={!T.check.count}>{T.check.count}</StatusTile>
+      </div>
+      <span class="srlive" role="status" aria-live="polite">{searching ? '' : filterSummary(T, tile)}</span>
+    </>
+  );
+}
+
+// At module level, not inside StatusTiles: a component declared in a render is a new type every render,
+// so Preact would replace the buttons and keyboard or TalkBack focus would drop to the page.
+function StatusTile({ k, label, ok, tile, onTile, children }) {
+  return (
+    <button type="button" class={'stile t-' + k + (ok ? ' ok' : '')} aria-pressed={tile === k} onClick={() => onTile(k)}>
+      <span class="tl">{label}</span>
+      <span class="tv">{ok && <span aria-hidden="true">✓ </span>}{children}</span>
+    </button>
+  );
+}
+
+/** Money check's pill count: its bookkeeping items, plus the Unaccounted line when that isn't $0.00 (so it
+ * never says "0 to fix" while something is off). 0: "✓ All accounted for". */
+export const moneyCheckFixes = (mc, T) => T.check.count + (mc.unaccounted !== 0 ? 1 : 0);
+
+/** What the filtered list shows, for the live region ('' with no filter). Agrees with FilterView's headings. */
+export function filterSummary(T, tile) {
+  const cats = n => `${n} categor${n === 1 ? 'y' : 'ies'}`;
+  if (tile === 'cash') return T.cashCats.length ? `${cats(T.cashCats.length)} with cash to cover` : 'No cash to cover';
+  if (tile === 'card') return T.cardCats.length ? `${cats(T.cardCats.length)} with card overspending` : T.payoffDebt ? 'Card debt to fund' : 'No card overspending';
+  if (tile === 'check') return T.check.count ? `${T.check.count} thing${T.check.count === 1 ? '' : 's'} to check` : 'Nothing to check';
+  return '';
+}
+
+/**
+ * When the On cards list's card parts move to the payoff category, from the lines themselves: byWhen
+ * { when: cents } (a part that can be covered now moves at T.when; card debt from an earlier month at its
+ * own roll), and stays, cents that don't move by themselves (rolling off, or a month already rolled).
+ */
+export function cardMoves(T) {
+  const byWhen = {};
+  let stays = 0;
+  for (const x of T.cardCats) for (const k of x.cards) {
+    if (k.here > 0) { if (T.when) byWhen[T.when] = (byWhen[T.when] || 0) + k.here; else stays += k.here; }
+    for (const [w, c] of k.before) byWhen[w] = (byWhen[w] || 0) + c;
+  }
+  return { byWhen, stays, moves: !stays && Object.keys(byWhen).length > 0 };
+}
+
+
+/**
+ * The category list filtered by a status tile (Budget's `tile`):
+ * - cash: categories with a cash or debit part, most first, each with its split and a Cover for the cash
+ *   part; "Cover all cash" in its heading covers every cash part at once (Cover sheet, part 'cash').
+ * - card: the card parts, one line per card with an optional Cover; the payoff category's card debt to
+ *   fund below, with Fund (the Cover sheet for it, so any category can pay for it).
+ * - check: Money check's bookkeeping items.
+ * A category stays while its sheet is open (pin), so covering doesn't pull the sheet away; once closed
+ * it leaves, and a green line says what happened (focus goes there, so TalkBack reads it).
+ */
+function FilterView({ tile, T, data, v, month, mc, ui, closed, side, wide, openCat, setOpenCat, pin, setPin, done, setDone, setTile, setCovering, allDone, onBankCheck }) {
+  const doneRef = useRef(null);
+  const coverRef = useRef(null);
+  const emptyRef = useRef(null);
+  const all = v.groups.flatMap(g => g.rows);
+  const rowOf = id => all.find(r => r.id === id);
+  const list = tile === 'cash' ? T.cashCats : tile === 'card' ? T.cardCats : [];
+  const ids = list.map(x => x.r.id);
+  const shown = [...ids];
+  if (pin && pin.tile === tile && !ids.includes(pin.id) && rowOf(pin.id)) shown.splice(Math.min(pin.at, shown.length), 0, pin.id);
+  const partsOf = id => list.find(x => x.r.id === id) || overspendParts(data, month, rowOf(id));
+  // The "covered" line: the category left this list and something was assigned to it (a cover).
+  const doneRow = done && done.tile === tile && !ids.includes(done.id) ? rowOf(done.id) : null;
+  const showDone = !!doneRow && doneRow.assigned !== done.assigned;
+  useEffect(() => { if (showDone) { const t = setTimeout(() => doneRef.current?.focus(), 80); return () => clearTimeout(t); } }, [showDone, done]);
+  const keep = (id, at) => setPin({ id, at, assigned: rowOf(id)?.assigned ?? 0, tile });
+  const release = () => { if (pin) { setDone(pin); setPin(null); } };
+  const toggle = (id, at) => {
+    if (side) { setOpenCat(openCat === id ? null : id); return; }
+    if (openCat === id) { setOpenCat(null); release(); }
+    else { setDone(null); setOpenCat(id); keep(id, at); }
+  };
+  const coverPart = (id, at, part) => {
+    setDone(null);
+    const p = { id, at, assigned: rowOf(id)?.assigned ?? 0, tile };
+    setPin(p);
+    setCovering({ month, ids: [id], part, pin: p });
+  };
+  const payoff = data.categories.find(c => c.id === rollSettings(data).payoff);
+  const pIcon = payoff ? catIcon(data, payoff) : '';
+  const toPayoff = w => <>{pIcon && <span aria-hidden="true">{pIcon}{'\u00a0'}</span>}{payoff?.name}{w ? <> {rollWhenText(w)}</> : null}</>;
+  const showAll = <button class="ghost showall" onClick={() => setTile(null)}>Show all</button>;
+  const n = ids.length, cats = `categor${n === 1 ? 'y' : 'ies'}`;
+  const mon = monthLabel(month).split(' ')[0];
+  const coverBar = useCoverBar(coverRef, tile === 'cash' && n > 0);
+  const coverAll = () => { setDone(null); setCovering({ month, ids, part: 'cash', all: true }); };
+  // After a Cover all cash sheet closes (after the sheet hands focus back): an emptied list's "No cash to
+  // cover" takes focus, so TalkBack reads it, instead of focus dropping to the page with the button that
+  // opened the sheet. A list that isn't empty keeps focus where the sheet left it, or failing that, on the
+  // bottom bar's Cover all cash while it shows, else the heading's (without scrolling the page).
+  useEffect(() => {
+    if (!allDone) return;
+    const t = setTimeout(() => focusAfterCoverAll(emptyRef.current, [coverBar.ref.current?.querySelector?.('button'), coverRef.current], document), 80);
+    return () => clearTimeout(t);
+  }, [allDone]);
+
+  // When the card parts move to the payoff category, as their lines say (in a later month, card debt
+  // from this one moves at this month's end, not that month's).
+  const mv = cardMoves(T);
+  const movesWhen = () => {
+    const ws = rollWhens(mv.byWhen);
+    return ws.length === 1 ? rollWhenText(ws[0][0]) : moneyText(rollWhenPhrase(mv.byWhen));
+  };
+
+  let head, body, empty;
+  if (tile === 'cash') {
+    // "Cover all cash" sits in the heading, right under the tile that was tapped. While that one is out of
+    // view (scrolled past, or below the fold under a tall header at large text) a compact copy is kept in
+    // thumb reach above the bottom bar (useCoverBar).
+    head = (
+      <div class="fhead fh-cash"><b class="ft"><span aria-hidden="true">💵 </span>{n} {cats} with cash to cover</b>{showAll}
+        {n > 0 && <button ref={coverRef} class="primary fcover" disabled={closed} onClick={coverAll}>Cover all cash · <span class="money">{fmt(T.cash)}</span></button>}
+      </div>
+    );
+    // What's still on cards, if anything: "can wait: on Dec 31 it moves to 💳 Card payoff" (rolling on), or
+    // that it stays overspent (rolling off, as the On cards heading says).
+    const ws = rollWhens(mv.byWhen), oneDate = ws.length === 1 && ws[0][0] !== 'pending';
+    const left = <> The <span class="money">{fmt(T.card)}</span> left on cards</>;
+    const cardLeft = T.card > 0 && (!mv.moves ? <>{left} stays overspent until you cover it.</>
+      : oneDate ? <>{left} can wait: {rollWhenText(ws[0][0])} it moves to {toPayoff(null)}.</>
+      : <>{left} can wait: it moves to {toPayoff(null)} {movesWhen()}.</>);
+    empty = !shown.length && <FilterEmpty titleRef={emptyRef} title="No cash to cover" text={<>Every cash and debit purchase in {mon} has money behind it.{cardLeft}</>}
+      more={T.card > 0 || T.payoffDebt ? <button class="outline" onClick={() => setTile('card')}>See On cards</button> : null} onAll={() => setTile(null)} />;
+  } else if (tile === 'card') {
+    head = (
+      <div class="fhead fh-card"><b class="ft"><span aria-hidden="true">💳 </span>{n ? `${n} ${cats} with card overspending` : 'Card debt to fund'}</b>{showAll}
+        {n > 0 && <span class="fs">{mv.moves ? <>Nothing to do now. Left on the card, it moves to {toPayoff(null)} {movesWhen()}, and your card payment covers it there.</> : 'Card purchases these categories had no money for. They stay overspent until you cover them.'}</span>}
+      </div>
+    );
+    empty = !shown.length && !T.payoffDebt && <FilterEmpty title="No card overspending" text={`Every card purchase in ${mon} has money behind it.`}
+      more={T.cash > 0 ? <button class="outline" onClick={() => setTile('cash')}>See Cash to cover</button> : null} onAll={() => setTile(null)} />;
+  } else {
+    const k = T.check.count;
+    head = (
+      <div class="fhead fh-check"><b class="ft"><span aria-hidden="true">⚠︎ </span>{k} thing{k === 1 ? '' : 's'} to check</b>{showAll}
+        {k > 0 && <span class="fs">Bookkeeping, not overspending: purchases with no category, possible duplicates and card debt that isn't budgeted.</span>}
+      </div>
+    );
+    body = (
+      <>
+        {k === 0 ? <FilterEmpty title="Nothing to check" text="No uncategorized purchases, duplicates or card debt to budget." onAll={() => setTile(null)} />
+          : <div class="card mcheck"><CheckItems data={data} mc={mc} ui={ui} expanded /></div>}
+        <div class="fnote"><span class="head">The bank check (cash in your budget accounts against what the budget holds) is in the Ready to assign sheet.</span><button class="link" onClick={onBankCheck}>Open the bank check</button></div>
+      </>
+    );
+  }
+
+  // An empty list shows only its empty state (no "0 categories …" line above it).
+  const listed = tile === 'check' ? T.check.count > 0 : shown.length > 0 || (tile === 'card' && !!T.payoffDebt);
+  return (
+    <>
+      {listed && head}
+      {showDone && (
+        <div class="fdone" role="status" tabIndex={-1} ref={doneRef}>
+          <DoneLine data={data} month={month} c={doneRow} tile={tile} T={T} onTile={setTile} />
+        </div>
+      )}
+      {empty}
+      {tile !== 'check' && shown.length > 0 && (
+        <div class="card flist">
+          <div class="clist">
+            {shown.map((id, at) => {
+              const c = rowOf(id);
+              return <CategoryRow key={id} c={c} showGroup month={month} mode={tile} parts={partsOf(id)} when={T.when}
+                open={openCat === id && !side} picked={side && openCat === id} onToggle={() => toggle(id, at)}
+                onCoverPart={part => coverPart(id, at, part)} onTile={setTile} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />;
+            })}
+          </div>
+        </div>
+      )}
+      {tile === 'card' && T.payoffDebt && (
+        <div class="card">
+          <span class="eyebrow">Already in {T.payoffDebt.cat.name}</span>
+          <div class="kline payoffline">
+            <span class="col"><span class="t">{catIcon(data, T.payoffDebt.cat) && <span aria-hidden="true">{catIcon(data, T.payoffDebt.cat)}{'\u00a0'}</span>}{T.payoffDebt.cat.name}</span>
+              <span class="sub">Card debt that already moved here. Fund it so your card payment has money behind it.</span></span>
+            <b class="money neg">{fmt(-T.payoffDebt.amount)}</b>
+            <button class="outline" disabled={closed} onClick={() => setCovering({ month, ids: [T.payoffDebt.cat.id] })} aria-label={`Fund ${T.payoffDebt.cat.name}`}>Fund</button>
+          </div>
+        </div>
+      )}
+      {tile === 'card' && T.when && (n > 0 || T.payoffDebt) && <span class="head fnote">Covering any of these is optional.</span>}
+      {body}
+      {coverBar.pad > 0 && <div class="fbarpad" aria-hidden="true" style={{ height: coverBar.pad + 'px' }} />}
+      {/* In <body>, not here: the wide layout's widgets keep a transform from their entrance animation, and a
+          transformed ancestor would hold a fixed bar inside the widget. */}
+      {coverBar.show && createPortal(
+        <div ref={coverBar.ref} class={'fbar' + (wide ? ' wide' : '')} style={coverBar.style}>
+          <button class="primary" disabled={closed} onClick={coverAll}>Cover all cash<span class="fbamt"> · <span class="money">{fmt(T.cash)}</span></span></button>
+        </div>, document.body)}
+    </>
+  );
+}
+
+/**
+ * The Cash to cover list's bottom bar, a copy of the heading's Cover all cash (ref) kept in thumb reach
+ * while that one isn't fully in view above the Menu bar (scrolled past, or below the fold under a tall
+ * header at large text or with a banner). { show, style, pad, ref }:
+ * - show: the bar is on screen. It's position: fixed (a sticky bar can't leave the page body, so with a
+ *   tall header it was pinned below the fold), placed by coverBarPlace from measurements: above the Menu
+ *   bar (its height grows with the text and includes the safe-area inset), across the list's column, and
+ *   clear of the + button where the two would meet (phones; the wide layout's + is in the window's corner).
+ * - pad: px of space after the list while the filter is on, so the last row's Cover can scroll clear of
+ *   the bar.
+ * - ref: for the bar, whose height is measured once it shows.
+ * Measured again on resize, scroll (once a frame) and the Menu bar's resize. Without IntersectionObserver:
+ * never shown (the heading's button is there).
+ */
+function useCoverBar(ref, on) {
+  const barRef = useRef(null);
+  const again = useRef(null);
+  const [show, setShow] = useState(false);
+  const [place, setPlace] = useState(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!on || !el || typeof IntersectionObserver === 'undefined') { setShow(false); setPlace(null); return; }
+    let io, ro, raf = 0, bh = -1, lastFab = null;
+    const watch = h => {
+      io?.disconnect();
+      io = new IntersectionObserver(([e]) => { setShow(e.intersectionRatio <= 0.98); measure(); }, { rootMargin: `0px 0px -${h}px 0px`, threshold: [0, 0.5, 0.98, 1] });
+      io.observe(el);
+    };
+    const measure = () => {
+      raf = 0;
+      const m = measureCoverBar(el, barRef.current, document, lastFab);
+      if (m.fab) lastFab = m.fab;
+      setPlace(p => (p && p.left === m.place.left && p.right === m.place.right && p.bottom === m.place.bottom && p.pad === m.place.pad ? p : m.place));
+      if (m.bbar !== bh) { bh = m.bbar; watch(bh); }
+    };
+    const soon = () => { if (!raf) raf = (globalThis.requestAnimationFrame || (f => setTimeout(f, 16)))(measure); };
+    again.current = measure;
+    measure();
+    addEventListener('resize', measure);
+    addEventListener('scroll', soon, { passive: true });
+    const bb = document.querySelector?.('.bbar');
+    if (bb && typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(soon); ro.observe(bb); }
+    return () => {
+      io?.disconnect(); ro?.disconnect(); again.current = null;
+      if (raf) (globalThis.cancelAnimationFrame || clearTimeout)(raf);
+      removeEventListener('resize', measure); removeEventListener('scroll', soon);
+    };
+  }, [on]);
+  // The bar's own height (for pad) once it's there.
+  useEffect(() => { if (show) again.current?.(); }, [show]);
+  if (!on || !place) return { show: false, pad: 0, style: null, ref: barRef };
+  const style = { bottom: place.bottom == null ? 'calc(8px + env(safe-area-inset-bottom))' : place.bottom + 'px' };
+  if (place.left != null) { style.left = place.left + 'px'; style.right = place.right + 'px'; }
+  return { show, pad: place.pad, style, ref: barRef };
+}
+
+const rectOf = n => (n && n.getBoundingClientRect && (!n.getClientRects || n.getClientRects().length) ? n.getBoundingClientRect() : null);
+
+/** The page measurements coverBarPlace needs: the Menu bar's height, the list column (the heading the
+ * button sits in), the + button (or, while it's away for a sheet, where it was), the bar's height and the
+ * page body's bottom padding. */
+export function measureCoverBar(btn, bar, doc, lastFab = null) {
+  const bb = rectOf(doc.querySelector?.('.bbar'));
+  const col = rectOf(btn.parentNode) || null;
+  const f = rectOf(doc.querySelector?.('.fab'));
+  const fab = f ? { left: f.left, right: f.right } : lastFab;
+  const body = btn.closest?.('main.body');
+  const padBottom = body && typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(body).paddingBottom) || 0 : 0;
+  const vw = doc.documentElement?.clientWidth || globalThis.innerWidth || 0;
+  const barH = rectOf(bar)?.height || 0;
+  const bbar = bb ? Math.ceil(bb.height) : 0;
+  return { bbar, fab: f ? fab : null, place: coverBarPlace({ vw, col: col && vw ? { left: col.left, right: col.right } : null, bbar, fab, barH, padBottom }) };
+}
+
+/**
+ * Where the fixed Cover all cash bar goes, in px from the window's edges. bottom: 8px above the Menu bar
+ * (bbar: its measured height; 0 when there's none, then null: 8px above the safe area, set in CSS calc).
+ * left/right: the list column's edges (null when it can't be measured: the CSS defaults), with the right
+ * edge pulled in 8px short of the + button when the + button is over the column. pad: what the list's end
+ * needs beyond the page body's own bottom padding so its last row scrolls clear of the bar (barH: the bar's
+ * height, about 64px until measured).
+ */
+export function coverBarPlace({ vw, col, bbar, fab, barH, padBottom = 0 }) {
+  const bottom = bbar > 0 ? bbar + 8 : null;
+  let left = null, right = null;
+  if (col) {
+    left = Math.max(0, Math.round(col.left));
+    right = Math.max(0, Math.round(vw - col.right));
+    if (fab && fab.left < vw - right && fab.right > left) right = Math.max(right, Math.ceil(vw - fab.left + 8));
+  }
+  const pad = Math.max(0, Math.ceil((bottom ?? 8) + (barH || 64) + 8 - padBottom));
+  return { left, right, bottom, pad };
+}
+
+/** "Groceries: cash covered. Its $25.00 on Visa Demo can wait · On cards" (or the card version). */
+function DoneLine({ data, month, c, tile, T, onTile }) {
+  const p = c.available < 0 ? overspendParts(data, month, c) : { cash: 0, cards: [], card: 0 };
+  // "$25.00 on Visa Demo and $40.00 on Store card"
+  const onCards = p.cards.map((k, i) => <Fragment key={k.id}>{i ? (i === p.cards.length - 1 ? ' and ' : ', ') : ''}<span class="money">{fmt(k.amount)}</span> on {k.name}</Fragment>);
+  const go = (k, label) => <button class="link" onClick={() => onTile(k)}>{label}</button>;
+  if (tile === 'cash') {
+    return <><span aria-hidden="true">✓ </span>{c.name}: cash covered.{p.card > 0 && <> Its {onCards} {T.when ? 'can wait' : 'is under On cards'} · {go('card', 'On cards')}</>}</>;
+  }
+  return <><span aria-hidden="true">✓ </span>{c.name}: {p.cash > 0 ? 'card part covered.' : 'covered.'}{p.cash > 0 && <> Its <span class="money">{fmt(p.cash)}</span> cash is under {go('cash', 'Cash to cover')}.</>}{p.card > 0 && <> {onCards} still on cards.</>}</>;
+}
+
+/**
+ * Focus after a Cover all cash sheet closes: the emptied list's "No cash to cover" (empty), or, when
+ * something is still listed and focus was lost, the first of covers (the bottom bar's button while it shows,
+ * then the heading's) that's on the page, without scrolling to it. Otherwise focus stays where the sheet
+ * put it back. Returns the element focused, or null.
+ */
+export function focusAfterCoverAll(empty, covers, doc) {
+  const on = n => !!n && n.isConnected !== false;
+  if (on(empty)) { empty.focus(); return empty; }
+  const at = doc.activeElement;
+  if (at && at !== doc.body && at.isConnected !== false) return null;
+  const to = covers.find(on) || null;
+  to?.focus({ preventScroll: true });
+  return to;
+}
+
+/** A filtered list with nothing in it: a ✓, what that means, and the way back. */
+function FilterEmpty({ title, text, more, onAll, titleRef }) {
+  return (
+    <div class="card fempty">
+      <span class="fok" aria-hidden="true">✓</span>
+      <b class="fetitle" tabIndex={titleRef ? -1 : undefined} ref={titleRef}>{title}</b>
+      <span class="head">{text}</span>
+      <button class="primary" onClick={onAll}>Show all categories</button>
+      {more}
+    </div>
+  );
+}
+
+/**
+ * An overspent category's card parts, in the On cards list: one line per card, with an outline Cover
+ * for what can be covered now (optional while it rolls to the payoff category), card debt that moves
+ * there before this month (no Cover), and a pointer to the cash part, which lives under Cash to cover.
+ */
+function CardParts({ data, month, c, p, when, closed, onCoverPart, onTile, onToggle }) {
+  const payoff = data.categories.find(x => x.id === rollSettings(data).payoff);
+  const pIcon = payoff ? catIcon(data, payoff) : '';
+  const toPayoff = w => <>{pIcon && <span aria-hidden="true">{pIcon}{'\u00a0'}</span>}{payoff?.name} {rollWhenText(w)}</>;
+  return (
+    <div class="kparts" onClick={e => { if (!e.target.closest('button')) onToggle(); }}>
+      {p.cards.map(k => <Fragment key={k.id}>
+        {k.here > 0 && (
+          <div class="kline">
+            <span class="col"><span class="t"><span aria-hidden="true">💳 </span>{k.name} <span class="money">{fmt(k.here)}</span></span>
+              <span class="sub">{when ? <>Can wait · moves to {toPayoff(when)}</> : 'Stays overspent until you cover it'}</span></span>
+            <button class="outline" disabled={closed} onClick={() => onCoverPart({ card: k.id, cap: k.here })} aria-label={`Cover ${c.name} on ${k.name}`}>Cover</button>
+          </div>
+        )}
+        {k.before.map(([w, x]) => (
+          <div class="kline" key={w}>
+            <span class="col"><span class="t"><span aria-hidden="true">💳 </span>{k.name} <span class="money">{fmt(x)}</span></span>
+              <span class="sub">Moves to {toPayoff(w)}</span></span>
+          </div>
+        ))}
+      </Fragment>)}
+      {p.cash > 0 && <div class="kcash">+ <span aria-hidden="true">💵 </span><span class="money">{fmt(p.cash)}</span> cash, under <button class="link" onClick={() => onTile('cash')}>Cash to cover</button></div>}
+    </div>
+  );
+}
+
+/**
+ * Money check's bookkeeping items: tips not posted yet, uncategorized purchases, possible duplicates,
+ * card starting debt not budgeted, and a leftover "taken from next month". In the To check list
+ * (expanded) the lists start open.
+ */
+function CheckItems({ data, mc, ui, expanded = false }) {
+  const [uncatOpen, setUncatOpen] = useState(expanded);
+  const [tipsOpen, setTipsOpen] = useState(expanded);
+  const [dupOpen, setDupOpen] = useState(expanded);
+  const [tipAsk, setTipAsk] = useState(null);
+  // Duplicates: after a dismiss or delete the next card slides under the finger, so a quick second tap
+  // would act on a pair nobody looked at (and its toast would push out the first one's Undo). Taps on
+  // the list's buttons are ignored for 600 ms after each one.
+  const dupHold = useRef(0);
+  const dupTap = fn => async () => {
+    if (Date.now() < dupHold.current) return;
+    dupHold.current = Infinity;   // and while it runs
+    try { await fn(); } finally { dupHold.current = Date.now() + 600; }   // counted from when the card goes
+  };
+  const catName = Object.fromEntries(data.categories.map(c => [c.id, c.name]));
+  const acctName = Object.fromEntries(data.accounts.map(a => [a.id, a.name]));
+  const st = staleTips(data);
+  return (
+    <>
+        {st.length > 0 && (
+            <>
+              <button type="button" class="warn info" aria-expanded={tipsOpen} onClick={() => setTipsOpen(o => !o)}>
+                <span><span aria-hidden="true">💵 </span>{st.length} tip{st.length === 1 ? '' : 's'} not posted yet · <span class="money">{fmt(st.reduce((s, t) => s + t.tip_pending, 0))}</span></span><span>{tipsOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
+              </button>
+              {tipsOpen && (
+                <div>
+                  <span class="head">Your bank still shows these without the tip after {TIP_REMIND_DAYS}+ days. Tap one when you've checked your bank.</span>
+                  {st.map(t => (
+                    <div class="txrow" key={t.id}>
+                      <div class="main" onClick={() => setTipAsk(t)}>
+                        <div class="p">{t.payee || '(no payee)'}</div>
+                        <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]} · bank shows <span class="money">{fmt(Math.abs(t.amount + t.tip_pending))}</span></div>
+                      </div>
+                      <span class="money" style="font-weight:600" onClick={() => setTipAsk(t)}>{fmt(t.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {tipAsk && <TipClear tx={tipAsk} onClose={() => setTipAsk(null)} />}
+            </>
+        )}
+        {mc.uncategorized.length > 0 && (
+          <>
+            <button type="button" class="warn amber" aria-expanded={uncatOpen} onClick={() => setUncatOpen(o => !o)}>
+              <span>{mc.uncategorized.length} uncategorized · <span class="money">{fmt(mc.uncategorized.reduce((s, t) => s + t.amount, 0))}</span></span><span>{uncatOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span>
+            </button>
+            {uncatOpen && (
+              <div>
+                {mc.uncategorized.slice(0, 30).map(t => (
+                  <div class="txrow chkrow" key={t.id}>
+                    <div class="main" onClick={() => ui.open({ tx: t })}>
+                      <div class="p">{t.payee || '(no payee)'}</div>
+                      <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]}{t.memo ? ` · ${t.memo}` : ''}</div>
+                    </div>
+                    <span class="money" style="font-weight:600" onClick={() => ui.open({ tx: t })}>{fmt(t.amount)}</span>
+                    <button class="ghost chkbtn" onClick={() => ui.open({ tx: t })}>Categorize</button>
+                  </div>
+                ))}
+                {mc.uncategorized.length > 30 && <span class="head">…and {mc.uncategorized.length - 30} more. Use an account's Select mode to categorize in bulk.</span>}
+              </div>
+            )}
+          </>
+        )}
+        {mc.dups.length > 0 && (
+          <>
+            <button type="button" class="warn amber" aria-expanded={dupOpen} onClick={() => setDupOpen(o => !o)}><span>{mc.dups.length} possible duplicate{mc.dups.length === 1 ? '' : 's'}</span><span>{dupOpen ? 'Hide' : <>Show<span aria-hidden="true"> ›</span></>}</span></button>
+            {dupOpen && mc.dups.map(([a, b]) => (
+              <div key={a.id + b.id} style="border:1px solid var(--line);border-radius:10px;padding:4px 8px">
+                {[a, b].map(t => (
+                  <div class="txrow" key={t.id} style="padding:6px 0">
+                    <div class="main" onClick={() => ui.open({ tx: t })}>
+                      <div class="p">{t.transfer_id ? (t.category_id ? `Loan payment · ${catName[t.category_id]}` : 'Transfer') : t.payee || '(no payee)'}</div>
+                      <div class="s">{dayLabel(t.date)} · {acctName[t.account_id]}{!t.transfer_id ? ` · ${t.category_id ? catName[t.category_id] : 'uncategorized'}` : ''}</div>
+                    </div>
+                    <span class="money" style="font-weight:600">{fmt(t.amount)}</span>
+                    <button class="ghost chkbtn" aria-label="Delete this one" onClick={dupTap(async () => { const legs = t.transfer_id ? data.txs.filter(x => x.transfer_id === t.transfer_id) : [t]; for (const x of legs) await remove('transactions', x.id); ui.toast('Deleted', { undo: async () => { for (const x of legs) await restore('transactions', x.id); } }); })}>✕</button>
+                  </div>
+                ))}
+                <span class="head">Same account, same amount, same day or next. Keep one; if it's a loan payment, keep the Transfer and give it the category.</span>
+                {canChangeAll() && <div class="row" style="justify-content:flex-end"><button class="ghost chkbtn" onClick={dupTap(async () => { const k = notDupKey(a.id, b.id); await setPref(k, '1'); ui.toast('Marked not a duplicate', { undo: () => remove('household_prefs', k) }); })}>Not a duplicate</button></div>}
+              </div>
+            ))}
+          </>
+        )}
+        {mc.cardDebt.map(({ a, uncovered }) => (
+          <a class="warn amber" key={a.id} href={'#/accounts/' + a.id} style="text-decoration:none">
+            <span>{a.name}: <span class="money">{fmt(-uncovered)}</span> starting debt not budgeted</span><span>View ›</span>
+          </a>
+        ))}
+        {mc.staleBorrow && (
+          <div class="warn amber">
+            <span><span class="money">{fmt(mc.staleBorrow.extra)}</span> taken from {monthLabel(mc.staleBorrow.month).split(' ')[0]}'s money no longer covers anything (not counted)</span>
+            <button class="ghost chkbtn" onClick={async () => { await clearStaleBorrow(mc.staleBorrow, data); ui.toast('Cleared'); }}>Clear</button>
+          </div>
+        )}
+    </>
+  );
 }
 
 function DueRow({ s, data }) {
@@ -560,19 +910,23 @@ function DueRow({ s, data }) {
         <span class={'money ' + (s.amount > 0 ? 'pos' : '')} style="font-weight:600">{fmt(s.amount)}</span>
         {/* "Add purchases" can't change schedules: the row is shown read-only. */}
         {canChangeAll() && <>
-          <button class="primary" style="min-height:36px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>
-          <button class="ghost" style="min-height:36px;padding:6px 8px" onClick={() => skipScheduled(s)}>Skip</button>
+          <button class="primary" style="min-height:44px;padding:6px 12px" onClick={async () => { await postScheduled(s); ui.toast(`Posted ${s.payee || 'transfer'}`); }}>Post</button>
+          <button class="ghost" style="min-height:44px;padding:6px 10px" onClick={() => skipScheduled(s)}>Skip</button>
         </>}
       </span>
     </div>
   );
 }
 
-// The column labels, laid out like a row (app.css): "Category" sits in an inner span so only the shared
-// minimum sizes it, and the three amount labels are one unit like a row's amounts.
-const ColHeads = () => <div class="ccols"><span class="cn"><span>Category</span></span><span class="amts"><span class="arow"><span>Assigned</span><span>Spent</span><span>Available</span></span></span></div>;
-
-function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked, onToggle, rta, ui, data, closed, inline = false }) {
+/**
+ * One category in the Budget list: the whole name on its own line (it wraps, never "…") with only
+ * Available beside it, a quiet "Spent $X of $Y · Group" line, and for an overspent category its split as
+ * chips (💵 cash, 💳 each card). In a status tile's filtered list (mode 'cash' or 'card') the row also
+ * has the Cover for its part: the cash part beside the chips, or one line per card with its own Cover.
+ * parts: overspendParts (worked out here when not given); when: cardRollWhen; onCoverPart(part) opens
+ * the Cover sheet for a part ('cash' or { card, cap }); onTile(k) switches to another tile's list.
+ */
+function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked, onToggle, rta, ui, data, closed, inline = false, mode = null, parts = null, when = null, onCoverPart, onTile }) {
   const [merging, setMerging] = useState(false);
   const [moving, setMoving] = useState(false);
   const [covering, setCovering] = useState(false);   // false, or { part }: the Cover sheet (part: 'cash', { card }, or null for all)
@@ -594,10 +948,19 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   const avCls = over ? 'neg' : c.available > 0 ? 'pos' : 'muted';
   // Money taken from this category's bill to cover overspending, to put back after payday.
   const refill = month === ym() ? liveRefills(data).find(e => e.cat === c.id) : null;
-  // Secondary details under a list row: cover hint, daily pace, goal progress.
+  const isPayoff = c.id === data.prefs?.payoff_category_id;
+  // The split of an overspent row (not the payoff category's: its shortfall is card debt to fund).
+  const p = parts || (over && !isPayoff && !inline ? overspendParts(data, month, c) : null);
+  // "Spent $665.00 of $600.00": of what it had this month (assigned, plus any carried in), when that's
+  // just what was assigned; otherwise both, so carried money or carried overspending never reads wrong.
+  const had = spent + c.available;
+  const spentLine = over && isPayoff ? <>Card debt to fund: <span class="money">{fmt(-c.available)}</span></>
+    : had === c.assigned && c.assigned >= 0
+    ? <>Spent <span class="money">{fmt(spent)}</span> of <span class="money">{fmt(c.assigned)}</span></>
+    : <>Spent <span class="money">{fmt(spent)}</span> · <span class="money">{fmt(c.assigned)}</span> assigned</>;
+  // Secondary details under a list row: daily pace, goal progress (the overspending itself is in the
+  // chips, the payoff category's card debt in its Spent line, and over plan is the ▲ beside the name).
   const extra = [
-    over && (c.id === data.prefs?.payoff_category_id ? `Card debt to fund: ${fmt(-c.available)} · tap to assign` : `Overspent by ${fmt(-c.available)} · tap to cover`),
-    overPlan(c) > 0 && <span class="overplan">▲ <span class="overamt"><span class="money">{fmt(overPlan(c))}</span></span> over plan (spent <span class="money">{fmt(spentOf(c))}</span> of <span class="money">{fmt(c.target)}</span>)</span>,
     pc && !over && `${fmt(pc.perDay)}/day for ${pc.daysLeft} day${pc.daysLeft === 1 ? '' : 's'}`,
     c.target > 0 && !over && (c.goal_type === 'by_date' && c.goal_date
       ? (c.available >= c.target ? 'goal reached' : `${fmt(goalNeed(c, month))} this month → ${fmt(c.target)} by ${new Date(c.goal_date + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}`)
@@ -682,15 +1045,22 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
             lands back on this row; it looks and taps as before. */}
         <div class="crow" onClick={onToggle} role="button" tabIndex={0} aria-expanded={open || picked}
           onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggle(); } }}>
-          <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={moneyMask(`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`)}>▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill">✓</span>}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
-          <span class="amts"><span class="arow">
-            <span class={'a money' + (long(c.assigned) ? ' long' : '')}>{fmt(c.assigned)}</span>
-            <Roll class={'s money ' + (over ? 'neg' : '') + (long(spent) ? ' long' : '')} value={spent} />
-            <span><Roll class={'av money ' + avCls + (long(c.available) ? ' long' : '')} value={c.available} /></span>
-          </span></span>
+          <span class="n"><span class="nline"><Icon data={data} c={c} /><span class="nm">{c.name}</span>{overPlan(c) > 0 && <span class="pill overplan" title={moneyMask(`Spent ${fmt(spentOf(c))} of ${fmt(c.target)} planned`)} aria-label="over plan">▲</span>}{c.target > 0 && goalNeed(c, month) === 0 && !overPlan(c) && <span class="pill" aria-label="target met">✓</span>}</span></span>
+          <span class="avw"><Roll class={'av money ' + avCls} value={c.available} /></span>
           <div class={'thin ' + (over ? 'over' : '')}><i style={`width:${over ? 100 : pct}%`} /></div>
+          <span class="meta"><span>{spentLine}</span>{showGroup && <span class="grp">{c.group_name}</span>}</span>
         </div>
-      {view === 'list' && extra.length > 0 && <div class={'head ' + (over ? 'neg' : '')} onClick={onToggle}>{moneyText(extra)}</div>}
+      {p && mode !== 'card' && (p.cash > 0 || p.cards.length > 0) && (
+        <div class="pchips" onClick={e => { if (!e.target.closest('button')) onToggle(); }}>
+          <span class="chipset">
+            {p.cash > 0 && <span class="pchip c"><span aria-hidden="true">💵 </span>Cash <span class="money">{fmt(p.cash)}</span></span>}
+            {p.cards.map(k => <span class="pchip k" key={k.id}><span aria-hidden="true">💳 </span>{k.name} <span class="money">{fmt(k.amount)}</span></span>)}
+          </span>
+          {mode === 'cash' && p.cash > 0 && <button class="primary" disabled={closed} onClick={() => onCoverPart('cash')} aria-label={`Cover ${c.name}'s cash part`}>Cover</button>}
+        </div>
+      )}
+      {p && mode === 'card' && <CardParts data={data} month={month} c={c} p={p} when={when} closed={closed} onCoverPart={onCoverPart} onTile={onTile} onToggle={onToggle} />}
+      {view === 'list' && extra.length > 0 && <div class="head" onClick={onToggle}>{moneyText(extra)}</div>}
       {refill && <div class="catnote later" onClick={onToggle}><span aria-hidden="true">↻</span> <span class="money">{fmt(refill.need)}</span> to put back by {shortDay(refill.by)}</div>}
       {c.note && !open && <div class="note" onClick={onToggle}>{c.note}</div>}
       {open && (inline ? details : <CatSheet c={c} data={data} month={month} onClose={onToggle}>{details}</CatSheet>)}
@@ -757,7 +1127,7 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
           )}
           {diff === 0
             ? <span class="matchok">✓ Matches your bank accounts</span>
-            : <span class="matchoff">{moneyText(diff > 0 ? `${fmt(diff)} more in the bank than budgeted` : `${fmt(-diff)} less in the bank than budgeted`)}: usually overspending on a card, card debt not budgeted yet, or uncategorized money. Money check shows which.</span>}
+            : <span class="matchoff">{moneyText(diff > 0 ? `${fmt(diff)} more in the bank than budgeted` : `${fmt(-diff)} less in the bank than budgeted`)}: usually overspending on a card, card debt not budgeted yet, or uncategorized money. On cards and To check, under Ready to assign, show which.</span>}
           <span class="head">Compare "Your bank accounts" with what your bank's app shows. Overspending isn't taken off the categories here.</span>
           {bank.some(a => a.tips_pending > 0) && <span class="head tipnote">💵 Your bank's app may show <span class="money">{fmt(bank.reduce((s, a) => s + a.tips_pending, 0))}</span> more for now: tips it hasn't posted yet. They're already counted here.</span>}
         </div>
@@ -953,8 +1323,6 @@ function CatSheet({ c, data, month, onClose, children }) {
   ), document.body);
 }
 
-/** $10,000 and up: drawn a little smaller so a category's three amounts never run into each other. */
-const long = cents => Math.abs(cents) >= 1000000;
 
 /**
  * A category's overspending in `month` (this month or later), in parts from its ledger (overspendLedger; in a later month, coverableLedger,
@@ -1233,7 +1601,6 @@ function BudgetSearch({ view, data, q, v, month, rta, openCat, setOpenCat, ui })
       {groups.map(g => (
         <div class="card" key={g.id}>
           <div class="row between grphead"><span class="eyebrow">{g.name}</span><span class="eyebrow money">{fmt(g.rows.reduce((s, r) => s + r.available, 0))} left</span></div>
-          {view === 'list' && <ColHeads />}
           <div class="clist">
             {g.rows.map(c => <CategoryRow key={c.id} view={view} c={c} month={month} open={openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={rta} ui={ui} data={data} />)}
           </div>

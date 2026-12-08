@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.75.2",
+    "date": "2026-12-07",
+    "changes": [
+      "Budget: three tiles under Ready to assign show what needs attention: Cash to cover (overspending paid from cash or debit), On cards (overspending on credit cards, which can wait) and To check. Tap one to see just those categories",
+      "Cash to cover lists every category with cash overspending, most first, each with its own Cover for just the cash part, plus Cover all cash. Card parts stay on the card",
+      "On cards lists each card's part with its own Cover and when it moves to 💳 Card payoff; Card payoff has a Fund button that can take money from any category",
+      "Budget rows show the full category name, \"Spent $X of $Y\", and cash and card amounts on overspent rows; Money check keeps only bookkeeping checks",
+      "Larger tap targets for Cover, Post and Skip; one cash colour in the category sheet"
+    ]
+  },
+  {
     "version": "1.75.1",
     "date": "2026-12-06",
     "changes": [

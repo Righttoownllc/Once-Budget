@@ -88,7 +88,7 @@ test('3. category rows: focusable, Enter/Space open the sheet, a keyboard-only r
 
 test('5. 💳 stays with the payoff category\'s name (no-break space), in every "moves to" sentence', () => {
   const nb = /<span aria-hidden="true">\{(catIcon\(data, payoffCat\)|pIcon)\}\{'\\u00a0'\}<\/span>\}\{payoff(Cat)?\??\.name\}/g;
-  assert.equal((budget.match(nb) || []).length, 3, "Money check's rolling rows, the category sheet's card parts, the left-over note");
+  assert.equal((budget.match(nb) || []).length, 4, "the On cards list's heading and card lines, the category sheet's card parts, the left-over note");
   assert.doesNotMatch(budget, /<span aria-hidden="true">\{(catIcon\(data, payoffCat\)|pIcon)\} <\/span>/, 'no plain space left after the icon');
   const lo = budget.slice(budget.indexOf('function LeftoverNote('), budget.indexOf('function PaidWith('));
   assert.match(lo, /\{pIcon && <span aria-hidden="true">\{pIcon\}\{'\\u00a0'\}<\/span>\}\{payoff\?\.name\}/);

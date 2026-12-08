@@ -79,8 +79,9 @@ test('Sharing names Settings › Sync & server for Pair a phone', () => {
 
 test('large text: Due rows, the Recap bar and a card\'s Ready to pay row wrap', () => {
   const b = read('views/Budget.jsx');
-  assert.equal((b.match(/<div class="due duewrap"/g) || []).length, 3, 'Due, overspent and Money check\'s rolling card debt rows');
-  assert.equal((b.match(/<span class="dueacts">/g) || []).length, 3);
+  // v1.76: overspending moved out of Money check into the status tiles' lists (their own wrapping rows).
+  assert.equal((b.match(/<div class="due duewrap"/g) || []).length, 1, 'Due rows');
+  assert.equal((b.match(/<span class="dueacts">/g) || []).length, 1);
   assert.equal(decl('.due.duewrap', 'flex-wrap'), 'wrap');
   // The name gets ~9em (scaled by the phone's text zoom, which em doesn't follow) before the amount and its
   // buttons move under it, and never less than its longest word: names wrap between words, not mid-word.

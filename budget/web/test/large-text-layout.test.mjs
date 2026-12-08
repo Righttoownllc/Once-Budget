@@ -271,10 +271,11 @@ test('category picker tiles show the whole name (two lines cut long names at lar
 test('Money check toggles are buttons that say whether they\'re open', () => {
   const b = src('views/Budget.jsx');
   assert.doesNotMatch(b, /<div class="warn[^"]*" onClick/, 'no clickable div bars left');
-  for (const st of ['overOpen', 'rollOpen', 'tipsOpen', 'uncatOpen', 'dupOpen'])
+  // v1.76: the overspent and rolling-card toggles left with the overspending (status tiles).
+  for (const st of ['tipsOpen', 'uncatOpen', 'dupOpen'])
     assert.match(b, new RegExp(`<button type="button" class="warn[^"]*" aria-expanded=\\{${st}\\} onClick=\\{\\(\\) => set\\w+\\(o => !o\\)\\}>`), st);
   // The › is decoration: TalkBack reads "Show" / "Fix" with the expanded state.
-  assert.equal((b.match(/<>(Show|Fix)<span aria-hidden="true"> ›<\/span><\/>/g) || []).length, 5);
+  assert.equal((b.match(/<>(Show|Fix)<span aria-hidden="true"> ›<\/span><\/>/g) || []).length, 3);
 });
 
 test('category sheet: focus moves in, Tab stays inside, the page behind is inert, focus goes back on close', () => {
