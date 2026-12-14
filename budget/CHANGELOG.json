@@ -1,5 +1,25 @@
 [
   {
+    "version": "1.75.4",
+    "date": "2026-12-14",
+    "changes": [
+      "Adding or moving money on a past month’s page no longer changes this month’s Ready to assign by more than the amount shown. Each month-end move of card overspending to Card payoff now remembers which card it belongs to, so editing an earlier month can’t shift that debt from one card to another",
+      "A card paid off before the month ended no longer shows as debt to fund after its overspending moves to Card payoff. Card payoff, Ready to pay and Ready to assign now show what is really owed; if you paid a card before a month end, these numbers may change once to the correct ones",
+      "A card purchase from a category that has the money no longer raises Ready to assign in that case"
+    ]
+  },
+  {
+    "version": "1.75.3",
+    "date": "2026-12-14",
+    "changes": [
+      "Accounts: a new \"Payments to fund\" card lists every credit card that doesn't have its minimum payment set aside yet, with the due date, what's ready and what's short. Fund one card or Fund all, and pick where the money comes from",
+      "Cards due within a week are marked \"Due soon\" and late ones \"Overdue\"; a card that can't be funded yet links to the purchases to categorize or the overspending to cover",
+      "💳 Card payoff: \"Take back to Ready to assign\" returns money set aside for card payments, including money from earlier months, and says what it does to each card's Ready to pay. Move… works there too",
+      "Budget: the On cards tile shows card debt waiting to be funded (\"+ $850.00 to fund\"), with \"Fund minimums\" beside \"Fund all\"; the Card payoff row says \"tap to fund\" again",
+      "Funding Card payoff always sets aside exactly the amount shown, even after a card payment larger than what was set aside. Funding and moving money into Card payoff are done on the current month's page"
+    ]
+  },
+  {
     "version": "1.75.2",
     "date": "2026-12-07",
     "changes": [

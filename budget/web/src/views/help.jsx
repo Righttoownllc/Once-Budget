@@ -58,6 +58,12 @@ export const HELP = {
     <p>If it's less than the balance, part of the card is older debt or uncovered spending.</p>
   </> },
 
+  payfund: { title: 'Payments to fund', body: <>
+    <p>Cards whose minimum payment doesn't have money behind it yet this month. Fund puts the money into your card payoff category, from Ready to assign or a category you pick, so the payment is ready when it's due.</p>
+    <p>Money in the payoff category is shared across your cards, every minimum first, in your debt plan's order. So the amount to fund one card can be more than that card is short. If the category is also overspent apart from card debt (cash spending filed there, say), that's filled before any card.</p>
+    <p>The minimum and its due date come from the debt planner and the card's scheduled payment. A card leaves the list once its minimum is ready, or once you've paid at least the minimum this month.</p>
+  </> },
+
   wherewent: { title: 'Where it went', body: <>
     <p>Your spending by category (or group) for the period you pick.</p>
     <p>It counts money spent from categories, less refunds. Card payments and transfers aren't spending, so they're left out. Your card payoff category only counts money actually spent from it.</p>

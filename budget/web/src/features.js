@@ -1,8 +1,8 @@
 // Helpers for the v0.4.0 features. Pure functions over the loaded data.
 import { paydaysBetween, paySchedules } from './paydays.js';
-import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, dataMemo, coverBands, isPartCover } from './budget.js';
+import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, dataMemo, coverBands, isPartCover, rollByKey, deriveRollSplit, rollRecordFits, ROLL_OF } from './budget.js';
 import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db, atomically } from './store.js';
-import { fmt, monthLabel } from './budget.js';
+import { fmt, monthLabel, coverageAll, debtList, safeCents } from './budget.js';
 import { budgetId } from './platform.js';
 /** localStorage key for something that belongs to one budget (account ids, months seen). */
 export const perBudget = k => (budgetId() === 'main' ? k : `${k}.${budgetId()}`);
@@ -68,15 +68,23 @@ export function pace(row, month) {
 }
 
 // ---- 2. Targets ------------------------------------------------------------
-/** Assignments needed to bring every category with a target up to it. */
-export function fillToTargets(data, month) {
+/**
+ * Assignments needed to bring every category with a target up to it: { id, name, add (what it needs),
+ * assigned (its Assigned after: what to write; for the payoff category assignedAfterAdd's, so `add` is
+ * what arrives) }. In a month after `now` the payoff category is left out (payoffFundable: no assignment
+ * there costs this month and that one the same), so the sum of `add` is what Ready to Assign falls by,
+ * this month's too. In a month before `now` it stays in, written as it always was there (its Assigned plus
+ * `add`, not assignedAfterAdd's amount): this month's Ready to Assign then never falls by more than `add`.
+ */
+export function fillToTargets(data, month, now = ym()) {
   const v = monthView(data, month);
   const out = [];
   const payoffId = data.prefs?.payoff_category_id || null;
   for (const g of v.groups) for (const r of g.rows) {
+    if (r.id === payoffId && month > now) continue;
     // Card payoff: at least enough to clear the rolled card debt, target or not.
     const need = r.id === payoffId ? Math.max(goalNeed(r, month), -r.available) : goalNeed(r, month);
-    if (need > 0) out.push({ id: r.id, name: r.name, add: need, assigned: r.assigned + need });
+    if (need > 0) out.push({ id: r.id, name: r.name, add: need, assigned: assignedAfterAdd(data, month, r, need, now) });
   }
   return out;
 }
@@ -580,6 +588,8 @@ export const isClosedDate = (data, date) => isClosedMonth(data, (date || '').sli
 //   key: the part after the prefix is an id ('id'), an account id then ':' and more ('id:rest'), or
 //        two ids joined by ':' ('pair', kept smaller first).
 //   value: 'id' (an id), 'ids' (JSON list of ids), 'catMap' (JSON object keyed by category id),
+//          'catAcctMap' (JSON object keyed by category id, of objects keyed by account id; the key
+//          '=' in those, ROLL_OF in budget.js, is an amount's name, not an id, and stays as it is),
 //          or { fields: [...] } (JSON list of objects with ids in those fields; a field ending in [] is
 //          a list of ids). None of these: the setting holds no ids.
 const LIST = f => ({ fields: f });
@@ -604,6 +614,7 @@ export const PREF_IDS = [
   { prefix: 'csv:', key: 'id:rest' },           // csv:<account>:<file fingerprint>, a file already imported
   { prefix: 'card:', value: 'id' },             // card:<last 4 digits> -> its account
   { prefix: 'rolled:', value: 'catMap' },       // rolled:<month>, what the month-end roll moved per category
+  { prefix: 'rolledby:', value: 'catAcctMap' }, // rolledby:<month>, each card's share of what rolled:<month> moved per category
   { prefix: 'covers:', value: LIST(['to', 'from']) },   // covers:<month>; from may also be 'rta' or 'next'
   { prefix: 'borrow:', value: LIST(['cat']) },  // borrow:<month>
   { prefix: 'notdup:', key: 'pair' },           // notdup:<tx id>:<tx id>, two transactions marked "Not a duplicate"
@@ -628,6 +639,7 @@ export function remapPref(row, map) {
   if (rule.value === 'id') value = value && map(value);
   else if (rule.value === 'ids') value = json(v => (Array.isArray(v) ? v.map(map) : v));
   else if (rule.value === 'catMap') value = json(v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [map(k), x])) : v));
+  else if (rule.value === 'catAcctMap') { const keys = (v, keep) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k === keep ? k : map(k), x])) : v); value = json(v => { const o = keys(v); return o === v ? v : Object.fromEntries(Object.entries(o).map(([k, x]) => [k, keys(x, ROLL_OF)])); }); }
   else if (rule.value?.fields) value = json(v => (Array.isArray(v) ? v.map(x => {
     if (!x || typeof x !== 'object') return x;
     const o = { ...x };
@@ -703,7 +715,20 @@ export function planRoll(data, from, through, payoffId) {
     plan.push({ month: m, moves, total, payoffAssigned: (pay?.assigned || 0) - total });
     // New arrays and objects each month, never changed in place: overspendLedger caches by identity.
     d.months = [...d.months, ...moves.map(x => ({ category_id: x.id, month: m, assigned: x.amount, deleted: 0 })), { category_id: payoffId, month: m, assigned: -total, deleted: 0 }];
+    const had = jsonObject(d.prefs?.[rollKey(m)]) || {};
     d.prefs = { ...d.prefs, [rollKey(m)]: mergeRolled(d.prefs?.[rollKey(m)], moves) };   // as applyRoll records it
+    // Each card's share of what moved, frozen now (rollByKey). A category's first roll that month:
+    // the split history gives once the roll is in (splitAll; deriveRollSplit, as it was always counted).
+    // One that had rolled that month already: this roll adds the card debt it took, on the cards the
+    // ledger has it on (split), to the shares on record; splitAll is for when there's no record yet.
+    // Whether it had rolled is read from 'rolled:<month>' only, never from the shares on record: those
+    // can be left over from a roll undone since (mergeRolledBy). splitOf: the total splitAll divides.
+    const split = deriveRollSplit(d, ym(), { [m]: Object.fromEntries(moves.map(x => [x.id, had[x.id] ? had[x.id] + x.amount : x.amount])) })[m];
+    for (const x of moves) { x.splitAll = split[x.id] || {}; x.split = had[x.id] ? x.byCard : x.splitAll; x.splitOf = had[x.id] ? had[x.id] + x.amount : x.amount; }
+    const by = mergeRolledBy(d.prefs?.[rollByKey(m)], moves, had);
+    const prefs = { ...d.prefs };
+    if (by) prefs[rollByKey(m)] = by; else delete prefs[rollByKey(m)];
+    d.prefs = prefs;
   }
   return { plan, after: d };
 }
@@ -719,13 +744,87 @@ export function mergeRolled(prev, moves) {
   return JSON.stringify(rec);
 }
 
+const jsonObject = v => { try { const o = JSON.parse(v); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; } };
+/**
+ * A month's per-card roll record ('rolledby:<month>', see rollByKey in budget.js) with more moves
+ * added to it. `rolled`: that month's 'rolled:<month>' record as it was before these moves ({ categoryId:
+ * cents }, null when there's none), read with `prev` (applyRoll: in the same transaction). It alone
+ * says whether a category had rolled that month already; the shares on record never do, because a
+ * record can outlive its roll (the backfill writes it outside History, so Undo of a roll made by an
+ * older version leaves it behind).
+ *   - A category `rolled` has, with a record written for that amount (rollRecordFits): a second roll
+ *     of the same month, each move's `split` is added on top (like mergeRolled).
+ *   - Any other category that moves: its shares are `splitAll`, the split of everything rolled out of
+ *     it that month, replacing whatever the record held for it. Only when the plan divided the same
+ *     total as is rolled now (`splitOf`); if the roll changed between plan and write, the category is
+ *     left out, so it's worked out from history (rollSplits) until the backfill records it.
+ *   - A category `rolled` doesn't have (or has at 0) and that doesn't move: dropped, it's left over.
+ * Every category written carries, under '=' (ROLL_OF), what 'rolled:<month>' holds for it once these
+ * moves are in: the reader uses a record only for the total it was written for.
+ * Moves without a split (a plan not made by planRoll) are left out the same way. Returns null when no
+ * move has a split and the record holds nothing these moves or `rolled` make wrong (nothing to write).
+ */
+export function mergeRolledBy(prev, moves, rolled) {
+  const was = jsonObject(prev) || {}, rec = {};
+  const amt = cid => (rolled && Number.isFinite(rolled[cid]) ? rolled[cid] : 0);
+  for (const [cid, by] of Object.entries(was)) if (amt(cid) && rollRecordFits(by, amt(cid))) rec[cid] = by;
+  for (const x of moves) {
+    const had = rec[x.id];
+    delete rec[x.id];
+    if (!x.splitAll) continue;
+    const all = amt(x.id) + x.amount;   // what rolled: holds for it after this roll
+    if (had) { const { [ROLL_OF]: _of, ...sum } = had; for (const [id, c] of Object.entries(x.split || {})) sum[id] = (sum[id] || 0) + c; rec[x.id] = { ...sum, [ROLL_OF]: all }; }
+    else if (x.splitOf === undefined || x.splitOf === all) rec[x.id] = { ...x.splitAll, [ROLL_OF]: all };
+  }
+  // No move has a split: written only to take out shares these moves made wrong, never to start a record.
+  if (!moves.some(x => x.splitAll) && Object.keys(rec).length === Object.keys(was).length) return null;
+  return JSON.stringify(rec);
+}
+
+/**
+ * Freezes the rolls made before 'rolledby:<month>' existed (or by a device on an older version): for
+ * every category in a 'rolled:<month>' record with no per-card record (or one that isn't its split,
+ * rollRecordFits: written for another amount, so left over from another roll of that month, or with
+ * no amount at all), writes the split history gives right now with the amount it's for ('=') (deriveRollSplit, as this month's page counts it), so later edits to past months can't
+ * re-divide it. Until then rollSplits works the same split out on every draw, so no number changes
+ * when this runs. Only for someone who can change everything; nothing to do once every roll has its
+ * record; not in History (nothing a person did). Two devices doing it write the same record from the
+ * same synced data, and the newest write of the key wins as for any setting. Returns the months written.
+ */
+export async function backfillRollSplits(data) {
+  if (!canChangeAll()) return 0;
+  const prefs = data.prefs || {}, todo = {};
+  for (const [k, val] of Object.entries(prefs)) {
+    if (!k.startsWith('rolled:')) continue;
+    const m = k.slice(7), moved = jsonObject(val), rec = jsonObject(prefs[rollByKey(m)]);
+    for (const [cid, all] of Object.entries(moved || {})) if (!rollRecordFits(rec?.[cid], all)) (todo[m] ||= {})[cid] = all;
+  }
+  if (!Object.keys(todo).length) return 0;
+  const split = deriveRollSplit(data, ym(), todo);
+  let n = 0;
+  // One transaction, reading storage as it is this moment: a roll (or its Undo) since `data` was read
+  // is left alone. Outside any batch, so store.js keeps it out of History.
+  await atomically(async () => {
+    const live = async key => { const r = await db.household_prefs.get(key); return r && !r.deleted ? r.value : null; };
+    for (const [m, byCat] of Object.entries(split)) {
+      if (await live(rollKey(m)) !== prefs[rollKey(m)]) continue;
+      const rec = jsonObject(await live(rollByKey(m))) || {};
+      let add = 0;
+      for (const [cid, s] of Object.entries(byCat)) if (!rollRecordFits(rec[cid], todo[m][cid])) { rec[cid] = { ...s, [ROLL_OF]: todo[m][cid] }; add++; }
+      if (add) { await setPref(rollByKey(m), JSON.stringify(rec)); n++; }
+    }
+  });
+  return n;
+}
+
 /**
  * Applies a plan: one history batch per month. Allowed in closed months (it's a system adjustment).
  * Each month is all or nothing: one database transaction (atomically) holds rolled_through, the roll
  * record and every assignment, with their history and outbox rows, so a reload or app kill part way
  * leaves that month either fully rolled or not rolled at all. rolled_through is outside the batch
- * (undoing a roll doesn't make it run again); the roll record (merged with any earlier one for that
- * month, read fresh from the database) is in it, so Undo removes it with the assignments.
+ * (undoing a roll doesn't make it run again); the roll record and each card's share of it (rollByKey),
+ * both merged with any earlier one for that month, read fresh from the database, are in it, so Undo
+ * removes them with the assignments.
  */
 export async function applyRoll(plan, payoffId, payoffName) {
   for (const p of plan) {
@@ -736,6 +835,10 @@ export async function applyRoll(plan, payoffId, payoffName) {
         const prev = await db.household_prefs.get(rollKey(p.month));
         // What left each category, for the ledger and card coverage.
         await setPref(rollKey(p.month), mergeRolled(prev && !prev.deleted ? prev.value : null, p.moves));
+        // Whether a category had rolled this month is what `prev` says, read just above in this transaction.
+        const prevBy = await db.household_prefs.get(rollByKey(p.month));
+        const by = mergeRolledBy(prevBy && !prevBy.deleted ? prevBy.value : null, p.moves, prev && !prev.deleted ? jsonObject(prev.value) : null);
+        if (by) await setPref(rollByKey(p.month), by);
         for (const x of p.moves) await assign(x.id, p.month, x.assigned + x.amount);
         await assign(payoffId, p.month, p.payoffAssigned);
       } finally { endBatch(); }
@@ -762,6 +865,8 @@ export function autoRoll(data) {
 }
 async function runAutoRoll(data) {
   if (!canChangeAll()) return { rolled: 0, after: data };
+  // Rolls recorded before each card's share was kept get it now (also with rolling switched off since).
+  await backfillRollSplits(data).catch(() => {});
   const s = rollSettings(data);
   if (!s.on) return { rolled: 0, after: data };
   const payoff = data.categories.find(c => c.id === s.payoff && !c.deleted);
@@ -1052,14 +1157,20 @@ async function coverWrite(data, month, ids, src, amount, caps, card = null) {
     const early = caps ? 0 : rollsBefore(data, month, r.id, null, r.available).total;
     const take = Math.min(left, -r.available, caps ? caps[r.id] ?? 0 : -r.available - early);
     if (take <= 0) continue;
-    await A(r.id, month, r.assigned + take);
+    // On another month's page the payoff category isn't funded (payoffFundable; no screen offers it).
+    if (r.id === rollSettings(data).payoff && !payoffFundable(month)) continue;
+    // The payoff category, after a card payment this month that went beyond what was set aside: part
+    // of anything assigned to it only re-labels that payment (nothing visible changes, Ready to Assign
+    // neither), so that part is assigned on top and the cover counts in full (assignedAfterAdd).
+    const assignedAfter = assignedAfterAdd(data, month, r, take);
+    await A(r.id, month, assignedAfter);
     // A part cover (caps, or a capped whole cover) is marked so the ledger knows what it paid: the cash
     // part, one card's part (card = its account id), or what's coverable here ('here'); with the
     // category's assigned right after it, so lowering the assignment later takes it back (overspendLedger).
     // An ordinary cover (no part) gets assignedAfter too, so its note goes when the assignment is
     // lowered by hand (coverNotes); the ledger, older versions' included, reads it only with a part.
     const part = caps ? (card ? 'card' : 'cash') : early > 0 ? 'here' : null;
-    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}) } : {}), assignedAfter: r.assigned + take });
+    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}) } : {}), assignedAfter });
     left -= take;
   }
   const used = amount - left;
@@ -1455,6 +1566,329 @@ export function statusTiles(data, month, mc = moneyCheck(data, month)) {
     cashCats, cardCats, payoffDebt: mc.payoffDebt, check, when: cardRollWhen(data, month),
   };
 }
+
+// ---- Card payments: minimums to fund, and money set aside in the payoff category ------------------
+// Everything here is worked out by simulation on a changed copy of the data (withAssign), with the same
+// math the screens use (monthView, coverageAll), so what a button says is what its write then does.
+// Nothing is written and no new prefs are read.
+
+/** The payoff category's row in `month` (monthView), or null without one. */
+function payoffRowOf(data, month) {
+  const id = rollSettings(data).payoff;
+  return id ? monthView(data, month).groups.flatMap(g => g.rows).find(r => r.id === id) || null : null;
+}
+/** `data` with `delta` more (or, negative, less) assigned to the payoff category in `month`. */
+function withPayoffDelta(data, month, delta) {
+  if (!delta) return data;
+  const id = rollSettings(data).payoff;
+  const now = data.months.filter(b => b.category_id === id && b.month === month && !b.deleted).reduce((t, b) => t + safeCents(b.assigned), 0);
+  return withAssign(data, id, month, now + delta);
+}
+
+/**
+ * What to add to the payoff category's Assigned in `month` so that `x` more counts there: its Available
+ * rises by exactly x, and Ready to Assign falls by exactly x. Almost always x itself. After a card payment
+ * in `month` that went beyond what was set aside, that payment came out of Ready to Assign, and the math
+ * (payoffHeld) counts money assigned in the same month as used by it first: that part of an assignment
+ * changes nothing anyone sees (not the category's Available, not Ready to Assign, not a card's Ready to
+ * pay), so it's assigned on top. Found against the data as it is (the smallest assignment whose Available
+ * rises by x), not by assuming where the unseen part lies: it's at the front normally, but behind the
+ * hole a negative assignment in `month` leaves. Every write INTO the payoff category that names an amount
+ * goes through this (assignedAfterAdd), so the amount the screen states is the amount that moves.
+ * That holds as seen from `month`. Which payments count as beyond what was set aside depends on the month
+ * looked from (payoffHeld counts the capped part of a card's held debt in the month being viewed), so
+ * it's used on this month's page only (payoffFundable): written on another month's page, later or earlier,
+ * it would cost this month more than the amount named.
+ */
+export function payoffAssignFor(data, month, x) {
+  if (!(x > 0)) return 0;
+  const row = payoffRowOf(data, month);
+  if (!row || !(row.paid_down > 0)) return x;
+  const rise = y => payoffRowOf(withPayoffDelta(data, month, y), month).available - row.available;
+  if (rise(x) >= x) return x;
+  // rise(y) never falls, and grows by 0 or 1 per cent, staying at most paid_down behind y.
+  let lo = x, hi = x + row.paid_down;
+  for (let i = 0; i < 40 && rise(hi) < x; i++) { lo = hi; hi += Math.max(row.paid_down, x); }
+  while (hi - lo > 1) { const mid = lo + Math.floor((hi - lo) / 2); if (rise(mid) >= x) hi = mid; else lo = mid; }
+  return hi;
+}
+/**
+ * Whether money can be put INTO the payoff category on `month`'s page (Add, Move… in, Fund, Fill to
+ * targets): on this month's (`now`) only. On another month's page, later or earlier, no assignment costs
+ * that month and this one the same amount (see payoffAssignFor), so those actions aren't offered there: the
+ * page points to this month's instead. (A typed Assigned is still written as typed, and Fill to targets on
+ * an earlier month's page still includes the category, written literally: see fillToTargets.)
+ */
+export const payoffFundable = (month, now = ym()) => month === now;
+/**
+ * A category's Assigned in `month` after `cents` more is added to it for real: for the payoff category,
+ * payoffAssignFor's amount (on this month's page; on another month's, where adding to it isn't offered, just `cents`).
+ */
+export function assignedAfterAdd(data, month, row, cents, now = ym()) {
+  return row.assigned + (row.id === rollSettings(data).payoff && payoffFundable(month, now) ? payoffAssignFor(data, month, cents) : cents);
+}
+
+/**
+ * Money that can be assigned to the payoff category in `month` without changing anything anyone sees
+ * (see payoffAssignFor): the most that does. Every cent after it counts. 0 most of the time, and 0 when
+ * the unseen part isn't at the front (a negative assignment in `month`).
+ */
+export function payoffAbsorb(data, month) {
+  const row = payoffRowOf(data, month);
+  if (!row || !(row.paid_down > 0)) return 0;
+  return payoffAssignFor(data, month, 1) - 1;
+}
+
+/**
+ * The payoff category's Assigned in `month`, split as `month`'s page shows it: { assigned, matched,
+ * counts }. matched is the part of a positive Assigned that only matches card payments beyond what was set
+ * aside (payoffAssignFor's unseen part: on that page it's in Assigned and nowhere else); counts is the
+ * rest, which is in the category's Available. Payments use what's assigned first, so lowering Assigned
+ * takes from counts first: Zero gives back exactly counts, and with counts 0 lowering it changes nothing
+ * on that page. Another month's page can split the same Assigned differently (payoffHeld counts the capped
+ * part of held debt in the month viewed), and this month's Ready to Assign always carries a later month's
+ * Assigned in full.
+ */
+export function payoffMatched(data, month) {
+  const row = payoffRowOf(data, month);
+  if (!row || !(row.assigned > 0)) return { assigned: row ? row.assigned : 0, matched: 0, counts: 0 };
+  const counts = Math.max(0, Math.min(row.assigned, row.available - payoffRowOf(withPayoffDelta(data, month, -row.assigned), month).available));
+  return { assigned: row.assigned, matched: row.assigned - counts, counts };
+}
+
+const fundMemo = new WeakMap();
+/**
+ * Card payments that don't have their minimum behind them yet (Accounts' "Payments to fund"), for
+ * `month` (this month) as of `t0`. A card is listed when it has debt, a minimum (the debt plan's:
+ * entered, or estimated), less paid to it in `month` than that minimum, and Ready to pay below
+ * target = min(minimum - paid this month, debt).
+ * { payoff (the payoff category, or null), noPayoff, absorb (payoffAbsorb), fundAll, lines }, each line:
+ *   id, name, min, minSet (false: estimated), debt, ready, paid (payments to it in `month`), target,
+ *   short (target - ready), due (its next scheduled payment's date, or null), overdue (that date has
+ *   passed), soon (due within 7 days), days (until due),
+ *   fund: the smallest amount to fund into the payoff category after which this card is no longer short,
+ *     or as near as funding gets it (0: funding can't help), to the cent, found by bisection over a
+ *     simulation (Ready to pay never falls as funding rises), because money in the payoff category is
+ *     shared minimums-first across every card: it can be more than `short`;
+ *   first: where the part of `fund` beyond this card's own share goes: { other (to the category's
+ *     shortfall that is no card's debt: cash spending filed there, or a negative assignment; it's filled
+ *     before any card), cards (to other cards' Ready to pay) };
+ *   left: what stays short however much is funded (its debt isn't held in the payoff category), with
+ *     uncat (its uncategorized purchases: { n, amount }) and overspent (cents of it in overspent
+ *     categories) saying where that debt is.
+ * fundAll: the smallest amount after which every line is as funded as funding gets it. Every line's fund
+ * is at most fundAll, and fundAll at most the category's debt.
+ * To fund x: assign payoffAssignFor(data, month, x) more to the payoff category (= absorb + x but for a
+ * negative assignment in `month`); the Cover sheet's writes do (coverWrite).
+ * Cached per data, month and day; treat it as read-only.
+ */
+export function paymentsToFund(data, month, t0 = today()) {
+  const memo = dataMemo(fundMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs, data.scheduled]);
+  const key = month + '|' + t0;
+  let r = memo.get(key);
+  if (!r) memo.set(key, r = computePaymentsToFund(data, month, t0));
+  return r;
+}
+function computePaymentsToFund(data, month, t0) {
+  const s = rollSettings(data);
+  const payoff = s.payoff ? data.categories.find(c => c.id === s.payoff && !c.deleted) || null : null;
+  const cov = coverageAll(data, month);
+  const plan = Object.fromEntries(debtList(data).map(d => [d.id, d]));
+  const lines = [];
+  for (const a of data.accounts) {
+    if (a.type !== 'credit' || !a.on_budget || a.closed || a.deleted) continue;
+    const c = cov[a.id], d = plan[a.id];
+    if (!c || !d || !(c.debt > 0) || !(d.min > 0)) continue;
+    let paid = 0, n = 0, amount = 0;
+    for (const t of data.txs) {
+      if (t.account_id !== a.id || t.deleted) continue;
+      if (t.transfer_id && t.amount > 0 && t.date.slice(0, 7) === month) paid += t.amount;
+      if (!t.transfer_id && !t.category_id && t.amount < 0) { n++; amount -= t.amount; }
+    }
+    if (paid >= d.min) continue;
+    const target = Math.min(d.min - paid, c.debt);
+    if (c.ready >= target) continue;
+    const next = (data.scheduled || []).filter(x => !x.deleted && x.transfer_to === a.id && x.next_date).map(x => x.next_date).sort()[0] || null;
+    const days = next ? daysFrom(t0, next) : null;
+    lines.push({
+      id: a.id, name: a.name, min: d.min, minSet: d.minSet, debt: c.debt, ready: c.ready, paid, target, short: target - c.ready,
+      due: next, days, overdue: next !== null && days < 0, soon: next !== null && days >= 0 && days <= 7,
+      fund: 0, first: { other: 0, cards: 0 }, left: target - c.ready, uncat: { n, amount }, overspent: c.overspent || 0,
+    });
+  }
+  // Overdue first, then by due date (cards with none last), then by name.
+  lines.sort((x, y) => (x.due || '9999').localeCompare(y.due || '9999') || x.name.localeCompare(y.name));
+  const out = { payoff, noPayoff: !payoff, absorb: 0, fundAll: 0, lines };
+  const row = payoff ? payoffRowOf(data, month) : null;
+  const deficit = row && row.available < 0 ? -row.available : 0;
+  if (!lines.length || !deficit) return out;
+  out.absorb = payoffAbsorb(data, month);
+  // The simulation runs on what's assigned (y more in the payoff category); an amount to fund is what
+  // that does to the category's Available (the part of y that counts: payoffAssignFor's other direction).
+  const sims = new Map();
+  const sim = y => {
+    let r = sims.get(y);
+    if (!r) { const d = withPayoffDelta(data, month, y); sims.set(y, r = { cov: coverageAll(d, month), counts: payoffRowOf(d, month).available - row.available }); }
+    return r;
+  };
+  const readyAt = (y, id) => sim(y).cov[id]?.ready || 0;
+  // The most funding can do: the payoff category brought to $0.00 (more than that sets nothing more aside).
+  const top = payoffAssignFor(data, month, deficit);
+  const best = {};
+  for (const l of lines) { best[l.id] = Math.min(l.target, Math.max(l.ready, readyAt(top, l.id))); l.left = l.target - best[l.id]; }
+  // The smallest assignment with every card in `ls` at its best, by bisection: a card's Ready to pay
+  // never falls as more is assigned, 0 isn't enough (each of `ls` is below its best) and `top` is. The
+  // last cent of the smallest one raised a Ready to pay, so it counts, and what counts of it is the
+  // smallest amount to fund.
+  const solve = ls => {
+    const ok = y => ls.every(l => readyAt(y, l.id) >= best[l.id]);
+    let lo = 0, hi = top;
+    while (hi - lo > 1) { const mid = lo + Math.floor((hi - lo) / 2); if (ok(mid)) hi = mid; else lo = mid; }
+    return hi;
+  };
+  const can = lines.filter(l => best[l.id] > l.ready);
+  const cards = data.accounts.filter(a => a.type === 'credit');
+  for (const l of can) {
+    const y = solve([l]);
+    l.fund = sim(y).counts;
+    // Where the rest of it goes: other cards' Ready to pay, or (what's left) the category's own shortfall.
+    let others = 0;
+    for (const a of cards) if (a.id !== l.id) others += Math.max(0, readyAt(y, a.id) - (cov[a.id]?.ready || 0));
+    l.first = { cards: others, other: Math.max(0, l.fund - (readyAt(y, l.id) - l.ready) - others) };
+  }
+  out.fundAll = can.length === 1 ? can[0].fund : can.length ? sim(solve(can)).counts : 0;
+  return out;
+}
+
+/**
+ * Money set aside in the payoff category in `month`: what's been assigned or covered into it and not
+ * used by card payments yet. { total, funded, spare, cards: [{ id, name, amount, ready }] }: funded = what
+ * the cards' Ready to pay takes from it (coverageAll's fromPayoff, per card), spare = its Available above
+ * $0.00. total is what can be taken back to Ready to Assign (or moved to another category).
+ */
+export function payoffSetAside(data, month) {
+  const row = payoffRowOf(data, month);
+  const out = { total: 0, funded: 0, spare: 0, cards: [] };
+  if (!row) return out;
+  const cov = coverageAll(data, month);
+  for (const a of data.accounts) {
+    const c = cov[a.id];
+    if (a.type !== 'credit' || !(c?.fromPayoff > 0)) continue;
+    out.cards.push({ id: a.id, name: a.name, amount: c.fromPayoff, ready: c.ready });
+    out.funded += c.fromPayoff;
+  }
+  out.spare = Math.max(0, row.available);
+  out.total = out.funded + out.spare;
+  return out;
+}
+
+/**
+ * The most, up to `cap`, that lowering the payoff category's Assigned in an earlier `month` gives back in
+ * full: Ready to Assign rises by exactly that much on that month's page and on this month's (`now`), and
+ * this month's set-aside money falls by it. Money set aside then and used by a payment in a month between
+ * doesn't come back (lowering that assignment only turns the payment into one beyond what was set aside),
+ * so it's found by simulation: the first cents come back in full, and past the last one that does, none.
+ */
+function payoffStillThere(data, month, cap, now) {
+  if (!(cap > 0)) return 0;
+  const r0 = monthView(data, month).ready_to_assign, n0 = monthView(data, now).ready_to_assign, s0 = payoffSetAside(data, now).total;
+  const ok = x => {
+    const d = withPayoffDelta(data, month, -x);
+    return monthView(d, month).ready_to_assign - r0 === x && monthView(d, now).ready_to_assign - n0 === x && s0 - payoffSetAside(d, now).total === x;
+  };
+  if (ok(cap)) return cap;
+  if (!ok(1)) return 0;
+  let lo = 1, hi = cap;
+  while (hi - lo > 1) { const mid = lo + Math.floor((hi - lo) / 2); if (ok(mid)) lo = mid; else hi = mid; }
+  return lo;
+}
+
+/**
+ * How much of the payoff category's set-aside money can be taken out (back to Ready to Assign, or moved
+ * to another category) on `month`'s page: { total (payoffSetAside's), here, earlier, at }.
+ * This month (`now`) it's all of it. In a later month it's only what was assigned to the category
+ * in that month itself: taking more would leave a negative assignment there, and this month would still
+ * show that money behind the cards while its Ready to Assign rose (the same money shown twice). The rest
+ * (earlier = total - here) sits in an earlier month: `at` is the page to take it back on (the nearest
+ * earlier month that has some of its own, else this month); null when there's none.
+ * In an earlier month it's what is still set aside now: at most that page's amount and this month's, and
+ * no more than comes back in full (payoffStillThere). total - here of that page's money has been used by a
+ * payment or taken back since (earlier is 0, at null: this month's page shows what's set aside now).
+ */
+export function payoffTakeable(data, month, now = ym()) {
+  const total = payoffSetAside(data, month).total;
+  if (month === now) return { total, here: total, earlier: 0, at: null };
+  if (month < now) return { total, here: payoffStillThere(data, month, Math.min(total, payoffSetAside(data, now).total), now), earlier: 0, at: null };
+  const own = m => Math.max(0, payoffRowOf(data, m)?.assigned || 0);
+  const here = Math.min(total, own(month));
+  let at = null;
+  if (total > here) { at = addMonths(month, -1); while (at > now && !(Math.min(payoffSetAside(data, at).total, own(at)) > 0)) at = addMonths(at, -1); }
+  return { total, here, earlier: total - here, at };
+}
+
+/**
+ * What changing the payoff category's money in `month` by `delta` does, by simulation: delta > 0 funds
+ * that much more (payoffAssignFor's assignment, as a Fund writes), delta < 0 takes that much back to
+ * Ready to Assign (at most payoffTakeable's `here`: all that's set aside, in a month after `now` what
+ * was assigned in that month, in a month before it what's still set aside now). { delta (as applied),
+ * assigned (the category's Assigned in `month` after it: what to write), at, rta, rtaAfter, cards: [{ id,
+ * name, before, after }] } with the cards whose Ready to pay changes, in account order. rta, rtaAfter and
+ * the cards are `at`'s: `month`'s own, or for an earlier month this month's (`now`), which is what the
+ * change does to the budget as it stands.
+ */
+export function payoffShift(data, month, delta, now = ym()) {
+  const row = payoffRowOf(data, month);
+  const at = month < now ? now : month;
+  const v = monthView(data, at);
+  if (!row) return { delta: 0, assigned: 0, at, rta: v.ready_to_assign, rtaAfter: v.ready_to_assign, cards: [] };
+  if (delta < 0) delta = -Math.min(-delta, payoffTakeable(data, month, now).here) || 0;
+  const extra = delta > 0 ? payoffAssignFor(data, month, delta) : delta;
+  const after = withPayoffDelta(data, month, extra);
+  const c0 = coverageAll(data, at), c1 = coverageAll(after, at);
+  const cards = [];
+  for (const a of data.accounts) {
+    if (a.type !== 'credit') continue;
+    const before = c0[a.id]?.ready || 0, then = c1[a.id]?.ready || 0;
+    if (before !== then) cards.push({ id: a.id, name: a.name, before, after: then });
+  }
+  return { delta, assigned: row.assigned + extra, at, rta: v.ready_to_assign, rtaAfter: monthView(after, at).ready_to_assign, cards };
+}
+
+/** payoffShift's cards as a sentence: "Visa Demo's Ready to pay drops to $160.00; Store card's to $0.00." ('' when none changes). */
+export function payoffShiftLine(sh) {
+  if (!sh.cards.length) return '';
+  const word = sh.delta < 0 ? 'drops' : 'rises';
+  return sh.cards.map((c, i) => (i ? `${c.name}'s to ${fmt(c.after)}` : `${c.name}'s Ready to pay ${word} to ${fmt(c.after)}`)).join('; ') + '.';
+}
+
+/** The Fund sheet's line for funding `amount` toward these cards' minimums: whose minimum it is, and what it does to Ready to pay. */
+export function fundNote(data, month, amount, names) {
+  const who = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `For ${who}'s minimum payment${names.length === 1 ? '' : 's'}. ${payoffShiftLine(payoffShift(data, month, amount))}`.trim();
+}
+
+/**
+ * Takes `amount` of the payoff category's set-aside money back to Ready to Assign: a lower assignment in
+ * `month`, one history batch (Undo puts it back). At most payoffTakeable's `here` (in a month after `now`,
+ * only what was assigned in that month; in a month before it, only what's still set aside now). Returns
+ * the amount taken.
+ */
+export async function takeBackFromPayoff(data, month, amount, now = ym()) {
+  if (isClosedMonth(data, month)) throw new Error(`${monthLabel(month)} is closed`);
+  const row = payoffRowOf(data, month);
+  const sh = payoffShift(data, month, -Math.max(0, amount), now);
+  if (!row || !(sh.delta < 0)) return 0;
+  beginBatch(`Took ${fmt(-sh.delta)} back from ${row.name} to Ready to assign`);
+  try { await assign(row.id, month, sh.assigned); } finally { endBatch(); }
+  return -sh.delta;
+}
+
+// A one-shot request for the Budget tab to open on one of its status tiles' lists (from another screen).
+let wantTile = null;
+/** Opens the Budget tab's list for a status tile ('cash', 'card' or 'check'): call it, then go to #/budget. */
+export const goTile = k => { wantTile = k; try { dispatchEvent(new CustomEvent('budget:gotile', { detail: k })); } catch {} };
+/** The tile asked for by goTile, once (null when none). */
+export const takeTile = () => { const k = wantTile; wantTile = null; return k; };
 
 /** Clears the part of a "take from next month" that no longer covers anything. */
 export async function clearStaleBorrow(sb, data) {

@@ -6,7 +6,7 @@ import { Embedded, useUI } from '../main.jsx';
 import { fmt, ym, addMonths, monthLabel, dayLabel, monthView, coverageAll } from '../budget.js';
 import { netWorthSeries, dueScheduled, postScheduled } from '../features.js';
 import { canChangeAll } from '../store.js';
-import { Accounts } from './Accounts.jsx';
+import { Accounts, PaymentsToFund } from './Accounts.jsx';
 import { Reports } from './Reports.jsx';
 import { Grid } from './Grid.jsx';
 import { Roll } from './Roll.jsx';
@@ -30,7 +30,7 @@ export const WIDGETS = {
   due: { title: 'Due soon', hint: 'Scheduled bills to post' },
   forecast: { title: 'Payday forecast', hint: 'Will each account make it to payday?' },
   debt: { title: 'Debt payoff', hint: 'Debt-free date and what you owe' },
-  cardpay: { title: 'Ready to pay', hint: 'What you can pay on each card' },
+  cardpay: { title: 'Ready to pay', hint: 'What you can pay on each card, and payments to fund' },
   reports: { title: 'Reports', hint: 'Spending, income vs spending, PDF reports' },
   table: { title: 'Budget table', hint: 'Categories across months', wide: true },
 };
@@ -42,11 +42,12 @@ export const PRESETS = {
 
 /** body: the Budget tab's normal content (the "budget" widget). detail: render function for a category id. */
 export function Dashboard({ data, month, body, detail, onLayout }) {
-  const render = x => {
+  // Payments to fund is shown once: in the Ready to pay widget when that one is on the board, else in Accounts.
+  const render = (x, list = []) => {
     switch (x.type) {
       case 'budget': return body;
       case 'detail': return detail();
-      case 'accounts': return <Embedded.Provider value={true}><Accounts data={data} /></Embedded.Provider>;
+      case 'accounts': return <Embedded.Provider value={true}><Accounts data={data} noFund={list.some(y => y.type === 'cardpay')} /></Embedded.Provider>;
       case 'reports': return <Embedded.Provider value={true}><Reports data={data} /></Embedded.Provider>;
       case 'table': return <Embedded.Provider value={true}><Grid data={data} /></Embedded.Provider>;
       case 'networth': return <NetWorth data={data} />;
@@ -104,11 +105,16 @@ function Due({ data }) {
 function CardPay({ data, month }) {
   const all = coverageAll(data, month);
   const cards = data.accounts.filter(a => a.type === 'credit' && !a.closed && all[a.id]?.debt > 0);
+  // Payments to fund (this month's minimums without money behind them) first, as on the Accounts tab
+  // (with this widget on the board, the Accounts widget leaves it to this one).
   return (
+    <>
+    <PaymentsToFund data={data} />
     <div class="card">
       <span class="eyebrow">Ready to pay</span>
       {cards.map(a => <a href={'#/accounts/' + a.id} class="row between" style="text-decoration:none;color:inherit"><span>{a.name}</span><span><Roll class="money pos" value={all[a.id].ready} /> <span class="head">of <span class="money">{fmt(all[a.id].debt)}</span></span></span></a>)}
       {!cards.length && <span class="head">No card balances to pay.</span>}
     </div>
+    </>
   );
 }

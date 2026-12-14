@@ -203,7 +203,8 @@ test('the tiles show the sums; Money check keeps only the bookkeeping', async ()
   const d = await setup();
   await show(d);
   assert.match(text(tile('Cash to cover')), /^Cash to cover ?\$103\.25$/);
-  assert.match(text(tile('On cards')), /^On cards ?\$173\.50$/);
+  // Card payoff's $30.00 of card debt to fund is on the tile's second line, not in its figure.
+  assert.match(text(tile('On cards')), /^On cards ?\$173\.50 ?\+ \$30\.00 to fund$/);
   assert.match(text(tile('To check')), /^To check ?2$/);
   for (const k of ['Cash to cover', 'On cards', 'To check']) assert.equal(tile(k).attributes['aria-pressed'], 'false');
   const mc = find(n => hasCls(n, 'mcheck'), 'Money check');
@@ -284,9 +285,11 @@ test('Fund opens the Cover sheet for Card payoff; Cover all cash covers the 4 ca
   await show(d);
   await click(tile('On cards'));
   assert.match(screenText(), /Already in Card payoff.*-\$30\.00/);
-  await click(button('Fund Card payoff'));
-  assert.match(sheetText(), /Cover \$30\.00 overspent/);
-  assert.match(sheetText(), /Card payoff is overspent/);
+  assert.doesNotMatch(screenText(), /Fund minimums/, 'no card is short of its minimum here');
+  await click(button('Fund all of Card payoff'));
+  assert.match(sheetText(), /Fund card debt/);
+  assert.match(sheetText(), /Card payoff holds \$30\.00 of card debt/);
+  assert.doesNotMatch(sheetText(), /overspent/, 'card debt to fund is not overspending');
   assert.match(sheetText(), /Emergency fund/, 'any category can pay for it, not only Ready to assign');
   await click(button('Cancel', doc.body));
   assert.equal(sheetText(), '');

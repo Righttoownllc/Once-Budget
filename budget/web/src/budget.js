@@ -199,26 +199,16 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
   // later purchases pays the held debt, and those purchases stay Ready to pay.
   const byCard = {};
   for (const t of txs) if (cards.has(t.account_id) && t.date.slice(0, 7) <= month) (byCard[t.account_id] ||= []).push(t);
-  const bal = {}, uncat = {}, inMonth = {};
+  const bal = {}, uncat = {};
   for (const [id, list] of Object.entries(byCard)) for (const t of list) {
-    const m = t.date.slice(0, 7);
     bal[id] = (bal[id] || 0) + safeCents(t.amount);
-    if (t.transfer_id || t.amount >= 0 || !t.category_id || t.category_id === payoff) { if (!t.transfer_id && t.amount < 0 && !t.category_id) uncat[id] = (uncat[id] || 0) - t.amount; continue; }
-    if (rolled[m]?.[t.category_id]) (((inMonth[m] ||= {})[t.category_id] ||= {})[id] = (inMonth[m][t.category_id][id] || 0) - t.amount);
+    if (!t.transfer_id && t.amount < 0 && !t.category_id) uncat[id] = (uncat[id] || 0) - t.amount;
   }
-  // Rolled overspending lands on each card at the end of its month, split by that month's purchases.
-  // Card debt carried from an earlier month that was left unrolled (Settings' "Not now") and moved
-  // by this roll lands on the card it's on (categoryHistory's rollOlder), not on this month's cards.
+  // Rolled overspending lands on each card at the end of its month: each card's share as the roll
+  // recorded it ('rolledby:M'), or worked out from history for a roll with no record (rollSplits).
   const rollAt = {};
-  for (const [m, moved] of Object.entries(rolled)) for (const [cid, all] of Object.entries(moved)) {
-    const older = all > 0 ? rollOlderOf({ accounts, txs, prefs, months }, m, cid) : null;
-    let amt = all;
-    for (const [id, x] of Object.entries(older || {})) if (cards.has(id)) { ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + x); amt -= x; }
-    const by = inMonth[m]?.[cid] || {};
-    const ids = Object.keys(by), tot = ids.reduce((s, id) => s + by[id], 0);
-    if (!tot || amt <= 0) continue;
-    let rest = amt;
-    ids.forEach((id, i) => { const share = i === ids.length - 1 ? rest : Math.round(amt * by[id] / tot); ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + share); rest -= share; });
+  for (const [m, byCat] of Object.entries(rollSplits({ accounts, txs, prefs, months }, month))) for (const split of Object.values(byCat)) {
+    for (const [id, x] of Object.entries(split)) if (cards.has(id) && Number.isFinite(x)) ((rollAt[id] ||= {})[m] = (rollAt[id][m] || 0) + x);
   }
   // Each overspent category's card share, per card (rolled amounts are already left out).
   const splits = [];
@@ -228,7 +218,14 @@ export function payoffHeld({ accounts, txs, prefs, months = [] }, month, availBy
     const list = (byCard[id] || []).slice().sort((a, b) => a.date.localeCompare(b.date) || (a.created_at || 0) - (b.created_at || 0));
     const ends = Object.keys(rollAt[id] || {}).sort();
     let held = 0, other = 0, put = 0, e = 0;
-    const roll = upTo => { while (e < ends.length && ends[e] < upTo) { const a = rollAt[id][ends[e++]]; held += a; other = Math.max(0, other - a); put += a; } };
+    // A roll turns category debt into held debt. What payments made before it had already paid of that
+    // category debt isn't owed any more: only the part still owed becomes held, and the rest counts as
+    // held debt paid down in the roll's month (the month it came into the payoff category).
+    const roll = upTo => { while (e < ends.length && ends[e] < upTo) {
+      const m = ends[e++], a = rollAt[id][m], h = a > 0 ? Math.min(a, other) : a;
+      held += h; other = Math.max(0, other - h); put += a;
+      if (a > h) paidIn[m] = (paidIn[m] || 0) + a - h;
+    } };
     for (const t of list) {
       roll(t.date.slice(0, 7));
       if (t.amount < 0) {
@@ -500,6 +497,107 @@ function rollOlderOf(data, month, catId) {
   const h = categoryHistory(data, catId);
   const i = h.ms.indexOf(month);
   return i < 0 ? null : h.st[i].rollOlder;
+}
+
+// --- which card each rolled dollar belongs to --------------------------------------
+/**
+ * household_prefs 'rolledby:<month>': { categoryId: { cardAccountId: cents, '=': cents } }, each card's
+ * share of what 'rolled:<month>' moved out of a category, and under '=' (ROLL_OF, never an account id)
+ * the 'rolled:<month>' amount those shares were written for. A category nothing is on any card for is
+ * { '=': amount }.
+ */
+export const rollByKey = month => 'rolledby:' + month;
+export const ROLL_OF = '=';
+/** A category's card shares from 'rolledby:<month>', without the total they were written for: { cardAccountId: cents }. */
+export const rollShares = split => { const { [ROLL_OF]: _of, ...by } = split || {}; return by; };
+const jsonObj = v => { try { const o = JSON.parse(v); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; } };
+/**
+ * Whether a category's record in 'rolledby:<month>' is the split of `all`, what 'rolled:<month>'
+ * says moved out of it: it was written for exactly that amount ('=' equals `all`), every share is a
+ * number, and together they're no more than what moved (between 0 and `all`, whichever sign `all`
+ * has; a roll of 0 or less has nothing on any card). Less is fine: the split leaves out what no card
+ * purchase explains, down to no share at all. Another '=' (or none) means the record belongs to
+ * another roll of that month (one undone since, whose record was written outside History by the
+ * backfill; a roll made since by a device on a version that doesn't write shares; one a merge
+ * changed), so it's not used: rollSplits works the split out instead and backfillRollSplits
+ * (features.js) writes it again.
+ */
+export function rollRecordFits(split, all) {
+  if (!split || typeof split !== 'object' || Array.isArray(split) || !Number.isFinite(all) || split[ROLL_OF] !== all) return false;
+  let sum = 0;
+  for (const [id, x] of Object.entries(split)) { if (id === ROLL_OF) continue; if (!Number.isFinite(x)) return false; sum += x; }
+  return all > 0 ? sum >= 0 && sum <= all : sum <= 0 && sum >= all;
+}
+/**
+ * Each card's share of rolled overspending, worked out from history as it is now: for `rolled`
+ * ({ month: { categoryId: cents } }), { month: { categoryId: { cardId: cents } } }. Card debt carried
+ * from an earlier month that was left unrolled (Settings' "Not now") and moved by this roll is on the
+ * card it's on (categoryHistory's rollOlder); the rest is split by that month's card purchases in the
+ * category, the last card taking the rounding. What no card purchase explains is left out. `view`: the
+ * month page it's worked out for, which only decides which card is last (cards in the order of their
+ * first transaction dated up to `view`).
+ * This moves when a past month is edited, so a roll keeps its own copy (rollByKey) and this is only
+ * for rolls that have none yet: rollSplits reads, planRoll and backfillRollSplits (features.js) write.
+ */
+export function deriveRollSplit(data, view, rolled) {
+  const payoff = data.prefs?.payoff_category_id;
+  const cards = new Set(data.accounts.filter(a => a.type === 'credit' && a.on_budget).map(a => a.id));
+  const order = {}, inMonth = {};
+  for (const t of data.txs) {
+    if (!cards.has(t.account_id)) continue;
+    const m = t.date.slice(0, 7);
+    if (m <= view) order[t.account_id] = 1;
+    if (t.transfer_id || t.amount >= 0 || !t.category_id || t.category_id === payoff || !rolled[m]?.[t.category_id]) continue;
+    const by = ((inMonth[m] ||= {})[t.category_id] ||= {});
+    by[t.account_id] = (by[t.account_id] || 0) - t.amount;
+  }
+  const out = {};
+  for (const [m, moved] of Object.entries(rolled)) for (const [cid, all] of Object.entries(moved)) {
+    const split = ((out[m] ||= {})[cid] = {});
+    const older = all > 0 ? rollOlderOf(data, m, cid) : null;
+    let amt = all;
+    for (const [id, x] of Object.entries(older || {})) if (cards.has(id)) { split[id] = (split[id] || 0) + x; amt -= x; }
+    const by = inMonth[m]?.[cid] || {};
+    const ids = [...Object.keys(order).filter(id => id in by), ...Object.keys(by).filter(id => !(id in order))];
+    const tot = ids.reduce((s, id) => s + by[id], 0);
+    if (!tot || amt <= 0) continue;
+    let rest = amt;
+    ids.forEach((id, i) => { const share = i === ids.length - 1 ? rest : Math.round(amt * by[id] / tot); split[id] = (split[id] || 0) + share; rest -= share; });
+  }
+  return out;
+}
+const splitMemo = new WeakMap();
+/**
+ * Each card's share of every roll recorded through `month`: { rollMonth: { categoryId: { cardId:
+ * cents } } }. The one place that answers it (payoffHeld, and through it monthView and coverageAll):
+ * a category's own record in 'rolledby:<rollMonth>' when it has one that fits what rolled
+ * (rollRecordFits), so editing a past month can't move rolled debt from one card to another; for a
+ * roll with no record (made by an older version, not yet filled in by backfillRollSplits) or one that
+ * doesn't fit, deriveRollSplit as before. Only categories 'rolled:<rollMonth>' has are read: a record
+ * left behind by a roll undone since counts for nothing. Card shares only: the record's '=' (the
+ * total it was written for) is checked here and never handed on. A record may name a card that's gone
+ * or off budget now: readers skip ids they don't know. Cached per data and month; read-only.
+ */
+export function rollSplits(data, month) {
+  const prefs = data.prefs || EMPTY;
+  const memo = dataMemo(splitMemo, [data.txs, data.months || NONE, data.accounts, prefs]);
+  let out = memo.get(month);
+  if (out) return out;
+  out = {};
+  const derive = {};
+  for (const [k, val] of Object.entries(prefs)) {
+    if (!k.startsWith('rolled:') || k.slice(7) > month) continue;
+    const m = k.slice(7), moved = jsonObj(val);
+    if (!moved) continue;
+    const rec = jsonObj(prefs[rollByKey(m)]);
+    for (const [cid, all] of Object.entries(moved)) {
+      const split = rec?.[cid];
+      if (rollRecordFits(split, all)) (out[m] ||= {})[cid] = rollShares(split); else (derive[m] ||= {})[cid] = all;
+    }
+  }
+  if (Object.keys(derive).length) for (const [m, byCat] of Object.entries(deriveRollSplit(data, month, derive))) Object.assign((out[m] ||= {}), byCat);
+  memo.set(month, out);
+  return out;
 }
 
 /** overspendLedger without the pieces: { card, cash, byCard, byAcct }. */

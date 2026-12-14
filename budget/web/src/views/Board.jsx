@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
  * widgets: { type: { title, hint, fullHeight? } }
  * presets: { key: { name, build: cols => [item(type, width), ...] } }
  * defaultPreset: cls => preset key, for a size class ('desk' | 'fold')
- * render: item => the card for one widget
+ * render: (item, list) => the card for one widget (list: every widget on the board now)
  */
 export function useWidth() {
   const [w, setW] = useState(innerWidth);
@@ -97,7 +97,7 @@ export function Board({ storageKey, widgets, presets, defaultPreset, render, onL
                 </span>
               </div>
             )}
-            <div class="wbody">{render(x)}</div>
+            <div class="wbody">{render(x, list)}</div>
           </section>
         ))}
         {!list.length && <div class="card head">{emptyHint}</div>}

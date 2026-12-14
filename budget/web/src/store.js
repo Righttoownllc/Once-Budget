@@ -133,7 +133,9 @@ export function labelFor(tbl, row, before) {
   }
 }
 // Bookkeeping the app writes for itself (badges earned) isn't something you'd want Undo to reverse.
-const quiet = (tbl, row) => tbl === 'household_prefs' && /^(badges?|capture|cards):/.test(row.id || '');
+// Nor is a roll's per-card record written by itself (features.js backfillRollSplits: worked out from
+// the budget, nothing a person did); written with a roll, inside its batch, it's undone with the roll.
+const quiet = (tbl, row) => tbl === 'household_prefs' && (/^(badges?|capture|cards):/.test(row.id || '') || (!batchId && (row.id || '').startsWith('rolledby:')));
 async function record(tbl, before, after) {
   if (quiet(tbl, after)) return;
   const label = batchLabel ? (batchCount++ === 0 ? batchLabel : null) : labelFor(tbl, after, before);

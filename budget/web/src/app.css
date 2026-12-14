@@ -1186,7 +1186,7 @@ button.who { padding: 0; min-height: 0; border: 0; cursor: pointer; }
    the same). The icon is inline, so it sits on the name's first line; its small drop centres it on that
    line exactly as the old flex row did (the emoji's box is taller than the text's). */
 .catdetail-head { display: flow-root; }
-.sheet.catdetail:focus { outline: none; }   /* focus starts on the sheet itself (useSheetFocus); no ring round it */
+.sheet.catdetail:focus, .sheet.takeback:focus, .sheet.movesheet:focus { outline: none; }   /* focus starts on the sheet itself (useSheetFocus); no ring round it */
 .catdetail-head > button { float: right; min-height: 48px; margin: -4px 0 -4px 8px; }
 /* With large text Close is a little taller than a line of the name, which kept line 2 beside it (wrapping
    early); its space ends a little sooner as the text zoom (--tz) grows, so line 2 gets the whole width
@@ -1557,6 +1557,57 @@ body.modal-open .fbar { display: none; }   /* it's in <body>, outside the page t
 .txrow.chkrow > .money { margin-left: auto; }
 button.chkbtn { min-height: 44px; padding: 4px 10px; flex: none; }
 .mcheck .txrow { flex-wrap: wrap; }
+
+/* ---- Card payments: Payments to fund (Accounts), set aside / Take back (the payoff category's sheet) ----
+   Rows wrap the way .kline does: the words get ~11em (times the text zoom --tz, which em doesn't follow)
+   and the button goes under them, right-aligned, when there isn't room. Every button and link is 44px+. */
+.card.ptf { box-shadow: inset 4px 0 0 var(--loan); }
+.card.ptf:focus, .card.ptfdone:focus { outline: none; } .card.ptf:focus-visible, .card.ptfdone:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
+.row.ptfhead { flex-wrap: wrap; row-gap: 6px; }
+.row.ptfhead > .eyebrow { min-width: 0; overflow-wrap: break-word; }
+.row.ptfhead > button { flex: none; margin-left: auto; min-height: 44px; max-width: 100%; white-space: normal; }
+.ptfline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ptfline > .col { flex: 1 1 calc(11em * var(--tz, 1)); min-width: 0; gap: 2px; overflow-wrap: break-word; }
+.ptfline .t { font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ptfline .sub { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.ptfline .sub b { color: var(--ink); white-space: nowrap; }
+.ptfline .ptfdue.soon { color: var(--warn-ink); font-weight: 700; }
+.ptfline .ptfdue.late { color: var(--neg); font-weight: 700; }
+.ptfline > button { flex: none; margin-left: auto; min-height: 44px; min-width: 76px; max-width: 100%; white-space: normal; }
+.ptf a.link { display: inline-block; padding: 12px 2px; color: var(--pos-ink); font-weight: 600; font-size: 13.5px; line-height: 1.5; text-decoration: none; align-self: flex-start; max-width: 100%; }
+.ptf .ptfnote { font-size: 13px; line-height: 1.45; } .ptf .ptfnote a.link { display: inline; padding: 0; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; position: relative; }
+.ptf .ptfnote a.link::before { content: ''; position: absolute; inset: -13px -4px; }
+.card.ptfdone { background: var(--pos-bg); color: var(--pos-ink); font-size: 14px; font-weight: 600; display: block; }
+/* The On cards tile's second line: card debt to fund in the payoff category. */
+.stile .ts { font-size: 12.5px; font-weight: 600; line-height: 1.25; color: #c4b5fd; overflow-wrap: break-word; max-width: 100%; }
+/* The payoff line's two buttons (Fund minimums, Fund all), and its "minimums are short" line. */
+.kline > .kbtns { flex: 0 1 auto; margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; }
+.kline > .kbtns > button { min-height: 44px; min-width: 76px; max-width: 100%; white-space: normal; }
+.kline .sub.minshort { color: var(--warn-ink); } .kline .sub.minshort b { font-weight: 700; }
+.crow .meta .tapcue { font-weight: 600; color: var(--credit-ink); }
+/* The payoff category's sheet: what's set aside there, and Take back. */
+.setaside { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border-radius: 12px; background: var(--credit-bg); }
+.setaside > .col { flex: 1 1 calc(10em * var(--tz, 1)); min-width: 0; gap: 1px; overflow-wrap: break-word; }
+.setaside .sub { font-size: 12.5px; color: var(--muted); line-height: 1.35; }
+.setaside > button.outline { flex: none; margin-left: auto; min-height: 44px; max-width: 100%; white-space: normal; background: none; border: 1.5px solid var(--credit); color: var(--credit-ink); font-weight: 700; }
+/* A later month: what was set aside earlier is taken back on that month's page (a link, 44px to tap). */
+.setaside > .aside-earlier { flex: 1 1 100%; }
+.aside-earlier .catlink { position: relative; font-size: inherit; text-align: left; }
+.aside-earlier .catlink::before { content: ''; position: absolute; inset: -13px -4px; }
+/* Under the payoff category's Assigned box: the part of Assigned that only matches payments already made. */
+.matchednote { margin-top: 4px; line-height: 1.45; overflow-wrap: break-word; }
+/* "Fund card debt on December's page ›": on another month's page (later or earlier), in place of Add, Fund and Move… in. */
+.fundptr { line-height: 1.45; overflow-wrap: break-word; }
+.fundptr .catlink, .catlink.fundptr { position: relative; font-size: inherit; text-align: left; }
+.fundptr .catlink::before, .catlink.fundptr::before { content: ''; position: absolute; inset: -13px -4px; }
+.kline .catlink.fundptr { align-self: flex-start; margin-top: 4px; font-size: 13.5px; }
+.kline .sub.minleft .catlink { position: relative; white-space: nowrap; font-size: inherit; }
+.kline .sub.minleft .catlink::before { content: ''; position: absolute; inset: -15px -4px; }
+.sheet.takeback .tbhead { flex-wrap: wrap; } .sheet.takeback .ttl { font-size: 17px; flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; }
+.sheet.takeback .tbhead > button { flex: none; margin-left: auto; }
+.sheet.takeback button { min-height: 44px; }
+.sheet.takeback .tbeffect { font-size: 13.5px; line-height: 1.45; }
+.coversheet .fundnote { color: var(--ink); }
 
 /* ---- First run (views/Onboarding.jsx; design: Issues/mockups/onboarding) ------------------------------
    All colours from the theme's variables, so Light, Dark and AMOLED follow. Sizes come from the content

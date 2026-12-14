@@ -11,6 +11,7 @@
 //               when the phone changed or deleted them last (planMerge).
 import { db, TABLES, setMeta, now, sync, resetSyncBackoff, uuid, syncState } from './store.js';
 import { remapPref } from './features.js';
+import { rollRecordFits, ROLL_OF } from './budget.js';
 import { apiFetch, callNative, hasServerBudgets, currentServerBudget, pinServerBudget, pinnedServerBudget, clearServerBudgetPin, isLocal, setPendingAction, budgetId, pairServer, serverBudgets } from './platform.js';
 import { ask, tell } from './dialog.js';
 import { BOUND_META, MOVED_META, pinMismatchText, mainMovedText } from './binding.js';
@@ -206,6 +207,7 @@ function addAssignments(phoneRows, serverRows) {
  * Merging into another budget, a setting both have that records money per month (it goes with the
  * assignments added above): the server's row with the phone's added, or null to keep the server's.
  *   rolled:M         what the month-end roll moved out of each category: summed per category.
+ *                    (rolledby:M, each card's share of it, is summed with it: addRolledBy.)
  *   covers:M, borrow:M  logs of covers and of money taken from next month: both kept, one list.
  *   rolled_through   the earlier of the two months, so the roll looks again at the months only one side
  *                    had rolled: on the merged budget it moves only card overspending still left there
@@ -232,6 +234,62 @@ function addPref(p, s) {
     return { ...s, value: JSON.stringify([...a, ...b]) };
   }
   return null;
+}
+
+/**
+ * Merging into another budget, each card's share of the month-end rolls ('rolledby:M', which goes with
+ * 'rolled:M' as addPref sums it): for every month both budgets rolled, the row to send up (or none), with each
+ * category's shares summed per card. A category keeps a record only when every side that rolled it has
+ * one for it; otherwise it's left out, so its split is worked out from the merged history (rollSplits
+ * in budget.js) until the next backfill records it, instead of a record that covers one side's part
+ * only. "Has one" is a record written for exactly what that side rolled (its '=', rollRecordFits in
+ * budget.js): shares left over from a roll undone since don't count, and a sum that doesn't fit the
+ * summed roll isn't sent. The merged '=' is the two sides' added, which is the merged 'rolled:M' amount.
+ * Months only one budget rolled follow the ordinary rule (the phone's row goes up when the server has
+ * none), with two exceptions. A record of the phone's for a month the phone has no roll for is left
+ * over, never sent. And a record the server holds for a month it has no roll for is left over too (no
+ * record at all): the phone's roll of that month takes its place with the phone's own record, those
+ * of its categories that fit, so the server's old shares are never read for the phone's roll.
+ * map: re-points the phone's ids. Returns [[key, row or null]].
+ */
+function addRolledBy(phonePrefs, serverPrefs, map) {
+  const obj = v => { try { const o = JSON.parse(v || 'null'); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; } };
+  const liveBy = rows => new Map(rows.filter(r => !r.deleted).map(r => [r.id, r]));
+  const mine = liveBy(phonePrefs.map(r => remapPref(r, map))), theirs = liveBy(serverPrefs);
+  const out = [];
+  for (const k of mine.keys()) if (k.startsWith('rolledby:') && !mine.has('rolled:' + k.slice(9))) out.push([k, null]);
+  const has = (by, cid, rolled) => rollRecordFits(by[cid], rolled[cid]);
+  for (const [k, p] of mine) {
+    if (!k.startsWith('rolled:')) continue;
+    const key = 'rolledby:' + k.slice(7);
+    const sRow = theirs.get(key), pRow = mine.get(key);
+    const sBy = obj(sRow?.value) || {}, pBy = obj(pRow?.value) || {};
+    const b = obj(p.value);
+    if (!theirs.has(k)) {
+      // Only the phone rolled this month. A record the server still holds for it is left over.
+      if (!sRow || !b) continue;
+      const own = {};
+      for (const cid of Object.keys(b)) if (has(pBy, cid, b)) own[cid] = pBy[cid];
+      const value = JSON.stringify(own);
+      if (sRow.value !== value) out.push([key, { ...sRow, id: key, value, deleted: 0 }]);
+      continue;
+    }
+    const a = obj(theirs.get(k).value);
+    if (!a || !b || !Object.keys(b).length) continue;   // as addPref: the server's record stays as it is
+    const rec = {};
+    for (const cid of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if ((cid in a && !has(sBy, cid, a)) || (cid in b && !has(pBy, cid, b))) continue;
+      const sum = {};
+      for (const by of [cid in a ? sBy[cid] : null, cid in b ? pBy[cid] : null]) for (const [id, x] of Object.entries(by || {})) if (id !== ROLL_OF) sum[id] = cents(sum[id]) + cents(x);
+      sum[ROLL_OF] = cents(a[cid]) + cents(b[cid]);   // each side's '=' is its own rolled amount (has): their sum
+      if (!rollRecordFits(sum, sum[ROLL_OF])) continue;   // e.g. one side's amount below 0
+      rec[cid] = sum;
+    }
+    const value = JSON.stringify(rec);
+    // null: nothing goes up for this key (the server's row is right as it is, or neither side's is wanted).
+    out.push([key, (sRow ? sRow.value !== value : Object.keys(rec).length) ? { ...(sRow || pRow), id: key, value, deleted: 0 } : null]);
+  }
+  return out;
 }
 
 /**
@@ -328,6 +386,7 @@ export function planMerge(phone, server) {
     if (up && (!had || at(p) > at(had))) settings.set(p.id, p);
     else if (!sameOrigin && !p.deleted && s && !s.deleted) { const sum = addPref(p, had || s); if (sum) settings.set(p.id, sum); }
   }
+  if (!sameOrigin) for (const [k, row] of addRolledBy(phone.household_prefs || [], server.household_prefs || [], anyId)) { if (row) settings.set(k, row); else settings.delete(k); }
   out.household_prefs = [...settings.values()];
   const n = o => Object.keys(o).length;
   return { rows: out, matched: { groups: n(groupMap) + shared.groups, categories: n(catMap) + shared.categories, accounts: n(acctMap) + shared.accounts } };

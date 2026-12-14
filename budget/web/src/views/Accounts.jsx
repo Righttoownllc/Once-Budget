@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { Shell, useUI, nav } from '../main.jsx';
-import { balances, fmt, parseMoney, readMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView, overspendLedger } from '../budget.js';
+import { balances, fmt, parseMoney, readMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView, overspendLedger, monthLabel } from '../budget.js';
 import { put, remove, restore, haptic, beginBatch, endBatch, canChangeAll } from '../store.js';
 import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
 import { pop } from '../fun.js';
-import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment } from '../features.js';
+import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth } from '../features.js';
+import { CoverSheet } from './Cover.jsx';
 import { SearchResults } from './Search.jsx';
 import { CsvImport } from './CsvImport.jsx';
 import { Help } from './Info.jsx';
@@ -24,7 +25,7 @@ const isLiability = t => t === 'credit' || t === 'loan';
 // Each account type's colour (a stripe on the account list): cash teal, cards purple, loans amber.
 const acctTone = t => (t === 'credit' ? 'tone-credit' : t === 'loan' ? 'tone-loan' : 'tone-cash');
 
-export function Accounts({ data }) {
+export function Accounts({ data, noFund = false }) {
   const ui = useUI();
   // '#/accounts?add=1' (Quick add with no accounts yet) opens straight onto the new account form.
   const wantsAdd = () => /^#\/accounts\?(.*&)?add=1\b/.test(location.hash);
@@ -74,6 +75,8 @@ export function Accounts({ data }) {
   return (
     <Shell route="accounts" top={top}>
       <div class="search"><input type="search" placeholder="Search payee, memo, amount…" value={q} onInput={e => setQ(e.target.value)} /></div>
+      {/* noFund: the wide layout's Ready to pay widget is on the board and shows it (once, not twice). */}
+      {!q.trim() && !noFund && <PaymentsToFund data={data} />}
       {!q.trim() && <ReadyToPay data={data} cards={cards.concat(loans)} />}
       {q.trim() ? <SearchResults data={data} q={q} /> : (
         <>
@@ -87,6 +90,85 @@ export function Accounts({ data }) {
         </>
       )}
     </Shell>
+  );
+}
+
+const shortDay = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/**
+ * "Payments to fund": the cards whose minimum payment doesn't have money behind it yet this month
+ * (paymentsToFund), above Ready to pay, shown only while there are any. Each line says the minimum, when
+ * it's due (the card's next scheduled payment), what's ready and what's short; Fund puts the money into
+ * the payoff category from a source picked in the Fund sheet (the Cover sheet, limited to that amount).
+ * The amounts come from a simulation of the payoff category's share-out (minimums first across every
+ * card), so they can be more than one card's own shortfall. A card whose debt isn't held in the payoff
+ * category gets a pointer to where it is instead. People who can't change the budget see the lines
+ * without buttons; in a closed month the buttons are disabled and a line says why (its assignments are
+ * locked, so the Fund sheet would only refuse). Also drawn in the wide layout's "Ready to pay" widget
+ * (then the Accounts widget beside it leaves it out: Accounts' noFund).
+ */
+export function PaymentsToFund({ data }) {
+  const ui = useUI();
+  const month = ym();
+  const P = paymentsToFund(data, month);
+  const [fund, setFund] = useState(null);     // 'all' or a card's id: the Fund sheet is open for it
+  const [done, setDone] = useState(false);    // something was funded from here: say so once the list is empty
+  const opener = useRef(null), box = useRef(null);
+  const can = canChangeAll();
+  const closed = isClosedMonth(data, month);
+  const pName = P.payoff?.name || 'your payoff category';
+  const open = (e, what) => { if (closed) return; opener.current = e.currentTarget; setFund(what); };
+  // What the open sheet funds, from the data as it is now: after a source that only had part of it, the
+  // sheet stays open for the rest (never the first amount again).
+  const fundable = P.lines.filter(l => l.fund > 0);
+  const forLines = fund === 'all' ? fundable : fundable.filter(l => l.id === fund);
+  const limit = !fund ? 0 : fund === 'all' ? P.fundAll : forLines[0]?.fund || 0;
+  useEffect(() => { if (fund && !limit) close(); }, [fund, limit]);
+  // Back to the button that opened the sheet, or (it went with its line) to the card or the "funded" line.
+  const closedAt = useRef(0);
+  const close = () => { setFund(null); closedAt.current = Date.now(); setTimeout(() => { const b = opener.current; (b && b.isConnected ? b : box.current)?.focus?.({ preventScroll: true }); }, 80); };
+  // The funded line can leave a moment after the sheet closes (when the data comes back), taking the
+  // button that had focus with it: then focus goes to the card, not to nowhere.
+  useEffect(() => {
+    const b = opener.current;
+    if (!closedAt.current || fund || !b || b.isConnected) return;
+    const at = document.activeElement;
+    if (Date.now() - closedAt.current < 4000 && (!at || at === b || at === document.body)) box.current?.focus?.({ preventScroll: true });
+    closedAt.current = 0;
+  });
+  const sheet = limit > 0 && P.payoff && <CoverSheet data={data} month={month} ids={[P.payoff.id]} limit={limit} note={fundNote(data, month, limit, forLines.map(l => l.name))} ui={ui} onDone={() => setDone(true)} onClose={close} />;
+  if (!P.lines.length) return done ? <div class="card ptfdone" role="status" tabIndex={-1} ref={box}><span aria-hidden="true">✓ </span>Every card's minimum payment has money behind it.</div> : null;
+  return (
+    <div class="card ptf" tabIndex={-1} ref={box} role="group" aria-label="Payments to fund">
+      <div class="row between ptfhead">
+        <span class="eyebrow">Payments to fund <Help k="payfund" /></span>
+        {can && fundable.length > 1 && <button class="primary" disabled={closed} onClick={e => open(e, 'all')}>Fund all · <span class="money">{fmt(P.fundAll)}</span></button>}
+      </div>
+      {P.noPayoff && <span class="head ptfnote">There's no payoff category yet, so there's nowhere to set money aside for card payments. <a class="link" href="#/more/rules">Set one up in Settings › Budget rules<span aria-hidden="true">{'\u00a0'}›</span></a></span>}
+      {closed && can && fundable.length > 0 && <span class="head ptfnote">🔒 <b>{monthLabel(month)} is closed.</b> Assignments are locked. Reopen under Settings › Budget rules if you need to change it.</span>}
+      {P.lines.map(l => (
+        <div class="ptfline" key={l.id}>
+          <span class="col">
+            <span class="t">{l.name}{l.overdue ? <span class="pill late">Overdue</span> : l.soon ? <span class="pill amber">Due soon</span> : null}</span>
+            <span class="sub">
+              minimum <span class="money">{fmt(l.min)}</span>{!l.minSet && ' (estimated)'}
+              {l.due && <> · <span class={'ptfdue' + (l.overdue ? ' late' : l.soon ? ' soon' : '')}>{l.overdue ? 'was due' : 'due'} {shortDay(l.due)}</span></>}
+              {l.paid > 0 && <> · <span class="money">{fmt(l.paid)}</span> paid this month</>}
+              {' · '}<span class="money">{fmt(l.ready)}</span> ready · <b><span class="money">{fmt(l.short)}</span> short</b>
+            </span>
+            {can && l.fund > l.short && <span class="sub">Funding it takes <span class="money">{fmt(l.fund)}</span>: {l.first.other > 0
+              ? <>{pName} is <span class="money">{fmt(l.first.other)}</span> overspent apart from its card debt, and that's filled first{l.first.cards > 0 ? ", then other cards' minimums" : ''}.</>
+              : <>{pName} pays other cards' minimums first.</>}</span>}
+            {!l.minSet && <a class="link" href="#/debt">Enter the real minimum<span aria-hidden="true">{'\u00a0'}›</span></a>}
+            {l.left > 0 && !P.noPayoff && (l.uncat.n > 0 || l.overspent > 0) && <span class="sub"><span class="money">{fmt(l.left)}</span> of it can't be funded in {pName} yet: that debt isn't there.</span>}
+            {l.left > 0 && l.uncat.n > 0 && <a class="link" href={'#/accounts/' + l.id}>{l.uncat.n} uncategorized purchase{l.uncat.n === 1 ? '' : 's'}<span aria-hidden="true">{'\u00a0'}›</span></a>}
+            {l.left > 0 && l.overspent > 0 && <a class="link" href="#/budget" onClick={() => goTile('card')}>Cover overspending<span aria-hidden="true">{'\u00a0'}›</span></a>}
+          </span>
+          {can && l.fund > 0 && <button class="primary" disabled={closed} onClick={e => open(e, l.id)} aria-label={`Fund ${fmt(l.fund)} for ${l.name}`}>Fund <span class="money">{fmt(l.fund)}</span></button>}
+        </div>
+      ))}
+      {sheet}
+    </div>
   );
 }
 
