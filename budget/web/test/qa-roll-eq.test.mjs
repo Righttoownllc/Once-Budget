@@ -14,6 +14,11 @@ const st = globalThis.setTimeout; globalThis.setTimeout = (...a) => { const t = 
 const store = await import('../src/store.js');
 const B = await import('../src/budget.js');
 const F = await import('../src/features.js');
+// QA-E2's budgets roll as v1.75.4 and earlier did (qa-oldroll.mjs: the whole card part, split as history gives it): such rolls are
+// on record in real budgets and must keep reading as they did. A roll made now leaves what a payment has paid in its
+// category and records the cards that still owe what moved, so its record is no longer history's split when a card was
+// paid before it (paid-overspend.test.mjs).
+const FOLD = (await import('./qa-oldroll.mjs')).withOldRoll(B, F);
 const C = await import('../src/connect.js');
 const { gen, strip, consolidate, asg, assignCat, rng } = await import('./qa-rollgen.mjs');
 const { db } = store;
@@ -89,7 +94,7 @@ test('QA-E2. 2,000 generated budgets: records == derivation on every page for bu
   const bad = []; const c = { n: 0, plain: 0, plainDiff: 0, exc: 0, excDiff: 0, noEqDiff: 0, adds: 0, addMore: 0, addLess: 0, addExact: 0, edits: 0, shareMoved: 0, derivedMoved: 0 };
   const diffSeeds = [];
   for (let s = FROM; s < FROM + COUNT; s++) {
-    const { d, info } = gen(s, B, F);
+    const { d, info } = gen(s, B, FOLD);
     c.n++;
     const r = rng(s * 31 + 7), int = (a, b) => a + Math.floor(r() * (b - a + 1));
     const bare = strip(d);
@@ -186,9 +191,11 @@ test('QA-E3 (M3, own construction). joining a budget that holds a left-over roll
     // No record: the split is worked out from the merged history (as v1.75.3 always did), where the server's own $20.00 of
     // Fuel on Visa Demo that month counts too: $75.03 / $25.22 instead of the phone's $70.00 / $30.25. Ready to assign is the same.
     assert.ok(seen(m) === seen(strip(m)), `phone record ${pRec}: pages differ from the derivation`);
-    // Ready to assign then is the derivation's (what v1.75.3 shows for the same join), $5,994.97, not the record's $6,000.00:
-    // the derivation gives Store card $25.22 of the roll though it owes $30.25 of Fuel, and counts the other $5.03 as paid.
-    assert.ok(rta(m) === 599497 && rta(clean) === 600000, `phone record ${pRec}: Ready to assign ${rta(m)} / ${rta(clean)}`);
+    // Ready to assign is $6,000.00 either way: no card was paid, so nothing has left it. (Through v1.75.4 the derivation
+    // showed $5,994.97: it puts $75.03 of the roll on Visa Demo, whose $90.00 of Fuel also carries the $20.00 still
+    // overspent, $95.03 against a $90.00 balance, and payoffHeld's final cap took the $5.03 over out of Ready to assign as
+    // if it had been paid. That cap is gone: Visa Demo now shows $75.03 held and $14.97 overspent, its whole $90.00.)
+    assert.ok(rta(m) === 600000 && rta(clean) === 600000, `phone record ${pRec}: Ready to assign ${rta(m)} / ${rta(clean)}`);
     assert.ok(JSON.stringify(B.rollSplits(m, M)[P1].Sfuel) === JSON.stringify({ Svisa: 7503, Sshop: 2522 }), JSON.stringify(B.rollSplits(m, M)[P1]));
   }
   // A left-over the server DELETED (a tombstone): the ordinary rule, the phone's row goes up.
@@ -250,7 +257,8 @@ test('QA-E6 (declared residual). a month only the phone rolled, the server holdi
   const clean = joined(srv(), exported(pb)).data;
   for (const rec of badRecs) {
     const m = joined(srv(), exported({ ...pb, prefs: { ...pb.prefs, ['rolledby:' + P1]: JSON.stringify(rec) } })).data;
-    assert.ok(seen(m) === seen(strip(m)) && rta(m) === 599497, `${JSON.stringify(rec)}: the pages read it (Ready to assign ${rta(m)})`);
+    // (Ready to assign: $6,000.00, where v1.75.4's final cap made the derived split show $5,994.97: see QA-E3.)
+    assert.ok(seen(m) === seen(strip(m)) && rta(m) === 600000, `${JSON.stringify(rec)}: the pages read it (Ready to assign ${rta(m)})`);
     // through the store: the backfill repairs it once
     for (const t of [...store.TABLES, 'history', 'outbox']) await db[t].clear();
     const T = { accounts: 'accounts', groups: 'category_groups', categories: 'categories', months: 'budget_months', txs: 'transactions' };
@@ -260,7 +268,7 @@ test('QA-E6 (declared residual). a month only the phone rolled, the server holdi
     assert.ok(await F.backfillRollSplits(d) === 1, 'the backfill wrote');
     d = await B.loadAll();
     // The backfill freezes the derivation of the merged history ($75.03 / $25.22), not the phone's own split ($70.00 / $30.25).
-    assert.ok((r => r.Svisa === 7503 && r.Sshop === 2522 && r['='] === 10025 && Object.keys(r).length === 3)(J(d.prefs['rolledby:' + P1]).Sfuel) && rta(d) === 599497, `${JSON.stringify(rec)}: repaired to ${d.prefs['rolledby:' + P1]}`);
+    assert.ok((r => r.Svisa === 7503 && r.Sshop === 2522 && r['='] === 10025 && Object.keys(r).length === 3)(J(d.prefs['rolledby:' + P1]).Sfuel) && rta(d) === 600000, `${JSON.stringify(rec)}: repaired to ${d.prefs['rolledby:' + P1]}`);
     assert.ok(await F.backfillRollSplits(d) === 0 && (await db.history.count()) === 0);
   }
 });

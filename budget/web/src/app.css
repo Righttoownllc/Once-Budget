@@ -1592,14 +1592,13 @@ button.chkbtn { min-height: 44px; padding: 4px 10px; flex: none; }
 .setaside > button.outline { flex: none; margin-left: auto; min-height: 44px; max-width: 100%; white-space: normal; background: none; border: 1.5px solid var(--credit); color: var(--credit-ink); font-weight: 700; }
 /* A later month: what was set aside earlier is taken back on that month's page (a link, 44px to tap). */
 .setaside > .aside-earlier { flex: 1 1 100%; }
-.aside-earlier .catlink { position: relative; font-size: inherit; text-align: left; }
-.aside-earlier .catlink::before { content: ''; position: absolute; inset: -13px -4px; }
+/* The link itself is the 44px box: padding and a floor, never a fixed height, so at large text it wraps inside the sheet and only grows taller. */
+.aside-earlier .catlink { display: inline-block; box-sizing: border-box; min-height: 44px; max-width: 100%; padding: 13px 0; vertical-align: middle; font-size: inherit; text-align: left; white-space: normal; overflow-wrap: break-word; }
 /* Under the payoff category's Assigned box: the part of Assigned that only matches payments already made. */
 .matchednote { margin-top: 4px; line-height: 1.45; overflow-wrap: break-word; }
 /* "Fund card debt on December's page ›": on another month's page (later or earlier), in place of Add, Fund and Move… in. */
 .fundptr { line-height: 1.45; overflow-wrap: break-word; }
-.fundptr .catlink, .catlink.fundptr { position: relative; font-size: inherit; text-align: left; }
-.fundptr .catlink::before, .catlink.fundptr::before { content: ''; position: absolute; inset: -13px -4px; }
+.fundptr .catlink, .catlink.fundptr { display: inline-block; box-sizing: border-box; min-height: 44px; max-width: 100%; padding: 12px 0; vertical-align: middle; font-size: inherit; text-align: left; white-space: normal; overflow-wrap: break-word; }
 .kline .catlink.fundptr { align-self: flex-start; margin-top: 4px; font-size: 13.5px; }
 .kline .sub.minleft .catlink { position: relative; white-space: nowrap; font-size: inherit; }
 .kline .sub.minleft .catlink::before { content: ''; position: absolute; inset: -15px -4px; }

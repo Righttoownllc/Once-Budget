@@ -6,6 +6,11 @@
 // raised Ready to assign and left Card payoff short.
 // Now the roll adds to held debt only what the card still owes of it; the rest counts as held debt paid
 // down in the roll's month (so, like any payment, it uses money set aside in Card payoff up to that month).
+// Since the payment-attribution change (payment-attribution.test.mjs) the walk goes purchase by purchase: a payment pays
+// the card's category purchases oldest first, then held debt, and a roll turns the category's still unpaid purchases
+// on the card into held debt; what payments had paid of them is the part "paid before the roll". The cap at the
+// card's balance, which the paragraphs above mention, is gone from Ready to assign altogether. The walk restated
+// below is that one, and the generated-budget tests say what holds now (each says what it said before).
 // Compared against the real 1.75.3 sources (git archive 1df7a3c, skipped where that commit isn't there).
 // Fictional data only. Run from budget/web:  node --test test/paid-before-roll.test.mjs   (about 10 s)
 import 'fake-indexeddb/auto';
@@ -22,7 +27,11 @@ globalThis.__APP_VERSION__ = 'test'; globalThis.__CHANGELOG__ = [];
 const si = globalThis.setInterval; globalThis.setInterval = (...a) => { const t = si(...a); t.unref?.(); return t; };
 const st = globalThis.setTimeout; globalThis.setTimeout = (...a) => { const t = st(...a); t.unref?.(); return t; };
 const B = await import('../src/budget.js');
+// The rolls here are made as v1.75.4 and earlier made them (qa-oldroll.mjs: the whole card part rolls, also what a
+// payment had paid by month end): such rolls are on record in real budgets and must keep reading as they did. What a
+// roll does now (the paid part stays in its category as cash to cover) is in paid-overspend.test.mjs.
 const F = await import('../src/features.js');
+const rollOld = (await import('./qa-oldroll.mjs')).planRollOld(B, F);
 
 // ---- 1.75.3 as it was -------------------------------------------------------------------------------------
 const OLD_REV = '1df7a3c';
@@ -64,48 +73,66 @@ function conserved(d, m) {
 
 // ---- the walk, stated apart from the code -------------------------------------------------------------------
 /**
- * Each on-budget card through `month`, in date order, as payoffHeld walks it. `old`: the roll as 1.75.3 counted
- * it (all of it becomes held debt). Per card:
- *   held, other: debt held in the payoff category and debt from categories, before the cap at the balance;
- *   debt: what the card owes; capped: held after the cap (what payoffHeld returns);
+ * Each on-budget card through `month`, purchase by purchase in date order, as payoffHeld walks it. Per card:
+ *   held: debt held in the payoff category; other: category purchases still unpaid; debt: what the card owes;
+ *   capped: the same as held (kept under its old name: there is no cap any more, so cap is always false);
  *   paidFirst: how much of what rolled onto it payments had already paid ("S"), sMonths: those rolls' months;
- *   credit: its balance was above $0 at some point (a payment or refund beyond everything it owed);
- *   cap: the cap took something off (held > capped).
+ *   credit: its balance was above $0 at some point (a payment or refund beyond everything it owed); over: by how
+ *   much it is in credit now.
  */
-function walk(d, month, old = false) {
+function walk(d, month) {
   const payoff = d.prefs?.payoff_category_id, out = {};
   if (!payoff) return out;
-  const avail = availOf(d, month);
-  const splits = Object.entries(avail).filter(([cid, a]) => a < 0 && cid !== payoff).map(([cid, a]) => B.overspendByAccount(d, month, cid, a));
   const rolls = B.rollSplits(d, month);
   for (const acct of d.accounts) {
     if (acct.type !== 'credit' || !acct.on_budget) continue;
     const id = acct.id;
     const at = {};
-    for (const [m, byCat] of Object.entries(rolls)) for (const s of Object.values(byCat)) if (Number.isFinite(s[id])) at[m] = (at[m] || 0) + s[id];
+    for (const [m, byCat] of Object.entries(rolls)) for (const [cat, s] of Object.entries(byCat)) if (Number.isFinite(s[id]) && s[id]) (at[m] ||= []).push([cat, s[id]]);
     const list = d.txs.filter(t => t.account_id === id && t.date.slice(0, 7) <= month).sort((a, b) => a.date.localeCompare(b.date) || (a.created_at || 0) - (b.created_at || 0));
     const ends = Object.keys(at).sort(), sMonths = [];
-    let e = 0, held = 0, other = 0, bal = 0, uncat = 0, paidFirst = 0, credit = false;
+    // a purchase: { cat, owed (still unpaid, in its category), held (unpaid, in the payoff category), unrolled (not yet taken by a roll) }
+    const buys = [];
+    let e = 0, over = 0, bal = 0, paidFirst = 0, credit = false;
+    const newestFirst = () => [...buys].reverse();
     const roll = upTo => {
       while (e < ends.length && ends[e] < upTo) {
-        const m = ends[e++], a = at[m], stillOwed = old || a <= 0 ? a : Math.min(a, other);
-        if (a > 0 && a > other) { paidFirst += a - other; sMonths.push(m); }
-        held += stillOwed; other = Math.max(0, other - a);
+        const m = ends[e++];
+        for (const [cat, a] of at[m]) {
+          if (a < 0) {   // held debt back to its category
+            let rest = -a;
+            for (const p of newestFirst()) { const u = Math.min(rest, p.held); p.held -= u; rest -= u; }
+            if (-a - rest > 0) buys.push({ cat, owed: -a - rest, held: 0, unrolled: -a - rest });
+            continue;
+          }
+          let rest = a, gone = 0;
+          for (const p of newestFirst()) if (p.cat === cat) { const u = Math.min(rest, p.owed); p.owed -= u; p.held += u; p.unrolled -= u; rest -= u; }
+          for (const p of newestFirst()) if (p.cat === cat) { const u = Math.min(rest, p.unrolled - p.owed); p.unrolled -= u; rest -= u; gone += u; }
+          for (const p of newestFirst()) { const u = Math.min(rest, p.owed); p.owed -= u; p.held += u; p.unrolled = Math.max(0, p.unrolled - u); rest -= u; }
+          if (gone + rest > 0) { paidFirst += gone + rest; sMonths.push(m); }
+        }
       }
     };
     for (const t of list) {
       roll(t.date.slice(0, 7));
       bal += t.amount; if (bal > 0) credit = true;
       if (t.amount < 0) {
-        if (!t.transfer_id && !t.category_id) uncat -= t.amount;
-        if (t.category_id === payoff && !t.transfer_id) held -= t.amount; else other -= t.amount;
-      } else { const to = Math.min(t.amount, other); other -= to; held = Math.max(0, held - (t.amount - to)); }
+        const used = Math.min(over, -t.amount); over -= used;
+        if (t.category_id === payoff && !t.transfer_id) buys.push({ cat: payoff, owed: 0, held: -t.amount - used, unrolled: 0 });
+        else buys.push({ cat: t.transfer_id ? null : t.category_id || null, owed: -t.amount - used, held: 0, unrolled: -t.amount });
+      } else {
+        let rest = t.amount;
+        const cat = t.transfer_id ? null : t.category_id || null;
+        if (cat === payoff) for (const p of newestFirst()) { const u = Math.min(rest, p.held); p.held -= u; rest -= u; }
+        else if (cat) for (const p of newestFirst()) if (p.cat === cat) { const u = Math.min(rest, p.owed); p.owed -= u; rest -= u; }
+        for (const p of buys) { const u = Math.min(rest, p.owed); p.owed -= u; rest -= u; }
+        for (const p of buys) { const u = Math.min(rest, p.held); p.held -= u; rest -= u; }
+        over += rest;
+      }
     }
     roll('9999-99');
-    const debt = Math.max(0, -bal);
-    const base = Math.min(debt, uncat + splits.reduce((s, x) => s + (x.byCard[id] || 0), 0));
-    const capped = Math.min(held, Math.max(0, debt - base));
-    out[id] = { held, other, debt, capped, paidFirst, sMonths, credit, cap: held > capped };
+    const held = buys.reduce((x, p) => x + p.held, 0), other = buys.reduce((x, p) => x + p.owed, 0);
+    out[id] = { held, other, debt: Math.max(0, -bal), capped: held, paidFirst, sMonths, credit, over, cap: false };
   }
   return out;
 }
@@ -128,7 +155,7 @@ function paidThenRolled({ payDate = P1 + '-20', more = [], months = [], accounts
     txs: [tx('chk', 100000, P1 + '-01', null, { payee: 'Paycheck' }), tx('visa', -10000, P1 + '-03', 'groc'), ...pay('visa', 10000, payDate), ...more],
     prefs: { payoff_category_id: 'pay', roll_card_overspending: '1' },
   };
-  const { after: rolled } = F.planRoll(d, P1, P1, 'pay');
+  const { after: rolled } = rollOld(d, P1, P1, 'pay');
   d = { ...consolidate(rolled), prefs: { ...rolled.prefs, rolled_through: P1 } };
   assert.ok(JSON.parse(d.prefs['rolled:' + P1]).groc === 10000, 'the roll moved $100.00 out of Groceries');
   return d;
@@ -252,7 +279,7 @@ function gen(seed) {
   let mode = 'none';
   if (rollOn) {
     mode = pick(['all', 'all', 'all', 'notnowP1', 'notnowP2', 'none']);
-    const doRoll = (from, through) => { const { after } = F.planRoll(d, from, through, 'pay'); d = consolidate(after); };
+    const doRoll = (from, through) => { const { after } = rollOld(d, from, through, 'pay'); d = consolidate(after); };
     if (mode === 'all') doRoll(P3, P1);
     if (mode === 'notnowP1') doRoll(P3, P2);
     if (mode === 'notnowP2') { doRoll(P3, P3); doRoll(P1, P1); }
@@ -306,64 +333,65 @@ test('conservation on every generated page: cash - every Available - assigned in
   fail(bad);
 });
 
-test('against 1.75.3: a budget where no card was paid before a roll landed on it shows the same on every page; every difference is such a card\'s', { skip: noOld }, () => {
-  const bad = [], lines = [];
-  const st = { budgets: 0, pages: 0, withS: 0, sSame: 0, less: 0, timing: 0, largest: 0, largestAt: '' };
+// Was: "against 1.75.3: a budget where no card was paid before a roll landed on it shows the same on every page; every
+// difference is such a card's". True of v1.75.4, whose only change to the walk was the roll. Now a payment pays the
+// card's category purchases first, purchase by purchase, and the cap at the balance no longer moves Ready to assign,
+// so a page can differ from 1.75.3's wherever a card got money (a payment or a refund) by then. What still holds, and
+// is asserted: a budget none of whose cards got money shows what 1.75.3 showed, on every page. (The same against
+// v1.75.4, part by part and over many more budgets, is P7 in payment-attribution.test.mjs.) The one other difference
+// is intended: Card payoff assigned below what was put in, with debt held there too, now comes off the cards' Ready
+// to pay (Take back); 1.75.3 showed that shortfall on no card.
+test('against 1.75.3: a budget none of whose cards got a payment or a refund shows the same on every page; every difference is in a budget where one did', { skip: noOld }, () => {
+  const bad = [];
+  const st = { budgets: 0, pages: 0, quiet: 0, withS: 0, largest: 0, largestAt: '', rtaPages: 0 };
   for (const { d, info } of cases) {
+    const cards = new Set(d.accounts.filter(a => a.type === 'credit').map(a => a.id));
     let any = false, s = false;
+    if (!d.txs.some(t => cards.has(t.account_id) && t.amount > 0)) st.quiet++;
     for (const m of PAGES) {
       const was = page(d, m, OLD), now = page(d, m), gap = apart(was, now);
-      const S = paidFirst(d, m);
-      if (Object.keys(S).length) s = true;
+      if (Object.keys(paidFirst(d, m)).length) s = true;
       if (!gap) continue;
       any = true; st.pages++;
+      if (was.rta !== now.rta) st.rtaPages++;
       if (gap > st.largest) { st.largest = gap; st.largestAt = `seed ${info.seed} ${m}`; }
-      if (!Object.keys(S).length) { bad.push(`seed ${info.seed} ${m}: differs by ${gap} with no card paid before a roll`); continue; }
-      // Why it differs. (a) 1.75.3 counted more held debt on such a card than it owed there: the card had other
-      // debt, so the cap at its balance didn't take the excess off. Or (b) every card holds the same, and only
-      // when the part already paid is counted differs: 1.75.3 counted it in the month looked at, so money
-      // assigned to Card payoff AFTER the roll's month was matched against that earlier payment.
-      const ho = heldOf(d, m, OLD), hn = heldOf(d, m);
-      const moved = Object.keys(hn).filter(id => ho[id].held !== hn[id].held);
-      if (moved.length) {
-        st.less++;
-        for (const id of moved) if (!S[id] || !(ho[id].held > hn[id].held) || ho[id].held - hn[id].held > S[id].paidFirst) bad.push(`seed ${info.seed} ${m} ${id}: held ${ho[id].held} -> ${hn[id].held}, paid before the roll ${S[id]?.paidFirst}`);
-      } else {
-        st.timing++;
-        const first = Object.values(S).flatMap(c => c.sMonths).sort()[0], aside = setAside(d, m);
-        if (!Object.entries(aside).some(([k, v]) => k > first && v > 0)) bad.push(`seed ${info.seed} ${m}: same held debt, differs by ${gap}, and nothing was set aside after ${first}`);
-        if (lines.length < 3) lines.push(`seed ${info.seed} ${m}: Ready to assign ${money(was.rta)} -> ${money(now.rta)}, Card payoff ${money(was.avail.pay)} -> ${money(now.avail.pay)}`);
-      }
+      const gotMoney = d.txs.some(t => cards.has(t.account_id) && t.amount > 0 && t.date.slice(0, 7) <= m);
+      const loose = B.payoffHeld(d, m).takenBack > 0 && was.rta === now.rta && Object.keys(now.avail).every(k => now.avail[k] === was.avail[k]);
+      if (!gotMoney && !loose) bad.push(`seed ${info.seed} ${m}: differs by ${gap}, and no card got a payment or a refund by then`);
     }
     if (any) st.budgets++;
-    if (s) { st.withS++; if (!any) st.sSame++; }
+    if (s) st.withS++;
   }
-  console.log(`# against 1.75.3, ${SEEDS} budgets x ${PAGES.length} pages: ${st.budgets} budgets differ (${st.pages} pages), all of them among the ${st.withS} with a card paid before a roll (${st.sSame} of those show the same); largest difference $${money(st.largest)} (${st.largestAt}); pages where 1.75.3 held more debt than the card owed: ${st.less}; pages with the same held debt where only the month it counts in differs: ${st.timing}`);
-  for (const l of lines) console.log('#   ' + l);
+  console.log(`# against 1.75.3, ${SEEDS} budgets x ${PAGES.length} pages: ${st.budgets} budgets differ (${st.pages} pages, Ready to assign on ${st.rtaPages}), each one where a card got a payment or a refund by that page (or only a loose Card payoff shortfall now shown on the cards); ${st.quiet} budgets have no such card; ${st.withS} have a card paid before a roll; largest difference $${money(st.largest)} (${st.largestAt})`);
   fail(bad);
-  assert.ok(st.budgets >= 10 && st.withS > st.budgets, 'the generator reaches the case');
+  assert.ok(st.budgets >= 10 && st.withS >= 10, 'the generator reaches the case');
 });
 
-test('a card\'s held debt + its category debt is what it owes, never more (cards never paid beyond $0); in 1.75.3\'s walk it was more only for a card paid before a roll', () => {
-  const bad = []; let n = 0, over = 0, credit = 0;
+// Was: "...(cards never paid beyond $0); in 1.75.3's walk it was more only for a card paid before a roll". The walk
+// keeps what a card was paid beyond $0 now (its next purchases use it up), so the sum holds for every card, those
+// included; the half about 1.75.3's walk compared two walks that are both retired, and is dropped.
+test('a card\'s held debt + its category purchases still unpaid, less what it was paid beyond $0, is its balance: every card, every page', () => {
+  const bad = []; let n = 0, credit = 0, paidFirst = 0;
   for (const { d, info } of cases) for (const m of PAGES) {
-    const w = walk(d, m), o = walk(d, m, true);
+    const w = walk(d, m), h = heldOf(d, m);
     for (const [id, c] of Object.entries(w)) {
-      if (c.credit) { credit++; continue; }
-      n++;
-      if (c.held + c.other !== c.debt) bad.push(`seed ${info.seed} ${m} ${id}: held ${c.held} + category debt ${c.other} != owed ${c.debt}`);
-      if (c.capped + c.other > c.debt) bad.push(`seed ${info.seed} ${m} ${id}: after the cap, held ${c.capped} + ${c.other} > ${c.debt}`);
-      const x = o[id].held + o[id].other - o[id].debt;
-      if (x > 0) { over++; if (x !== c.paidFirst) bad.push(`seed ${info.seed} ${m} ${id}: 1.75.3's walk is over by ${x}, paid before a roll ${c.paidFirst}`); }
-      else if (c.paidFirst) bad.push(`seed ${info.seed} ${m} ${id}: paid before a roll ${c.paidFirst}, but 1.75.3's walk isn't over`);
+      n++; if (c.credit) credit++; if (c.paidFirst) paidFirst++;
+      const bal = d.txs.filter(t => t.account_id === id && t.date.slice(0, 7) <= m).reduce((x, t) => x + t.amount, 0);
+      if (c.held + c.other - c.over !== -bal) bad.push(`seed ${info.seed} ${m} ${id}: held ${c.held} + category debt ${c.other} - credit ${c.over} != owed ${-bal}`);
+      if (c.over > 0 && c.held + c.other > 0) bad.push(`seed ${info.seed} ${m} ${id}: in credit and owing at once`);
+      // the code's own sums: its category purchases still unpaid are the walk's (purchases dated after the page aside)
+      const later = d.txs.filter(t => t.account_id === id && t.date.slice(0, 7) > m && t.amount < 0 && !(t.category_id === 'pay' && !t.transfer_id)).reduce((x, t) => x - t.amount, 0);
+      if (h[id].owing - later !== c.other) bad.push(`seed ${info.seed} ${m} ${id}: owing ${h[id].owing - later}, the walk says ${c.other}`);
     }
   }
-  console.log(`# held + category debt = owed on ${n} card pages (${credit} more left out: the card was paid beyond $0 at some point); 1.75.3's walk was over on ${over} of them, each by exactly what was paid before a roll`);
-  assert.ok(over > 40, 'the generator reaches the case');
+  console.log(`# held + category debt - credit = balance on ${n} card pages (${credit} of them paid beyond $0 at some point, ${paidFirst} paid before a roll)`);
+  assert.ok(n > 3000 && credit > 40 && paidFirst > 60, 'the generator reaches the cases');
   fail(bad);
 });
 
-test('a card purchase in a category that has the money never changes this month\'s Ready to assign, unless the cap at the card\'s balance is at work (the payment-after-an-unfunded-purchase case, left as it is)', () => {
+// Was: "...unless the cap at the card's balance is at work (the payment-after-an-unfunded-purchase case, left as it is)".
+// The cap is gone: never, now.
+test('a card purchase in a category that has the money never changes this month\'s Ready to assign (the cap at the card\'s balance, which once could, is gone)', () => {
   const bad = [];
   const st = { tries: 0, changed: 0, cap: 0, was: 0, wasS: 0, wasMixed: 0, wasU: 0 };
   for (const { d, info } of cases) {
@@ -379,32 +407,32 @@ test('a card purchase in a category that has the money never changes this month\
           const d2 = { ...d, txs: [...d.txs, { id: 'buy', account_id: a.id, amount: -amt, date: M + '-28', category_id: r.id, payee: 'Demo Shop', created_at: 1e9 }] };
           const diff = rta(d2) - r0;
           const cap = capBefore || Object.values(walk(d2, M)).some(c => c.cap);
-          if (diff) { st.changed++; if (!cap) bad.push(`seed ${info.seed}: $${money(amt)} of ${r.name} on ${a.name} changed Ready to assign by ${diff}`); }
+          if (diff) { st.changed++; bad.push(`seed ${info.seed}: $${money(amt)} of ${r.name} on ${a.name} changed Ready to assign by ${diff}`); }
           if (cap) st.cap++;
           if (OLD && rta(d2, M, OLD) !== old0) { st.was++; if (!s) st.wasU++; else if (!diff) st.wasS++; else st.wasMixed++; }
         }
       }
     }
   }
-  console.log(`# ${st.tries} purchases a category had the money for: ${st.changed} still change Ready to assign, all with the cap at work (it is on ${st.cap} of the tries)` + (OLD ? `; in 1.75.3 ${st.was} did: ${st.wasS} from a card paid before a roll alone (none now), ${st.wasMixed} with both causes (still changing), ${st.wasU} from the cap alone` : ''));
+  console.log(`# ${st.tries} purchases a category had the money for: ${st.changed} change Ready to assign` + (OLD ? `; in 1.75.3 ${st.was} did: ${st.wasS} from a card paid before a roll alone (none now), ${st.wasMixed} with both causes (still changing), ${st.wasU} from the cap alone` : ''));
   assert.ok(st.tries > 1500, 'enough tries');
   if (OLD) assert.ok(st.wasS > 10, `the generator reaches the case (${st.wasS})`);
   fail(bad);
 });
 
-test('funding a category AFTER a purchase on such a card costs Ready to assign exactly the amount, the cap aside', () => {
+// Was: "..., the cap aside" (budgets where the cap was at work were skipped). None is skipped now.
+test('funding a category AFTER a purchase on such a card costs Ready to assign exactly the amount', () => {
   const bad = []; let n = 0, changed = 0;
   for (const { d, info } of cases) {
     const w0 = walk(d, M);
-    if (!Object.values(w0).some(c => c.paidFirst > 0) || Object.values(w0).some(c => c.cap)) continue;
+    if (!Object.values(w0).some(c => c.paidFirst > 0)) continue;
     for (const [id, c] of Object.entries(w0)) {
       if (!c.paidFirst) continue;
       // An unfunded purchase on the card, then exactly what it takes to bring the category back to $0.
       const bought = { ...d, txs: [...d.txs, { id: 'buy', account_id: id, amount: -4321, date: M + '-28', category_id: 'fun', payee: 'Demo Shop', created_at: 1e9 }] };
       const short = -availOf(bought).fun;
-      if (!(short > 0) || Object.values(walk(bought, M)).some(x => x.cap)) continue;
+      if (!(short > 0)) continue;
       const added = assignCat(bought, 'fun', short);
-      if (Object.values(walk(added, M)).some(x => x.cap)) continue;
       n++;
       if (rta(bought) - rta(added) !== short) { changed++; bad.push(`seed ${info.seed} ${id}: Add ${short} to Hobbies cost Ready to assign ${rta(bought) - rta(added)}`); }
     }

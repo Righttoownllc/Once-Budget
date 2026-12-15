@@ -11,6 +11,7 @@
 import 'fake-indexeddb/auto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { gen as payGen } from './qa-paygen.mjs';
 
 globalThis.window = globalThis; globalThis.addEventListener ||= () => {}; globalThis.removeEventListener ||= () => {}; globalThis.dispatchEvent ||= () => {};
 globalThis.__APP_VERSION__ = 'test'; globalThis.__CHANGELOG__ = [];
@@ -32,76 +33,8 @@ const rta = (d, m = M) => B.monthView(d, m).ready_to_assign;
 const seen = d => JSON.stringify({ rta: rta(d), next: rta(d, N), cash: B.monthView(d, M).cash, avail: B.monthView(d, M).groups.flatMap(g => g.rows).map(r => [r.id, r.available]), ready: ready(d) });
 
 // ---- Generated budgets ---------------------------------------------------------------------------------
-const rng = seed => { let s = seed >>> 0; return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; };
-function gen(seed) {
-  const r = rng(seed), int = (a, b) => a + Math.floor(r() * (b - a + 1)), pick = a => a[int(0, a.length - 1)], chance = p => r() < p;
-  const money = (a, b) => (chance(0.5) ? int(a, b) * 100 : int(a * 100, b * 100));   // whole dollars or odd cents
-  let n = 0;
-  const tx = (acct, cents, date, cat, extra = {}) => ({ id: 't' + (++n), account_id: acct, amount: cents, date, category_id: cat, payee: 'Demo Shop', created_at: n, ...extra });
-  const pay = (card, cents, date) => { const id = 'p' + (++n); return [tx('chk', -cents, date, null, { transfer_id: id, payee: 'Transfer' }), tx(card, cents, date, null, { transfer_id: id, payee: 'Transfer' })]; };
-  const names = ['Visa Demo', 'Store card', 'Gold Demo', 'Demo Rewards'];
-  const nc = int(2, 4);
-  const cards = names.slice(0, nc).map((name, i) => ({ id: 'c' + i, name, type: 'credit', on_budget: 1, sort: i + 1 }));
-  const offBudget = chance(0.25);
-  if (offBudget) cards[nc - 1].on_budget = 0;
-  const accounts = [{ id: 'chk', name: 'Demo Checking', type: 'checking', on_budget: 1, sort: 0 }, ...cards];
-  const groups = [{ id: 'g', name: 'Everyday', sort: 0 }, { id: 'd', name: 'Debt', sort: 1 }];
-  const hasPayoff = !chance(0.07);
-  const categories = [['groc', 'Groceries', 'g'], ['fun', 'Hobbies', 'g'], ['gas', 'Fuel', 'g'], ['pay', 'Card payoff', 'd']].map(([id, name, group_id], i) => ({ id, group_id, name, sort: i, target: 0, note: '' }));
-  const cats = ['groc', 'fun', 'gas'];
-  const rollOn = hasPayoff && !chance(0.15);
-  const prefs = { ...(hasPayoff ? { payoff_category_id: 'pay' } : {}), roll_card_overspending: rollOn ? '1' : '0' };
-  for (const c of cards) { if (chance(0.75)) prefs['debt:' + c.id] = JSON.stringify({ apr: int(9, 31), ...(chance(0.85) ? { min: pick([2500, 3500, 4000, 5000, 7500, 12000, 20000, 40000, int(1000, 30000)]) } : {}) }); }
-  const excl = cards.filter(() => chance(0.15)).map(c => c.id);
-  if (excl.length) prefs['debt:exclude'] = JSON.stringify(excl);
-  if (chance(0.4)) prefs['debt:strategy'] = 'avalanche';
-  if (chance(0.25)) { prefs.roll_fund_by_plan = '0'; prefs.roll_fund_order = JSON.stringify(cards.filter(() => chance(0.7)).map(c => c.id).sort(() => r() - 0.5)); }
-  const txs = [tx('chk', int(3000, 9000) * 100, P3 + '-01', null, { payee: 'Paycheck' })];
-  const months = [];
-  for (const c of cards) {
-    const k = r();
-    if (k < 0.4 && hasPayoff && c.on_budget) txs.push(tx(c.id, -money(100, 900), P3 + '-02', 'pay', { payee: 'Starting balance' }));
-    else if (k < 0.55) txs.push(tx(c.id, -money(100, 900), P3 + '-02', null, { payee: 'Starting balance' }));
-  }
-  for (const m of [P3, P2, P1, M]) {
-    for (const cat of cats) if (chance(0.6)) months.push(asg(cat, m, money(20, 300)));
-    for (const c of cards) for (let i = int(0, 2); i > 0; i--) txs.push(tx(c.id, -money(5, 250), m + '-' + String(int(3, 27)).padStart(2, '0'), !c.on_budget || chance(0.08) ? null : pick(cats)));
-    if (chance(0.3)) txs.push(tx('chk', -money(5, 120), m + '-' + String(int(3, 27)).padStart(2, '0'), pick(cats)));   // cash spending too
-    if (chance(0.5)) txs.push(tx('chk', int(500, 3000) * 100, m + '-15', null, { payee: 'Paycheck' }));
-  }
-  // payments in earlier months
-  for (const m of [P2, P1]) for (const c of cards) if (chance(0.25)) txs.push(...pay(c.id, money(10, 400), m + '-' + String(int(5, 25)).padStart(2, '0')));
-  let d = { accounts, groups, categories, months, txs, scheduled: [], rules: [], prefs };
-  const consolidate = x => { const by = {}; for (const b of x.months) by[b.category_id + '|' + b.month] = (by[b.category_id + '|' + b.month] || 0) + b.assigned; return { ...x, months: Object.entries(by).map(([k, a]) => { const [c, m] = k.split('|'); return asg(c, m, a); }) }; };
-  d = consolidate(d);
-  // month-end rolls: all through P1, or P1 left unrolled ("Not now"), or P2 too
-  let mode = 'none';
-  if (rollOn) {
-    mode = pick(['all', 'all', 'all', 'notnowP1', 'notnowP2', 'none']);
-    const doRoll = (from, through) => { const { after } = F.planRoll(d, from, through, 'pay'); d = consolidate(after); };
-    if (mode === 'all') doRoll(P3, P1);
-    if (mode === 'notnowP1') doRoll(P3, P2);
-    if (mode === 'notnowP2') { doRoll(P3, P3); doRoll(P1, P1); }
-    d = { ...d, prefs: { ...d.prefs, rolled_through: P1 } };
-  }
-  const add = (c, m, a) => { d = { ...d, months: [...d.months.filter(b => !(b.category_id === c && b.month === m)), asg(c, m, sumAsg(d, c, m) + a)] }; };
-  // money assigned to payoff earlier and this month
-  if (hasPayoff) { if (chance(0.2)) add('pay', P2, money(10, 300)); if (chance(0.3)) add('pay', P1, money(10, 400)); if (chance(0.4)) add('pay', M, money(5, 400)); }
-  // payments this month: none, small, exactly the minimum, split in two, bigger than set aside
-  const extra = [];
-  for (const c of cards) {
-    const k = r(); const dl = B.debtList(d).find(x => x.id === c.id); const cov = B.coverageAll(d, M)[c.id];
-    const day = () => M + '-' + String(int(1, 28)).padStart(2, '0');
-    if (!dl) continue;
-    if (k < 0.15) extra.push(...pay(c.id, dl.min, day()));
-    else if (k < 0.25) { const a = Math.floor(dl.min / 2); extra.push(...pay(c.id, a, day()), ...pay(c.id, dl.min - a - (chance(0.5) ? 0 : 1), day())); }
-    else if (k < 0.4) extra.push(...pay(c.id, Math.min(dl.balance, (cov?.ready || 0) + money(1, 300)), day()));   // beyond what was ready
-    else if (k < 0.5) extra.push(...pay(c.id, Math.min(dl.balance, int(1, Math.max(1, dl.min - 1))), day()));
-    else if (k < 0.55) extra.push(...pay(c.id, dl.balance, day()));
-  }
-  d = { ...d, txs: [...d.txs, ...extra] };
-  return { d, info: { seed, nc, offBudget, hasPayoff, rollOn, mode, excl, byPlan: prefs.roll_fund_by_plan !== '0', strategy: prefs['debt:strategy'] || 'snowball' } };
-}
+// The generator lives in qa-paygen.mjs (payment-attribution.test.mjs uses it too).
+const gen = seed => payGen(seed, B, F);
 
 const paidTo = (d, id) => d.txs.filter(t => t.account_id === id && !t.deleted && t.transfer_id && t.amount > 0 && t.date.slice(0, 7) === M).reduce((s, t) => s + t.amount, 0);
 // The requirement, stated apart from the code: an open on-budget card with debt and a minimum is short when
@@ -119,7 +52,10 @@ function shortOf(d) {
 // The smallest funding after which `ok` holds, by bisection (Ready to pay never falls as funding rises: checked below).
 function smallest(hi, ok) { if (ok(0)) return 0; let lo = 0; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ok(mid)) hi = mid; else lo = mid; } return hi; }
 
-const SEEDS = 400;
+// (440 since the payment-attribution change, was 400: a payment now pays a card's purchases oldest first and leaves
+// the later ones their Ready to pay, so fewer generated cards are short of their minimum; 400 seeds gave 96 budgets
+// with a Payments to fund line where the coverage check below wants 100, and had given 121.)
+const SEEDS = 440;
 const cases = []; for (let s = 1; s <= SEEDS; s++) cases.push(gen(s));
 const withPayoff = cases.filter(c => c.info.hasPayoff);
 const problems = (check) => { const bad = []; for (const c of cases) { try { check(c, m => bad.push(`seed ${c.info.seed}: ${m}`)); } catch (e) { bad.push(`seed ${c.info.seed}: threw ${e.message}`); } } return bad; };
@@ -232,20 +168,31 @@ test('D. payoffAbsorb: assigning that much changes nothing anyone sees, and ever
   if (F.payoffAbsorb(assignCat(d, 'pay', absorb), M) !== 0) bad('absorb again after it was assigned');
 })));
 
+let takes = 0, more = 0;
 test('3. taking back T of the set-aside money: Ready to assign +T now and next month, set-aside -T, the cards as the sheet says; capped', () => none(problems(({ d, info }, bad) => {
   if (!info.hasPayoff) return;
   const A = F.payoffSetAside(d, M), row = rowOf(d, 'pay'), r0 = ready(d);
   if (A.funded !== A.cards.reduce((s, c) => s + c.amount, 0) || A.total !== A.funded + A.spare) bad('set-aside sums');
+  if (A.inPayoff !== A.spare + A.cards.reduce((s, c) => s + c.fromPayoff, 0) || A.inPayoff > A.total) bad('inPayoff');
   const capped = F.payoffShift(d, M, -(A.total + 777)); if (capped.delta !== -A.total && !(A.total === 0 && capped.delta === 0)) bad(`cap: ${capped.delta} of ${A.total}`);
-  for (const x of [...new Set([1, A.total >> 1, A.total])].filter(x => x > 0 && x <= A.total)) {
+  for (const x of [...new Set([1, A.inPayoff >> 1, A.inPayoff, A.inPayoff + 1, A.total >> 1, A.total])].filter(x => x > 0 && x <= A.total)) {
     const sh = F.payoffShift(d, M, -x), a = assignCat(d, 'pay', sh.assigned - row.assigned), ra = ready(a);
-    if (sh.delta !== -x || sh.assigned !== row.assigned - x) bad(`shift ${x}`);
+    // What is written is Assigned lower by x, or by more where a payment this month used money that was in Card
+    // payoff (payoffUnassignFor: lowering past it only turns that payment into one beyond what was set aside). It used
+    // to be x always, while only the category's unused money could be taken. Checked for what it does (below, to the
+    // cent), and that it is the smallest such write: a cent less gives back less than x.
+    if (sh.delta !== -x || sh.assigned > row.assigned - x) bad(`shift ${x}`);
+    if (sh.assigned < row.assigned - x) { more++; if (rta(assignCat(d, 'pay', sh.assigned + 1 - row.assigned)) - rta(d) >= x) bad(`took ${x}: wrote ${row.assigned - sh.assigned}, a cent less would do`); }
+    takes++;
     if (rta(a) - rta(d) !== x || rta(a, N) - rta(d, N) !== x || sh.rtaAfter !== rta(a)) bad(`took ${x} of ${A.total}: Ready to assign rose ${rta(a) - rta(d)}, next month ${rta(a, N) - rta(d, N)}`);
     if (F.payoffSetAside(a, M).total !== A.total - x) bad(`took ${x}: set-aside ${A.total} -> ${F.payoffSetAside(a, M).total}`);
     for (const k in ra) { const c = sh.cards.find(z => z.id === k); if (ra[k] > r0[k]) bad(`${k} rose`); if (c ? (c.before !== r0[k] || c.after !== ra[k]) : ra[k] !== r0[k]) bad(`${k}: the effect line is wrong`); }
     for (const r of B.monthView(d, M).groups.flatMap(g => g.rows)) if (r.id !== 'pay' && rowOf(a, r.id).available !== r.available) bad(`${r.id} changed`);
+    if (rowOf(a, 'pay').available !== row.available - x) bad(`took ${x}: the payoff category fell ${row.available - rowOf(a, 'pay').available}`);
+    const b0 = B.coverageAll(d, M), b1 = B.coverageAll(a, M); for (const k in b0) if (b0[k].debt !== b1[k].debt) bad(`${k}: balance changed`);
   }
 })));
+test('3. (coverage of the test above)', () => assert.ok(takes >= 600 && more >= 30, `${takes} take-backs, ${more} written past a payment`));
 
 test('4. fund X then take X back: every number anyone sees is where it started (absorb stays assigned)', () => none(problems(({ d, info }, bad) => {
   if (!info.hasPayoff) return;
@@ -332,7 +279,8 @@ test('3. takeBackFromPayoff: one write, one history entry, capped, refused in a 
     n++;
     const load = await seed(d0), d = await load(), T = Math.max(1, A.total >> 1), sh = F.payoffShift(d, M, -T);
     const took = await F.takeBackFromPayoff(d, M, T), d1 = await load();
-    if (took !== T || diff(d, d1) !== JSON.stringify({ ['pay|' + M]: -T }) || prefDiff(d, d1)) say(`wrote ${diff(d, d1)} ${prefDiff(d, d1)}`);
+    // (The write is payoffShift's: -T, or lower where a payment this month used Card payoff's money. See test 3.)
+    if (took !== T || diff(d, d1) !== JSON.stringify({ ['pay|' + M]: sh.assigned - rowOf(d, 'pay').assigned }) || sh.assigned > rowOf(d, 'pay').assigned - T || prefDiff(d, d1)) say(`wrote ${diff(d, d1)} ${prefDiff(d, d1)}`);
     if (rta(d1) - rta(d) !== T || rta(d1, N) - rta(d, N) !== T) say('Ready to assign');
     for (const c of sh.cards) if (ready(d1)[c.id] !== c.after) say(`${c.id}: not what the sheet said`);
     const h = await store.historyList(9);
@@ -558,31 +506,35 @@ test('1. Store card 20 cents short behind Visa Demo\'s minimum: Fund $50.20, not
 test('3. on a later month\'s page only what was assigned there comes back; the rest is taken back on this month\'s page; an earlier month\'s page gives back what is still set aside', async () => {
   // $85.00 set aside this month, seen from next month's page: nothing to take there, a pointer to this month.
   const d = base({ payAssign: 8500 });
-  assert.deepEqual(F.payoffTakeable(d, N, M), { total: 8500, here: 0, earlier: 8500, at: M });
-  assert.deepEqual(F.payoffTakeable(d, M, M), { total: 8500, here: 8500, earlier: 0, at: null });
+  // (Totals are $160.00 higher than they were: what is set aside now counts Visa Demo's $160.00 Ready to pay from
+  // Groceries too, $245.00 with the $85.00 in Card payoff. What comes back on a later page is as before.)
+  assert.deepEqual(F.payoffTakeable(d, N, M), { total: 24500, here: 0, earlier: 24500, at: M });
+  assert.deepEqual(F.payoffTakeable(d, M, M), { total: 24500, here: 24500, earlier: 0, at: null });
   assert.equal(F.payoffShift(d, N, -8500, M).delta, 0);
   const load = await seed(d), d0 = await load();
   assert.equal(await F.takeBackFromPayoff(d0, N, 8500, M), 0, 'nothing is written on next month\'s page');
   assert.equal(key(await load()), key(d0));
   // $40.00 more assigned next month: that much comes back there, and this month is where it was.
   const e = assignCat(d, 'pay', 4000, N);
-  assert.deepEqual(F.payoffTakeable(e, N, M), { total: 12500, here: 4000, earlier: 8500, at: M });
-  assert.deepEqual(F.payoffTakeable(e, B.addMonths(N, 1), M), { total: 12500, here: 0, earlier: 12500, at: N }, 'two months on: the nearest month that has some of its own');
+  assert.deepEqual(F.payoffTakeable(e, N, M), { total: 28500, here: 4000, earlier: 24500, at: M });
+  assert.deepEqual(F.payoffTakeable(e, B.addMonths(N, 1), M), { total: 28500, here: 0, earlier: 28500, at: N }, 'two months on: the nearest month that has some of its own');
   const sh = F.payoffShift(e, N, -12500, M), a = assignCat(e, 'pay', sh.assigned - rowOf(e, 'pay', N).assigned, N);
-  assert.deepEqual([sh.delta, sumAsg(a, 'pay', N), rta(a, N) - rta(e, N), rta(a) - rta(e), F.payoffSetAside(a, N).total, F.payoffSetAside(a, M).total, ready(a).store], [-4000, 0, 4000, 4000, 8500, 8500, 3500]);
+  assert.deepEqual([sh.delta, sumAsg(a, 'pay', N), rta(a, N) - rta(e, N), rta(a) - rta(e), F.payoffSetAside(a, N).total, F.payoffSetAside(a, M).total, F.payoffSetAside(a, N).inPayoff, F.payoffSetAside(a, M).inPayoff, ready(a).store], [-4000, 0, 4000, 4000, 24500, 24500, 8500, 8500, 3500]);
   assert.equal(seen(assignCat(a, 'pay', 4000, N)), seen(e));
   // Set aside last month, $35.00 of it used by a payment this month; taken back on last month's page: only what's left.
   const p = base({ payAssign: 8500, payMonth: P1, extraTx: () => pay('store', 3500, M + '-06') });
-  assert.equal(F.payoffSetAside(p, P1).total, 5000);
+  // ($50.00 of Card payoff's money is left, and Visa Demo's $160.00 from Groceries: $210.00. On last month's page the
+  // $50.00 comes back: a lower assignment there can't reach past the payment that used the other $35.00.)
+  assert.deepEqual([F.payoffSetAside(p, P1).inPayoff, F.payoffSetAside(p, P1).total, F.payoffTakeable(p, P1, M).here], [5000, 21000, 5000]);
   const sp = F.payoffShift(p, P1, -8500, M), b = assignCat(p, 'pay', sp.assigned - rowOf(p, 'pay', P1).assigned, P1);
-  assert.deepEqual([sp.delta, rta(b, P1) - rta(p, P1), rta(b) - rta(p), F.payoffSetAside(b, M).total], [-5000, 5000, 5000, 0]);
+  assert.deepEqual([sp.delta, rta(b, P1) - rta(p, P1), rta(b) - rta(p), F.payoffSetAside(b, M).inPayoff, F.payoffSetAside(b, M).total], [-5000, 5000, 5000, 0, 16000]);
 });
 
 // Property: whatever is set aside through this month, and whatever is assigned (or paid) next month, a take-back
 // on next month's page never leaves a negative assignment there, gives Ready to assign exactly that much in both
 // months, takes exactly that much from next month's set-aside money, and leaves this month's picture alone.
 test('4. generated budgets seen from next month: a take-back there is exact, never below what was assigned there, and never shows money twice', () => {
-  let n = 0, some = 0, part = 0;
+  let n = 0, some = 0, part = 0, futureLess = 0;
   none(problems(({ d: d0, info }, bad) => {
     if (!info.hasPayoff) return;
     const k = info.seed % 4, a = k === 0 ? 0 : 500 + (info.seed * 131) % 40000;
@@ -591,9 +543,16 @@ test('4. generated budgets seen from next month: a take-back there is exact, nev
     const card = info.seed % 3 === 0 ? B.debtList(d).find(x => x.balance > 5000 && d.accounts.find(z => z.id === x.id).on_budget) : null;
     if (card) { const id = 'np' + info.seed; d = { ...d, txs: [...d.txs, { id: id + 'a', account_id: 'chk', amount: -5000, date: N + '-04', category_id: null, payee: 'Transfer', transfer_id: id, created_at: 9e6 }, { id: id + 'b', account_id: card.id, amount: 5000, date: N + '-04', category_id: null, payee: 'Transfer', transfer_id: id, created_at: 9e6 + 1 }] }; }
     n++;
+    // What comes back there: what was assigned there, as far as it is still Card payoff's own money on that page
+    // (inPayoff; this was the page's whole set-aside amount while that counted nothing else).
     const T = F.payoffTakeable(d, N, M), total = F.payoffSetAside(d, N).total, own = Math.max(0, sumAsg(d, 'pay', N));
-    if (T.total !== total || T.here !== Math.min(total, own) || T.earlier !== total - T.here || (T.earlier > 0) !== (T.at !== null) || (T.at && T.at !== M)) bad(`takeable ${JSON.stringify(T)}, set aside ${total}, assigned there ${own}`);
-    const here = F.payoffTakeable(d, M, M); if (here.here !== here.total || here.earlier || here.at) bad('this month: all of it');
+    if (T.total !== total || T.here !== Math.min(F.payoffSetAside(d, N).inPayoff, own) || T.earlier !== total - T.here || (T.earlier > 0) !== (T.at !== null) || (T.at && T.at !== M)) bad(`takeable ${JSON.stringify(T)}, set aside ${total}, assigned there ${own}`);
+    // This month's page: all of it. One exception, new with taking back what the cards' categories set aside: a
+    // payment dated NEXT month that will use money in Card payoff. A card's balance counts that payment already, so
+    // this month's page shows that money behind no card, and the first cents taken would come out of it (Ready to
+    // assign up, nothing shown set aside going down). Only what is exact is offered: less, or nothing.
+    const here = F.payoffTakeable(d, M, M); if (here.earlier || here.at || here.here > here.total) bad('this month');
+    if (here.here !== here.total) { if (card) futureLess++; else bad(`this month: ${here.here} of ${here.total}, with no payment dated next month`); }
     if (F.payoffShift(d, N, -(total + 999), M).delta !== -T.here) bad('the cap');
     if (!T.here) return;
     some++; if (T.earlier) part++;
@@ -606,7 +565,7 @@ test('4. generated budgets seen from next month: a take-back there is exact, nev
       const rN = ready(b, N); for (const c of sh.cards) if (rN[c.id] !== c.after) bad(`${c.id}: not what the sheet said`);
     }
   }));
-  assert.ok(n >= 300 && some >= 150 && part >= 40, `enough cases: ${n}, ${some} with something to take there, ${part} with some of it earlier`);
+  assert.ok(n >= 300 && some >= 150 && part >= 40 && futureLess <= n / 25, `enough cases: ${n}, ${some} with something to take there, ${part} with some of it earlier; ${futureLess} where a payment dated next month limits this month's take-back`);
 });
 
 test('money in the payoff category that is no card\'s debt (cash spending filed there) is funded first and is not counted as set aside', () => {
@@ -614,7 +573,10 @@ test('money in the payoff category that is no card\'s debt (cash spending filed 
   const l = line(d, 'store');
   assert.deepEqual([rowOf(d, 'pay').available, l.short, l.fund], [-90000, 3500, 8500], '$50.00 more than the card is short');
   const a = assignCat(d, 'pay', l.fund);
-  assert.deepEqual([rta(d) - rta(a), ready(a).store, F.payoffSetAside(a, M).total], [8500, 3500, 3500], 'only $35.00 of the $85.00 can be taken back by the button');
+  // (Set aside in all: $195.00 with Visa Demo's $160.00 from Groceries. While Card payoff's money covers the $50.00
+  // of cash spending, the button takes back Card payoff's own $35.00 only: the next cents taken would uncover the
+  // cash spending, which is no card's Ready to pay.)
+  assert.deepEqual([rta(d) - rta(a), ready(a).store, F.payoffSetAside(a, M).inPayoff, F.payoffSetAside(a, M).total, F.payoffTakeable(a, M, M).here], [8500, 3500, 3500, 19500, 3500], 'only $35.00 of the $85.00 can be taken back by the button');
   // The line's explanation: the $50.00 beyond Store card's own share goes to no card (not "other cards' minimums").
   assert.deepEqual(l.first, { cards: 0, other: 5000 });
   // With Visa Demo's minimum ahead of it too (avalanche): both.
@@ -657,8 +619,13 @@ const applyFills = (d, fills, m) => fills.reduce((a, z) => assignCat(a, z.id, z.
 
 test('QA2-A. on a later month\'s page nothing is added to Card payoff (Add, Move… in, Fund, Fill to targets), and Fill to targets there costs this month exactly what it says', async () => {
   const d = withTargets(capState(), { groc: 40000, gas: 12500, pay: 30000 }), row = rowOf(d, 'pay', N);
-  // The defect's numbers: the "deliver exactly" amount for $35.00 on next month's page is $75.00, which this month would pay in full.
-  assert.equal(F.payoffAssignFor(d, N, 3500), 7500);
+  // The defect's numbers were: the "deliver exactly" amount for $35.00 on next month's page is $75.00, which this
+  // month would pay in full. That came from payoffHeld's final cap: Visa Demo's $200.00 payment counted as paying
+  // debt held in Card payoff, capped back by the month viewed because Hobbies was still overspent on the card. Now
+  // the payment pays Visa Demo's own purchases (oldest first), none of the held debt, on every page: nothing is
+  // paid beyond what was set aside, and $35.00 is $35.00 there too. The rule stays (nothing is added on that page).
+  assert.equal(F.payoffAssignFor(d, N, 3500), 3500);
+  assert.deepEqual([rowOf(d, 'pay').paid_down, rowOf(d, 'pay', N).paid_down], [0, 0]);
   assert.deepEqual([F.payoffFundable(N, M), F.payoffFundable(N2, M), F.payoffFundable(M, M), F.payoffFundable(P1, M)], [false, false, true, false]);
   // So it isn't used there (no screen offers Add, Move… in or Fund on that page; a write would be literal).
   assert.equal(F.assignedAfterAdd(d, N, row, 3500, M), row.assigned + 3500);
@@ -728,7 +695,9 @@ test('QA2-A. generated budgets, pages one and two months ahead: every offered ac
       }
     }
   }));
-  assert.ok(n >= 600 && filled >= 600 && took >= 200 && unseen >= 40 && pages >= 3000, `enough cases: ${n} pages, ${filled} with fills, ${took} with a take-back, ${unseen} where an Add to Card payoff would not have been exact, ${pages} checks of that page's figure`);
+  // (`unseen` was >= 40 of 400 budgets while the final cap made most payments beyond the set-aside money depend on
+  // the page; what is left is a payment dated next month that uses more than is set aside there: 6 in 400.)
+  assert.ok(n >= 600 && filled >= 600 && took >= 200 && unseen >= 5 && pages >= 3000, `enough cases: ${n} pages, ${filled} with fills, ${took} with a take-back, ${unseen} where an Add to Card payoff would not have been exact, ${pages} checks of that page's figure`);
 });
 
 // KNOWN, ACCEPTED LIMITATION (decided; not a regression, no money is lost): a Fund on THIS month's page is exact
@@ -737,7 +706,9 @@ test('QA2-A. generated budgets, pages one and two months ahead: every offered ac
 // payoffHeld attributes the capped part of held debt to the month being viewed. Fixing it needs a change to that
 // model. Nothing on screen states next month's number at the moment of funding (the Fund sheet, its note and its
 // toast only speak of this month). Kept as a todo so the gap stays visible.
-test('QA2-B. Fund $35.00 this month while $100.00 is already assigned to Card payoff next month: next month\'s Ready to assign falls $35.00 too', { todo: 'known, accepted limitation: this month falls $35.00 (exact), next month\'s page falls $75.00; needs a payoffHeld model change' }, () => {
+// (Passes since the payment-attribution change, which was that model change: payments are attributed in date order,
+// the same on every page.)
+test('QA2-B. Fund $35.00 this month while $100.00 is already assigned to Card payoff next month: next month\'s Ready to assign falls $35.00 too', () => {
   const d = assignCat(capState(), 'pay', 10000, N);
   const a = assignCat(d, 'pay', F.payoffAssignFor(d, M, 3500));
   assert.equal(rta(d) - rta(a), 3500, 'this month');
@@ -747,9 +718,12 @@ test('QA2-B. Fund $35.00 this month while $100.00 is already assigned to Card pa
 test('QA2-C. Take back on an earlier month\'s page offers only what is still set aside now, and this month\'s Ready to assign rises by what the sheet says', async () => {
   // $85.00 set aside last month; this month Store card was paid $35.00 and $35.00 of Groceries was bought on it.
   const d = base({ payAssign: 8500, payMonth: P1, extraTx: () => [...pay('store', 3500, M + '-06'), tx('store', -3500, M + '-08', 'groc')] });
-  assert.deepEqual([F.payoffSetAside(d, P1).total, F.payoffSetAside(d, M).total], [8500, 5000], 'last month\'s page still shows $85.00; $50.00 is set aside now');
+  // (Of Card payoff's own money, as it was: inPayoff. The totals are $245.00 on both pages now, with what the cards'
+  // categories set aside: Visa Demo's $160.00 from Groceries, and this month Store card's $35.00 of Groceries where
+  // the payment had used $35.00 of Card payoff's.)
+  assert.deepEqual([F.payoffSetAside(d, P1).inPayoff, F.payoffSetAside(d, M).inPayoff, F.payoffSetAside(d, P1).total, F.payoffSetAside(d, M).total], [8500, 5000, 24500, 24500], 'last month\'s page still shows $85.00 in Card payoff; $50.00 of it is set aside now');
   const T = F.payoffTakeable(d, P1, M), sh = F.payoffShift(d, P1, -T.here, M);
-  assert.deepEqual(T, { total: 8500, here: 5000, earlier: 0, at: null }, 'offers what is still set aside');
+  assert.deepEqual(T, { total: 24500, here: 5000, earlier: 0, at: null }, 'offers what is still set aside');
   assert.equal(F.payoffShift(d, P1, -8500, M).delta, -5000, 'capped');
   const a = assignCat(d, 'pay', sh.assigned - rowOf(d, 'pay', P1).assigned, P1);
   assert.equal(rta(a, P1) - rta(d, P1), -sh.delta, 'on that page');
@@ -757,7 +731,7 @@ test('QA2-C. Take back on an earlier month\'s page offers only what is still set
   // The sheet's line is this month's: Ready to assign, and the cards' Ready to pay.
   assert.deepEqual([sh.at, sh.rta, sh.rtaAfter], [M, rta(d), rta(a)]);
   const ra = ready(a); for (const c of sh.cards) assert.equal(ra[c.id], c.after, c.name);
-  assert.equal(F.payoffSetAside(a, M).total, 0);
+  assert.deepEqual([F.payoffSetAside(a, M).inPayoff, F.payoffSetAside(a, M).total], [0, 19500]);
   // Through the store: one write, the amount taken is the capped one.
   const load = await seed(d), d0 = await load();
   assert.equal(await F.takeBackFromPayoff(d0, P1, 8500, M), 5000);
@@ -769,7 +743,7 @@ test('QA2-C. Take back on an earlier month\'s page offers only what is still set
   const u = base({ payAssign: 3500, payMonth: P2, extraTx: () => pay('visa', 20000, P1 + '-20') });
   const u2 = assignCat(u, 'pay', 5000);
   const Tu = F.payoffTakeable(u2, P2, M);
-  assert.deepEqual([F.payoffSetAside(u2, M).total, Tu.here, rta(assignCat(u2, 'pay', -3500, P2)) - rta(u2)], [5000, 0, 0], 'this month has $50.00 set aside, none of it the older money: lowering that gives nothing back');
+  assert.deepEqual([F.payoffSetAside(u2, M).inPayoff, Tu.here, rta(assignCat(u2, 'pay', -3500, P2)) - rta(u2)], [5000, 0, 0], 'this month has $50.00 set aside, none of it the older money: lowering that gives nothing back');
   assert.equal(F.payoffShift(u2, P2, -3500, M).delta, 0);
 });
 
@@ -1008,7 +982,7 @@ test('QA4-C (Add). on an earlier month\'s page an Add to an ordinary category co
   assert.equal(rta(d139, P3) - rta(add, P3), 7467, 'that page');
   assert.equal(rta(d139) - rta(add), 7467, 'this month');
 });
-test('QA4-C (Move). on an earlier month\'s page a Move between two ordinary categories costs this month nothing (seed 17)', { todo: 'final cap in payoffHeld (U)' }, () => {
+test('QA4-C (Move). on an earlier month\'s page a Move between two ordinary categories costs this month nothing (seed 17)', () => {
   const d17 = cases.find(c => c.info.seed === 17).d, mv = assignCat(assignCat(d17, 'fun', -27822, P3), 'gas', 27822, P3);
   assert.equal(rta(d17, P3) - rta(mv, P3), 0, 'that page');
   assert.equal(rta(d17) - rta(mv), 0, 'this month');

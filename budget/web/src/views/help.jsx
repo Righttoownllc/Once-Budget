@@ -131,7 +131,7 @@ export const HELP = {
     <p>What happens when card spending is more than the category had.</p>
     <p>During the month it stays red in the category. Cover it then and the money is set aside for the card you used. Or leave it: the category's Cover sheet lets you cover only the cash part.</p>
     <p>With this on, at the end of the month what's left moves into your <b>payoff category</b> as debt to pay down, instead of staying red in the category. That keeps next month clean and shows plainly what you owe.</p>
-    <p>The payoff category shows the card debt it still holds. Paying a card first uses its Ready to pay (money its purchases' categories set aside); anything more pays this debt down, and comes out of Ready to Assign by itself. You don't assign money to record a payment.</p>
+    <p>The payoff category shows the card debt it still holds. A payment pays the card's own purchases first, oldest first; anything more pays this debt down, from money you set aside in the category, then out of Ready to Assign by itself. You don't assign money to record a payment.</p>
     <p>Money you do assign to the payoff category is set aside for your next payment, and goes to the cards in your <b>debt plan's order</b>: each card's minimum first, then the next card by snowball or avalanche. Switch that off and each card gets back what was rolled from it.</p>
   </> },
 

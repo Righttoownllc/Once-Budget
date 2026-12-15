@@ -17,6 +17,11 @@ const st = globalThis.setTimeout; globalThis.setTimeout = (...a) => { const t = 
 const store = await import('../src/store.js');
 const B = await import('../src/budget.js');
 const F = await import('../src/features.js');
+// The generated budgets roll as v1.75.4 and earlier did (qa-oldroll.mjs: the whole card part, split as history gives it): such rolls are
+// on record in real budgets and must keep reading as they did. A roll made now leaves what a payment has paid in its
+// category and records the cards that still owe what moved, so its record is no longer history's split when a card was
+// paid before it (paid-overspend.test.mjs).
+const rollOld = (await import('./qa-oldroll.mjs')).planRollOld(B, F);
 
 const M = B.ym(), P1 = B.addMonths(M, -1), P2 = B.addMonths(M, -2), P3 = B.addMonths(M, -3), N = B.addMonths(M, 1);
 const PAGES = [P3, P2, P1, M, N];
@@ -143,7 +148,7 @@ function gen(seed) {
   // Storage hands transactions back by id, not by date: shuffle, so "the last card takes the rounding" is exercised.
   for (let i = txs.length - 1; i > 0; i--) { const j = int(0, i); [txs[i], txs[j]] = [txs[j], txs[i]]; }
   let d = consolidate({ accounts: [ACCOUNTS[0], ...cards], groups: GROUPS, categories: CATS, months, txs, scheduled: [], rules: [], prefs: { payoff_category_id: 'pay', roll_card_overspending: '1' } });
-  const roll = (from, through) => { d = consolidate(F.planRoll(d, from, through, 'pay').after); };
+  const roll = (from, through) => { d = consolidate(rollOld(d, from, through, 'pay').after); };
   const mode = pick(['all', 'all', 'notnowP1', 'notnowP2']);
   if (mode === 'all') roll(P3, P1); else if (mode === 'notnowP1') roll(P3, P2); else { roll(P3, P3); roll(P1, P1); }
   if (chance(0.4)) d = assignCat(d, 'pay', money(5, 400), pick([P1, M]));

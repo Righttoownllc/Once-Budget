@@ -1,6 +1,6 @@
 // Helpers for the v0.4.0 features. Pure functions over the loaded data.
 import { paydaysBetween, paySchedules } from './paydays.js';
-import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, dataMemo, coverBands, isPartCover, rollByKey, deriveRollSplit, rollRecordFits, ROLL_OF } from './budget.js';
+import { monthView, addMonths, addDays, today, ym, HOLD, BORROW, goalNeed, newestFirst, overspendByAccount, overspendLedger, overspendSplit, payoffHeld, dataMemo, coverBands, isPartCover, rollByKey, deriveRollSplit, rollRecordFits, ROLL_OF, ROLL_EXACT } from './budget.js';
 import { put, uuid, assign, beginBatch, endBatch, setPref, canChangeAll, db, atomically } from './store.js';
 import { fmt, monthLabel, coverageAll, debtList, safeCents } from './budget.js';
 import { budgetId } from './platform.js';
@@ -71,9 +71,9 @@ export function pace(row, month) {
 /**
  * Assignments needed to bring every category with a target up to it: { id, name, add (what it needs),
  * assigned (its Assigned after: what to write; for the payoff category assignedAfterAdd's, so `add` is
- * what arrives) }. In a month after `now` the payoff category is left out (payoffFundable: no assignment
- * there costs this month and that one the same), so the sum of `add` is what Ready to Assign falls by,
- * this month's too. In a month before `now` it stays in, written as it always was there (its Assigned plus
+ * what arrives) }. In a month after `now` the payoff category is left out (payoffFundable: with a payment
+ * dated in that month, an assignment there can cost this month more than that page shows), so the sum of
+ * `add` is what Ready to Assign falls by, this month's too. In a month before `now` it stays in, written as it always was there (its Assigned plus
  * `add`, not assignedAfterAdd's amount): this month's Ready to Assign then never falls by more than `add`.
  */
 export function fillToTargets(data, month, now = ym()) {
@@ -589,7 +589,8 @@ export const isClosedDate = (data, date) => isClosedMonth(data, (date || '').sli
 //        two ids joined by ':' ('pair', kept smaller first).
 //   value: 'id' (an id), 'ids' (JSON list of ids), 'catMap' (JSON object keyed by category id),
 //          'catAcctMap' (JSON object keyed by category id, of objects keyed by account id; the key
-//          '=' in those, ROLL_OF in budget.js, is an amount's name, not an id, and stays as it is),
+//          '=' in those, ROLL_OF in budget.js, is an amount's name, not an id, and stays as it is;
+//          so does its mark '*', ROLL_EXACT),
 //          or { fields: [...] } (JSON list of objects with ids in those fields; a field ending in [] is
 //          a list of ids). None of these: the setting holds no ids.
 const LIST = f => ({ fields: f });
@@ -639,7 +640,7 @@ export function remapPref(row, map) {
   if (rule.value === 'id') value = value && map(value);
   else if (rule.value === 'ids') value = json(v => (Array.isArray(v) ? v.map(map) : v));
   else if (rule.value === 'catMap') value = json(v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [map(k), x])) : v));
-  else if (rule.value === 'catAcctMap') { const keys = (v, keep) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k === keep ? k : map(k), x])) : v); value = json(v => { const o = keys(v); return o === v ? v : Object.fromEntries(Object.entries(o).map(([k, x]) => [k, keys(x, ROLL_OF)])); }); }
+  else if (rule.value === 'catAcctMap') { const keys = (v, keep) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [keep && (k === keep || k === ROLL_EXACT) ? k : map(k), x])) : v); value = json(v => { const o = keys(v); return o === v ? v : Object.fromEntries(Object.entries(o).map(([k, x]) => [k, keys(x, ROLL_OF)])); }); }
   else if (rule.value?.fields) value = json(v => (Array.isArray(v) ? v.map(x => {
     if (!x || typeof x !== 'object') return x;
     const o = { ...x };
@@ -683,7 +684,8 @@ export function freshIds(data) {
 // At month end, a category that ended negative because of credit-card spending hands that shortfall to
 // the payoff category, so it opens the next month clean and the card debt sits in one place. Only the
 // card share rolls: overspending paid by cash or debit is money that's truly gone, so it stays red in
-// its category. Done with assignments in the old month (Ready to Assign doesn't change), one undoable
+// its category. So does a card purchase the card has been paid for by the end of the month: that cash
+// is gone too, so it's cash overspending (overspendSplit's paid part), not card debt. Done with assignments in the old month (Ready to Assign doesn't change), one undoable
 // batch per month, and never twice for the same month (household_prefs.rolled_through).
 export const rollSettings = data => ({
   on: data.prefs?.roll_card_overspending === '1',
@@ -691,14 +693,18 @@ export const rollSettings = data => ({
   through: data.prefs?.rolled_through || null,
 });
 
-/** What would roll for one month: [{ id, name, amount, assigned, byCard }] (amount = card share of the shortfall; byCard: { acctId: cents } of it). */
+/**
+ * What would roll for one month: [{ id, name, amount, assigned, byCard, paid? }] (amount = card share of the
+ * shortfall; byCard: { acctId: cents } of it; paid: the part left behind as cash, when there is one). Only what the cards still owe at the end of `month`: the
+ * part of a card purchase a payment has paid by then is cash overspending and stays (overspendSplit).
+ */
 export function rollMoves(data, month, payoffId) {
   const v = monthView(data, month);
   const moves = [];
   for (const g of v.groups) for (const r of g.rows) {
     if (r.id === payoffId || r.id === HOLD || r.available >= 0) continue;   // income categories aren't in v.groups
-    const { card: amount, byCard } = overspendByAccount(data, month, r.id, r.available);   // card debt left in its ledger
-    if (amount > 0) moves.push({ id: r.id, name: r.name, amount, assigned: r.assigned, byCard });
+    const { card: amount, byCard, paidTotal } = overspendSplit(data, month, r.id, r.available);   // card debt left in its ledger, still unpaid
+    if (amount > 0) moves.push({ id: r.id, name: r.name, amount, assigned: r.assigned, byCard, ...(paidTotal ? { paid: paidTotal } : {}) });
   }
   return moves;
 }
@@ -710,6 +716,7 @@ export function planRoll(data, from, through, payoffId) {
   for (let m = from; m && m <= through; m = addMonths(m, 1)) {
     const moves = rollMoves(d, m, payoffId);
     if (!moves.length) continue;
+    const owes = payoffHeld(d, m).byCard;   // before this roll: what each card still owes, by category
     const total = moves.reduce((s, x) => s + x.amount, 0);
     const pay = monthView(d, m).groups.flatMap(g => g.rows).find(r => r.id === payoffId);
     plan.push({ month: m, moves, total, payoffAssigned: (pay?.assigned || 0) - total });
@@ -724,7 +731,16 @@ export function planRoll(data, from, through, payoffId) {
     // Whether it had rolled is read from 'rolled:<month>' only, never from the shares on record: those
     // can be left over from a roll undone since (mergeRolledBy). splitOf: the total splitAll divides.
     const split = deriveRollSplit(d, ym(), { [m]: Object.fromEntries(moves.map(x => [x.id, had[x.id] ? had[x.id] + x.amount : x.amount])) })[m];
-    for (const x of moves) { x.splitAll = split[x.id] || {}; x.split = had[x.id] ? x.byCard : x.splitAll; x.splitOf = had[x.id] ? had[x.id] + x.amount : x.amount; }
+    // A first roll that leaves a paid part behind (x.paid), or whose split from history would put more
+    // on a card than that card still owes of the category's purchases (it has been paid since, so that
+    // share would count as paid out of Ready to Assign the moment the roll ran): the cards the unpaid
+    // debt is on (byCard) instead, marked ROLL_EXACT so the ledger takes it off those cards' purchases.
+    for (const x of moves) {
+      x.splitAll = split[x.id] || {};
+      const over = by => Object.entries(by).some(([id, c]) => c > (owes[id]?.byCat[x.id] || 0));
+      if (!had[x.id] && (x.paid || (over(x.splitAll) && !over(x.byCard)))) x.splitAll = { ...x.byCard, [ROLL_EXACT]: 0 };
+      x.split = had[x.id] ? x.byCard : x.splitAll; x.splitOf = had[x.id] ? had[x.id] + x.amount : x.amount;
+    }
     const by = mergeRolledBy(d.prefs?.[rollByKey(m)], moves, had);
     const prefs = { ...d.prefs };
     if (by) prefs[rollByKey(m)] = by; else delete prefs[rollByKey(m)];
@@ -1170,7 +1186,21 @@ async function coverWrite(data, month, ids, src, amount, caps, card = null) {
     // An ordinary cover (no part) gets assignedAfter too, so its note goes when the assignment is
     // lowered by hand (coverNotes); the ledger, older versions' included, reads it only with a part.
     const part = caps ? (card ? 'card' : 'cash') : early > 0 ? 'here' : null;
-    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}) } : {}), assignedAfter });
+    // A cash-part cover that reaches into card purchases paid since (overspendSplit's paid part, which
+    // counts as cash): after the real cash part, the rest is logged per card as that card's part, marked
+    // paid (shown as cash), each with its own band of the assigned, so the ledger takes it off the
+    // purchases on the card that was paid and not off another card's, which can still wait.
+    let bits = null;
+    if (part === 'cash') {
+      const o = coverableLedger(data, month, r.id, r.available);
+      let rest = o.paidTotal ? take - Math.min(take, o.cash - o.paidTotal) : 0, at = assignedAfter - rest;
+      if (rest > 0) {
+        bits = take > rest ? [{ amount: take - rest, part, assignedAfter: at }] : [];
+        for (const [acct, c] of Object.entries(o.paid)) { const u = Math.min(rest, c); if (u > 0) { rest -= u; at += u; bits.push({ amount: u, part: 'card', acct, paid: 1, assignedAfter: at }); } }
+        if (rest > 0) bits = null;   // never: the cash part is the real cash plus the paid parts
+      }
+    }
+    took.push({ cat: r.id, amount: take, ...(part ? { part, ...(card && caps ? { acct: card } : {}) } : {}), assignedAfter, ...(bits ? { bits } : {}) });
     left -= take;
   }
   const used = amount - left;
@@ -1186,7 +1216,7 @@ async function coverWrite(data, month, ids, src, amount, caps, card = null) {
     // Where each cover came from ('next' too), so both categories can say so and link to each other.
     // The ledger reads cash-part covers from here only: a repaid borrow still covered what it covered.
     let log = []; try { log = JSON.parse(data.prefs?.[coverKey(month)] || '[]'); } catch {}
-    await S(coverKey(month), JSON.stringify([...log, ...took.map(({ cat, ...t }) => ({ to: cat, from: src, ...t, date: today() }))].slice(-60)));
+    await S(coverKey(month), JSON.stringify([...log, ...took.flatMap(({ cat, bits, ...t }) => (bits || [t]).map(b => ({ to: cat, from: src, ...b, date: today() })))].slice(-60)));
   }
   return { used, took, data: d };
 }
@@ -1333,7 +1363,7 @@ export function spendSplit(data, month, catId) {
 export function cardPartOfOverspend(data, month, row) {
   const s = rollSettings(data);
   if (!s.on || !s.payoff || row.id === s.payoff || row.available >= 0 || month < ym()) return 0;
-  return overspendByAccount(data, month, row.id, row.available).card;
+  return overspendSplit(data, month, row.id, row.available).card;
 }
 
 // The rolls still to run before `month` (this month or a later one, rolling on), worked out with planRoll
@@ -1410,7 +1440,7 @@ export function coverableLedger(data, month, catId, available) {
   const s = rollSettings(data);
   const ahead = catId === s.payoff || catId === HOLD ? null : rollsAhead(data, month);
   const r = ahead?.rolled.get(catId) || 0;
-  return r ? overspendLedger(ahead.after, month, catId, available + r) : overspendLedger(data, month, catId, available);
+  return r ? overspendSplit(ahead.after, month, catId, available + r) : overspendSplit(data, month, catId, available);
 }
 
 /** What of a category's overspending (a monthView row) can be covered in `month`: all of it, less rollsBefore. */
@@ -1522,8 +1552,9 @@ export function cardRollWhen(data, month) {
 
 /**
  * One overspent category's overspending in `month` by how it was paid, as the category sheet's
- * Overspent block splits it: cash (cash, debit or an off-budget card: coverableLedger's cash part, the
- * one to cover now) and cards [{ id, name, amount, here, before }] (one per on-budget card, most first:
+ * Overspent block splits it: cash (cash, debit or an off-budget card, and card purchases the card has
+ * been paid for since, paid: { acctId: cents }, paidTotal: coverableLedger's cash part, the one to cover
+ * now) and cards [{ id, name, amount, here, before }] (one per on-budget card, most first:
  * here = what can be covered in `month`, before = [[when, cents]] card debt that moves to the payoff
  * category before `month`, rollsBefore). card = all of the cards' amounts. offCard: some of the cash
  * part was on an off-budget card.
@@ -1540,14 +1571,15 @@ export function overspendParts(data, month, row) {
     .filter(k => k.amount > 0)
     .sort((x, y) => y.amount - x.amount || x.name.localeCompare(y.name));
   const offCard = o.pieces.some(p => !p.card && p.acct && acct(p.acct)?.type === 'credit' && !acct(p.acct)?.on_budget);
-  return { cash: o.cash, cards, card: cards.reduce((t, k) => t + k.amount, 0), early: early.total, offCard };
+  return { cash: o.cash, cards, card: cards.reduce((t, k) => t + k.amount, 0), early: early.total, offCard, paid: o.paid || {}, paidTotal: o.paidTotal || 0 };
 }
 
 /**
  * The Budget header's three status tiles for `month`, and the lists they filter to:
- * cash: the cash or debit part of every overspent category (what has to be covered now; card debt never
+ * cash: the cash or debit part of every overspent category, with card purchases the card has been paid
+ * for since (overspendSplit's paid part: that cash is gone too) (what has to be covered now; card debt never
  * counts, nor card debt that already rolls to the payoff category before `month`); cashCats [{ r, ...parts }]
- * with a cash part, most cash first. card: everything overspent on budget cards (the coverable card
+ * with a cash part, most cash first. card: everything overspent on budget cards and still owed there (the coverable card
  * parts and card debt that rolls before `month`); cardCats, those with any, most first. payoffDebt: the
  * payoff category's shortfall (moneyCheck), listed under On cards, not counted in either total.
  * check: Money check's bookkeeping items (no overspending, no payoff debt): { uncategorized, dups,
@@ -1580,10 +1612,21 @@ function payoffRowOf(data, month) {
 /** `data` with `delta` more (or, negative, less) assigned to the payoff category in `month`. */
 function withPayoffDelta(data, month, delta) {
   if (!delta) return data;
+  // The last few copies are kept per data: a search (payoffUnassignFor) and the sheet that then shows its
+  // answer (payoffShift) ask for the same one, and the screens' math is cached by the copy's identity.
+  let kept = deltaMemo.get(data);
+  if (!kept) deltaMemo.set(data, kept = new Map());
+  const key = month + '|' + delta;
+  let d = kept.get(key);
+  if (d) return d;
   const id = rollSettings(data).payoff;
   const now = data.months.filter(b => b.category_id === id && b.month === month && !b.deleted).reduce((t, b) => t + safeCents(b.assigned), 0);
-  return withAssign(data, id, month, now + delta);
+  d = withAssign(data, id, month, now + delta);
+  if (kept.size >= 8) kept.delete(kept.keys().next().value);
+  kept.set(key, d);
+  return d;
 }
+const deltaMemo = new WeakMap();
 
 /**
  * What to add to the payoff category's Assigned in `month` so that `x` more counts there: its Available
@@ -1595,10 +1638,10 @@ function withPayoffDelta(data, month, delta) {
  * rises by x), not by assuming where the unseen part lies: it's at the front normally, but behind the
  * hole a negative assignment in `month` leaves. Every write INTO the payoff category that names an amount
  * goes through this (assignedAfterAdd), so the amount the screen states is the amount that moves.
- * That holds as seen from `month`. Which payments count as beyond what was set aside depends on the month
- * looked from (payoffHeld counts the capped part of a card's held debt in the month being viewed), so
- * it's used on this month's page only (payoffFundable): written on another month's page, later or earlier,
- * it would cost this month more than the amount named.
+ * That holds as seen from `month`. Money assigned in a month is there for that month's payments and every
+ * later one (payoffHeld walks in date order), so the unseen part is a matter of where the assignment is
+ * written: it's used on this month's page only (payoffFundable). Written on an earlier month's page it
+ * would also re-label payments made since; on a later one, this month carries it in full.
  */
 export function payoffAssignFor(data, month, x) {
   if (!(x > 0)) return 0;
@@ -1645,9 +1688,7 @@ export function payoffAbsorb(data, month) {
  * aside (payoffAssignFor's unseen part: on that page it's in Assigned and nowhere else); counts is the
  * rest, which is in the category's Available. Payments use what's assigned first, so lowering Assigned
  * takes from counts first: Zero gives back exactly counts, and with counts 0 lowering it changes nothing
- * on that page. Another month's page can split the same Assigned differently (payoffHeld counts the capped
- * part of held debt in the month viewed), and this month's Ready to Assign always carries a later month's
- * Assigned in full.
+ * on that page. (This month's Ready to Assign always carries a later month's Assigned in full.)
  */
 export function payoffMatched(data, month) {
   const row = payoffRowOf(data, month);
@@ -1761,40 +1802,99 @@ function computePaymentsToFund(data, month, t0) {
 }
 
 /**
- * Money set aside in the payoff category in `month`: what's been assigned or covered into it and not
- * used by card payments yet. { total, funded, spare, cards: [{ id, name, amount, ready }] }: funded = what
- * the cards' Ready to pay takes from it (coverageAll's fromPayoff, per card), spare = its Available above
- * $0.00. total is what can be taken back to Ready to Assign (or moved to another category).
+ * Money set aside for card payments in `month`: every budget card's Ready to pay (what its purchases'
+ * categories paid for, and what the payoff category's money gives it), plus what the payoff category
+ * holds that no card needs. { total, funded, spare, inPayoff, cards: [{ id, name, amount, ready, fromPayoff }] }:
+ * amount = that card's Ready to pay (fromPayoff: the part of it from the payoff category's money,
+ * coverageAll), funded = their sum, spare = the category's Available above $0.00, inPayoff = the part of
+ * the total that is the payoff category's own money (the cards' fromPayoff and spare: what was assigned
+ * or covered into it and not used by a payment yet). total is what can be taken back to Ready to Assign
+ * (payoffTakeable).
  */
 export function payoffSetAside(data, month) {
   const row = payoffRowOf(data, month);
-  const out = { total: 0, funded: 0, spare: 0, cards: [] };
+  const out = { total: 0, funded: 0, spare: 0, inPayoff: 0, cards: [] };
   if (!row) return out;
   const cov = coverageAll(data, month);
   for (const a of data.accounts) {
     const c = cov[a.id];
-    if (a.type !== 'credit' || !(c?.fromPayoff > 0)) continue;
-    out.cards.push({ id: a.id, name: a.name, amount: c.fromPayoff, ready: c.ready });
-    out.funded += c.fromPayoff;
+    if (a.type !== 'credit' || !a.on_budget || !(c?.ready > 0)) continue;
+    out.cards.push({ id: a.id, name: a.name, amount: c.ready, ready: c.ready, fromPayoff: c.fromPayoff || 0 });
+    out.funded += c.ready;
+    out.inPayoff += c.fromPayoff || 0;
   }
   out.spare = Math.max(0, row.available);
+  out.inPayoff += out.spare;
   out.total = out.funded + out.spare;
   return out;
 }
 
 /**
- * The most, up to `cap`, that lowering the payoff category's Assigned in an earlier `month` gives back in
- * full: Ready to Assign rises by exactly that much on that month's page and on this month's (`now`), and
- * this month's set-aside money falls by it. Money set aside then and used by a payment in a month between
- * doesn't come back (lowering that assignment only turns the payment into one beyond what was set aside),
- * so it's found by simulation: the first cents come back in full, and past the last one that does, none.
+ * How much to lower the payoff category's Assigned in `month` (this month) so that `x` leaves it: its
+ * Available falls by exactly x, and Ready to Assign rises by exactly x. Almost always x itself. The mirror
+ * of payoffAssignFor: money assigned this month that a payment made this month has used isn't there to take
+ * (lowering Assigned by it only turns that payment into one beyond what was set aside, which changes
+ * nothing anyone sees), so the assignment is lowered past it. Found against the data as it is (the
+ * smallest lowering whose fall is x); null when no lowering gives exactly x.
+ * fall(y), what lowering by y takes off the category's Available, never falls as y grows and grows by 0
+ * or 1 per cent: fall(y) = y less what payments made in `month` had used of the money set aside and now
+ * take out of Ready to Assign instead (payoffHeld's paidDown). That part is never more than the cards'
+ * transactions in `month` and what rolled in it come to, so x plus that much is always far enough; from
+ * there, coming down by what fall is over x never undershoots (a cent less lowers fall by a cent at
+ * most) and lands on a lowering that gives exactly x in a step or two, whatever the amount typed. It's
+ * the smallest one when a cent less gives less; otherwise (fall stands still at x for a stretch) the
+ * smallest is found by bisection below it. A handful of simulations for any amount, where stepping up
+ * from x by what's still missing took one per `x` cents of used money (QA D2).
+ */
+function payoffUnassignFor(data, month, x) {
+  if (!(x > 0)) return 0;
+  const row = payoffRowOf(data, month);
+  if (!row) return null;
+  const fall = y => row.available - payoffRowOf(withPayoffDelta(data, month, -y), month).available;
+  let lo = x, f = fall(x);   // lo: the biggest lowering known to give less than x
+  if (f === x) return x;
+  if (f > x) return null;
+  let hi = x + payoffUsedBound(data, month), fh = fall(hi);
+  for (let i = 0; i < 40 && fh < x; i++) { lo = hi; hi *= 2; fh = fall(hi); }
+  if (fh < x) return null;
+  for (let i = 0; i < 4 && fh > x && hi - (fh - x) > lo; i++) { hi -= fh - x; fh = fall(hi); }
+  // The usual end: exactly x here, and less a cent below.
+  if (fh === x && hi - lo > 1) { const below = fall(hi - 1); if (below < x) lo = hi - 1; else { hi -= 1; fh = below; } }
+  while (hi - lo > 1) { const mid = lo + Math.floor((hi - lo) / 2), fm = fall(mid); if (fm >= x) { hi = mid; fh = fm; } else lo = mid; }
+  return fh === x ? hi : null;
+}
+/**
+ * No more than this much of the money set aside can have been used in `month`: every transaction on a
+ * budget card in `month`, whichever way it goes (payments and refunds use it; a purchase on a card in
+ * credit can), plus what rolled in `month` (a roll counts what a payment had already paid as used).
+ */
+function payoffUsedBound(data, month) {
+  const cards = new Set(data.accounts.filter(a => a.type === 'credit' && a.on_budget).map(a => a.id));
+  let sum = 0;
+  for (const t of data.txs) if (cards.has(t.account_id) && t.date.slice(0, 7) === month) sum += Math.abs(safeCents(t.amount));
+  for (const x of Object.values(jsonObject(data.prefs?.[rollKey(month)]) || {})) if (x > 0) sum += safeCents(x);
+  return sum;
+}
+/** What a take-back of `x` on `month`'s page lowers the payoff category's Assigned by there: x, or on this month's page payoffUnassignFor's amount (null: can't be taken exactly). */
+const takeWrite = (data, month, x, now) => (month === now ? payoffUnassignFor(data, month, x) : x);
+
+/**
+ * The most, up to `cap`, that taking back on `month`'s page gives back in full: Ready to Assign rises by
+ * exactly that much on that month's page and on this month's (`now`), and the set-aside money falls by it
+ * (this month's; on a later month's page, that page's). Money set aside in an earlier month and used by a payment
+ * since doesn't come back (lowering that assignment only turns the payment into one beyond what was set
+ * aside), so it's found by simulation: the first cents come back in full, and past the last one that
+ * does, none.
  */
 function payoffStillThere(data, month, cap, now) {
   if (!(cap > 0)) return 0;
-  const r0 = monthView(data, month).ready_to_assign, n0 = monthView(data, now).ready_to_assign, s0 = payoffSetAside(data, now).total;
+  const at = month < now ? now : month;   // where the money is seen to leave: this month, or the later page itself
+  const r0 = monthView(data, month).ready_to_assign, n0 = monthView(data, now).ready_to_assign, s0 = payoffSetAside(data, at).total;
   const ok = x => {
-    const d = withPayoffDelta(data, month, -x);
-    return monthView(d, month).ready_to_assign - r0 === x && monthView(d, now).ready_to_assign - n0 === x && s0 - payoffSetAside(d, now).total === x;
+    const y = takeWrite(data, month, x, now);
+    if (y === null) return false;
+    const d = withPayoffDelta(data, month, -y);
+    return monthView(d, month).ready_to_assign - r0 === x && monthView(d, now).ready_to_assign - n0 === x && s0 - payoffSetAside(d, at).total === x;
   };
   if (ok(cap)) return cap;
   if (!ok(1)) return 0;
@@ -1803,38 +1903,55 @@ function payoffStillThere(data, month, cap, now) {
   return lo;
 }
 
+const takeMemo = new WeakMap();
 /**
- * How much of the payoff category's set-aside money can be taken out (back to Ready to Assign, or moved
- * to another category) on `month`'s page: { total (payoffSetAside's), here, earlier, at }.
- * This month (`now`) it's all of it. In a later month it's only what was assigned to the category
- * in that month itself: taking more would leave a negative assignment there, and this month would still
- * show that money behind the cards while its Ready to Assign rose (the same money shown twice). The rest
- * (earlier = total - here) sits in an earlier month: `at` is the page to take it back on (the nearest
- * earlier month that has some of its own, else this month); null when there's none.
+ * How much of the money set aside for card payments can be taken back to Ready to Assign on `month`'s
+ * page: { total (payoffSetAside's), here, earlier, at }.
+ * This month (`now`) it's all of it: the cards' Ready to pay, whether it comes from their purchases'
+ * categories or from the payoff category's money, and what the category holds that no card needs. (Less
+ * only where it can't be taken to the cent: payoffStillThere.)
+ * In a later month it's only what was assigned to the payoff category in that month itself and is still
+ * its own money there (inPayoff): taking more would leave a negative assignment there, and this month
+ * would still show that money behind the cards while its Ready to Assign rose (the same money shown
+ * twice). The rest (earlier = total - here) sits in
+ * an earlier month: `at` is the page to take it back on (the nearest earlier month that has some of its
+ * own, else this month); null when there's none.
  * In an earlier month it's what is still set aside now: at most that page's amount and this month's, and
  * no more than comes back in full (payoffStillThere). total - here of that page's money has been used by a
  * payment or taken back since (earlier is 0, at null: this month's page shows what's set aside now).
+ * Cached per data, month and `now`; read-only.
  */
 export function payoffTakeable(data, month, now = ym()) {
-  const total = payoffSetAside(data, month).total;
-  if (month === now) return { total, here: total, earlier: 0, at: null };
+  const memo = dataMemo(takeMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs]);
+  const key = month + '|' + now;
+  let r = memo.get(key);
+  if (!r) memo.set(key, r = computeTakeable(data, month, now));
+  return r;
+}
+function computeTakeable(data, month, now) {
+  const page = payoffSetAside(data, month), total = page.total;
+  if (month === now) return { total, here: payoffStillThere(data, month, total, now), earlier: 0, at: null };
   if (month < now) return { total, here: payoffStillThere(data, month, Math.min(total, payoffSetAside(data, now).total), now), earlier: 0, at: null };
   const own = m => Math.max(0, payoffRowOf(data, m)?.assigned || 0);
-  const here = Math.min(total, own(month));
+  const mine = m => Math.min(payoffSetAside(data, m).inPayoff, own(m));
+  const here = payoffStillThere(data, month, mine(month), now);
   let at = null;
-  if (total > here) { at = addMonths(month, -1); while (at > now && !(Math.min(payoffSetAside(data, at).total, own(at)) > 0)) at = addMonths(at, -1); }
+  if (total > here) { at = addMonths(month, -1); while (at > now && !(mine(at) > 0)) at = addMonths(at, -1); }
   return { total, here, earlier: total - here, at };
 }
 
 /**
- * What changing the payoff category's money in `month` by `delta` does, by simulation: delta > 0 funds
- * that much more (payoffAssignFor's assignment, as a Fund writes), delta < 0 takes that much back to
- * Ready to Assign (at most payoffTakeable's `here`: all that's set aside, in a month after `now` what
- * was assigned in that month, in a month before it what's still set aside now). { delta (as applied),
- * assigned (the category's Assigned in `month` after it: what to write), at, rta, rtaAfter, cards: [{ id,
- * name, before, after }] } with the cards whose Ready to pay changes, in account order. rta, rtaAfter and
- * the cards are `at`'s: `month`'s own, or for an earlier month this month's (`now`), which is what the
- * change does to the budget as it stands.
+ * What changing the money set aside for card payments in `month` by `delta` does, by simulation: delta > 0
+ * funds that much more into the payoff category (payoffAssignFor's assignment, as a Fund writes), delta < 0
+ * takes that much back to Ready to Assign (at most payoffTakeable's `here`: this month all that's set
+ * aside, in a month after `now` what was assigned in that month, in a month before it what's still set
+ * aside now). A take-back is a lower assignment in the payoff category, below $0.00 when it takes more
+ * than the category's own money: the cards' balances and every other category stay as they are, and the
+ * part of a balance no longer set aside is the payoff category's shortfall, to fund like any card debt.
+ * { delta (as applied), assigned (the category's Assigned in `month` after it: what to write), at, rta,
+ * rtaAfter, cards: [{ id, name, before, after }] } with the cards whose Ready to pay changes, in account
+ * order. rta, rtaAfter and the cards are `at`'s: `month`'s own, or for an earlier month this month's
+ * (`now`), which is what the change does to the budget as it stands.
  */
 export function payoffShift(data, month, delta, now = ym()) {
   const row = payoffRowOf(data, month);
@@ -1842,7 +1959,7 @@ export function payoffShift(data, month, delta, now = ym()) {
   const v = monthView(data, at);
   if (!row) return { delta: 0, assigned: 0, at, rta: v.ready_to_assign, rtaAfter: v.ready_to_assign, cards: [] };
   if (delta < 0) delta = -Math.min(-delta, payoffTakeable(data, month, now).here) || 0;
-  const extra = delta > 0 ? payoffAssignFor(data, month, delta) : delta;
+  const extra = delta > 0 ? payoffAssignFor(data, month, delta) : delta < 0 ? -(takeWrite(data, month, -delta, now) ?? -delta) : 0;
   const after = withPayoffDelta(data, month, extra);
   const c0 = coverageAll(data, at), c1 = coverageAll(after, at);
   const cards = [];
@@ -1852,6 +1969,20 @@ export function payoffShift(data, month, delta, now = ym()) {
     if (before !== then) cards.push({ id: a.id, name: a.name, before, after: then });
   }
   return { delta, assigned: row.assigned + extra, at, rta: v.ready_to_assign, rtaAfter: monthView(after, at).ready_to_assign, cards };
+}
+
+/**
+ * What a card's coverage (coverageAll) shows of the payoff category's shortfall, in words, for Accounts'
+ * "not covered by the budget" line: [{ amount, text }], the sentence being fmt(amount) + text. Card
+ * overspending rolled there is named as rolled; card balance that was set aside and taken back to Ready
+ * to Assign (the coverage's `back`, a part of its `rolled`) as taken back; a card with both gets both.
+ */
+export function payoffDebtLines(c, payoffName) {
+  const name = payoffName || 'your payoff category', back = Math.max(0, Math.min(c?.back || 0, c?.rolled || 0)), rolled = (c?.rolled || 0) - back;
+  const out = [];
+  if (rolled > 0) out.push({ amount: rolled, text: ` is card overspending rolled into ${name}: fund it on the Budget tab. ` });
+  if (back > 0) out.push({ amount: back, text: ' was set aside for this card and taken back to Ready to assign: fund it on the Budget tab. ' });
+  return out;
 }
 
 /** payoffShift's cards as a sentence: "Visa Demo's Ready to pay drops to $160.00; Store card's to $0.00." ('' when none changes). */
@@ -1868,10 +1999,10 @@ export function fundNote(data, month, amount, names) {
 }
 
 /**
- * Takes `amount` of the payoff category's set-aside money back to Ready to Assign: a lower assignment in
- * `month`, one history batch (Undo puts it back). At most payoffTakeable's `here` (in a month after `now`,
- * only what was assigned in that month; in a month before it, only what's still set aside now). Returns
- * the amount taken.
+ * Takes `amount` of the money set aside for card payments back to Ready to Assign: a lower assignment in
+ * the payoff category in `month` (payoffShift's), one history batch (Undo puts it back). At most
+ * payoffTakeable's `here` (in a month after `now`, only what was assigned in that month; in a month before
+ * it, only what's still set aside now). Returns the amount taken.
  */
 export async function takeBackFromPayoff(data, month, amount, now = ym()) {
   if (isClosedMonth(data, month)) throw new Error(`${monthLabel(month)} is closed`);
@@ -1939,7 +2070,8 @@ export async function undoBorrow(data, month, item) {
  * household_prefs "covers:<month>": [{ to, from ('rta', 'next' or a category id), amount, date, part?, acct?, assignedAfter? }],
  * newest last; assignedAfter is `to`'s assigned right after the cover (ordinary covers logged before
  * 1.75.0 have none). part 'cash' marks a cover of only the cash part;
- * part 'card' with acct (a credit card's account id) a cover of only that card's part; part 'here' a
+ * part 'card' with acct (a credit card's account id) a cover of only that card's part (with paid: 1, of
+ * purchases on that card paid since, which were covered as part of the cash part); part 'here' a
  * whole-category cover in a later month with rolling on, capped to leave out card debt that rolls
  * before it (it pays cash, then that month's card pieces).
  */

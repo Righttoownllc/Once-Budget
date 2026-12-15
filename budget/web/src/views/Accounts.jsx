@@ -6,7 +6,7 @@ import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
 import { pop } from '../fun.js';
-import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth } from '../features.js';
+import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth, payoffDebtLines } from '../features.js';
 import { CoverSheet } from './Cover.jsx';
 import { SearchResults } from './Search.jsx';
 import { CsvImport } from './CsvImport.jsx';
@@ -516,7 +516,7 @@ function CoverageCard({ acct, data, onPay }) {
         <div class="head">
           <b class="neg"><span class="money">{fmt(c.uncovered)}</span> not covered by the budget.</b>{' '}
           {c.overspent > 0 && <><span class="money">{fmt(c.overspent)}</span> is in overspent categories — cover them on the Budget tab. </>}
-          {c.rolled > 0 && <><span class="money">{fmt(c.rolled)}</span> is card overspending rolled into {payoff?.name || 'your payoff category'}: fund it on the Budget tab. </>}
+          {payoffDebtLines(c, payoff?.name).map(l => <><span class="money">{fmt(l.amount)}</span>{l.text}</>)}
           {c.uncategorized > 0 && (payoff
             ? <><span class="money">{fmt(c.uncategorized)}</span> is uncategorized (often the starting balance). <button class="link" onClick={async () => {
                 beginBatch(`Starting debt → ${payoff.name}`);

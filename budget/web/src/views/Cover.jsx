@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { createPortal } from 'preact/compat';
 import { useState } from 'preact/hooks';
 import { useModal, nav } from '../main.jsx';
@@ -52,6 +53,18 @@ const hintOff = () => { try { return localStorage.getItem(HINT_KEY) === '1'; } c
  * isn't overspent, so the wording says fund, not cover. limit: fund at most this much (Accounts' Payments
  * to fund and "Fund minimums": paymentsToFund's amounts); note: a line saying what that amount does.
  */
+/**
+ * The one line that says part of a cash part was on a card paid since: "$100.00 of this was on Visa
+ * Demo, which has been paid since: it needs covering now." paid: { acctId: cents } (overspendSplit's,
+ * or several categories' added up). Nothing when there's none.
+ */
+export function PaidSince({ data, paid }) {
+  const l = Object.entries(paid || {}).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]);
+  if (!l.length) return null;
+  const name = id => data.accounts.find(a => a.id === id)?.name || 'a card';
+  return <>{l.map(([id, c], i) => <Fragment key={id}>{i > 0 && (i === l.length - 1 ? ' and ' : ', ')}<span class="money">{fmt(c)}</span>{i ? '' : ' of this was'} on {name(id)}</Fragment>)}, which {l.length < 2 ? 'has' : 'have'} been paid since: it needs covering now.</>;
+}
+
 export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only = null, limit = null, note = null }) {
   useModal(onClose);
   const [busy, setBusy] = useState(false);
@@ -247,6 +260,10 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
     const stay = Object.entries(byCard).filter(([, x]) => x > 0).sort((a, b) => b[1] - a[1]).map(([id, x]) => `${fmt(x)} on ${acctName(id)}`);
     return `The cash or debit part.${stay.length ? ` ${and(stay)} ${stay.length === 1 ? 'stays on the card' : 'stay on the cards'}.` : ''}`;
   };
+  // Card purchases the card has been paid for since: part of the cash to cover (overspendSplit's paid part).
+  const paid = {};
+  if (!onlyCard) for (const r of over) for (const [id, x] of Object.entries(ledger[r.id].paid || {})) paid[id] = (paid[id] || 0) + x;
+  const paidLine = Object.values(paid).some(x => x > 0);
 
   // Card debt left out because it rolls before this month: how much, and when it moves.
   const rollsOutLine = () => {
@@ -262,10 +279,12 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
     </> : only ? <>
       <div class="row between"><b class="ttl">Cover <span class="money">{fmt(left)}</span> of {what}</b><button class="ghost" onClick={onClose}>Cancel</button></div>
       <span class="head">{moneyText(onlyLine())}</span>
+      {paidLine && <span class="head" role="note"><PaidSince data={data} paid={paid} /></span>}
     </> : <>
       <div class="row between"><b class="ttl">{coverable > 0 ? <>Cover <span class="money">{fmt(coverable)}</span> overspent</> : 'Nothing to cover here'} <Help k="cover" /></b><button class="ghost" onClick={onClose}>Cancel</button></div>
       <span class="head">{moneyText(over.length === 1 || !overHere.length ? `${over.length === 1 ? over[0].name : what} ${over.length === 1 ? 'is' : 'are'} overspent in ${monthLabel(month)}.` : overHere.map(x => `${x.r.name} ${fmt(-x.amount)}`).join(' · '))}{coverable > 0 && ' Where should the money come from?'}</span>
       {earlyTotal > 0 && <span class="head rollsout" role="note">{moneyText(rollsOutLine())}</span>}
+      {paidLine && <span class="head" role="note"><PaidSince data={data} paid={paid} /></span>}
     </>}
     {!only && cardHere > 0 && <>
       <div class="seg" role="group" aria-label="How much to cover">
@@ -345,9 +364,8 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
       </div>
       {!rtaCovers && <div class="coverlast">
         <button class="pick coverpick" disabled={busy} onClick={() => take('next', left, `${nextName}'s money`)}>
-          <span class="col" style="min-width:0"><b>Take from {nextName}'s money</b>{/* Funding: no figure for next month's Ready to assign. With money already assigned to the payoff category
-                next month (or a payment dated then), that page can fall by more than this (payoffHeld counts by the
-                month viewed); this month's figures are exact. */}
+          <span class="col" style="min-width:0"><b>Take from {nextName}'s money</b>{/* Funding: no figure for next month's Ready to assign. With a payment dated next month that goes beyond
+                what is set aside then, that page can fall by a different amount; this month's figures are exact. */}
             <span class="head">{fund ? <>Funds it now; it comes out of {nextName}'s money</> : <>Covers it all now; <span class="money">{fmt(left)}</span> comes off {nextName}'s Ready to assign</>}</span></span>
           <span class="money" style="font-weight:600;flex:none">{Verb} {fmt(left)}</span>
         </button>

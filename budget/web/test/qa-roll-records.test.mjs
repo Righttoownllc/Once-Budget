@@ -14,6 +14,11 @@ const st = globalThis.setTimeout; globalThis.setTimeout = (...a) => { const t = 
 const store = await import('../src/store.js');
 const B = await import('../src/budget.js');
 const F = await import('../src/features.js');
+// QA-R1 to R6 and QA-S5 roll as v1.75.4 and earlier did (qa-oldroll.mjs: the whole card part, split as history gives it): such rolls are
+// on record in real budgets and must keep reading as they did. A roll made now leaves what a payment has paid in its
+// category and records the cards that still owe what moved, so its record is no longer history's split when a card was
+// paid before it (paid-overspend.test.mjs).
+const FOLD = (await import('./qa-oldroll.mjs')).withOldRoll(B, F);
 const C = await import('../src/connect.js');
 const { gen, strip, consolidate, asg } = await import('./qa-rollgen.mjs');
 const { db } = store;
@@ -58,7 +63,7 @@ const blank = (txs, months = []) => ({
 /** Last month rolled on the data as it stood at its end, then everything dated later added. */
 const rolledP1 = d => {
   const then = { ...d, txs: d.txs.filter(t => t.date.slice(0, 7) <= P1), months: d.months.filter(b => b.month <= P1) };
-  const { after } = F.planRoll(then, P1, P1, 'pay');
+  const { after } = FOLD.planRoll(then, P1, P1, 'pay');
   return consolidate({ ...d, months: [...after.months, ...d.months.filter(b => b.month > P1)], prefs: { ...after.prefs, rolled_through: P1 } });
 };
 const lastDayP1 = B.addDays(M + '-01', -1);
@@ -94,18 +99,24 @@ test('QA-R4. money assigned to Card payoff: in the roll\'s month the payment use
   assert.ok(shows(mk(P1)) === '85000 / 0 / 5000', shows(mk(P1)));
   // $1,000.00 in; $50.00 in Hobbies; $100.00 assigned to Card payoff this month; $100.00 of unbudgeted groceries paid in cash last month.
   assert.ok(shows(mk(M)) === '75000 / 10000 / 5000', shows(mk(M)));
-  assert.ok(F.payoffTakeable(mk(M), M).here === 10000, 'all of it can go back to Ready to assign: ' + F.payoffTakeable(mk(M), M).here);
+  // All of it can go back to Ready to assign. That was the $100.00 in Card payoff; since the payment-attribution
+  // change what the cards' categories set aside can be taken back too, here Visa Demo's $50.00 from Hobbies: $150.00.
+  assert.ok(F.payoffSetAside(mk(M), M).inPayoff === 10000 && F.payoffSetAside(mk(M), M).spare === 10000, 'the $100.00 in Card payoff, no card needing it');
+  assert.ok(F.payoffTakeable(mk(M), M).here === 15000, 'all of it can go back to Ready to assign: ' + F.payoffTakeable(mk(M), M).here);
 });
 
 // Defects left by Fix 2 (the same in v1.75.3; owner android-ui, budget.js payoffHeld): the roll takes "what the card
 // still owes in categories" as one pool, so a funded purchase made after the payment, or a payment made before
 // the purchase (card in credit), still turns paid debt into held debt.
-test('QA-R5. paid on the 20th, then a FUNDED $500.00 Hobbies purchase on the 25th of the same month: the same page as that purchase made on the 1st of the next month', { todo: 'same in v1.75.3: bought the 25th shows Ready to assign $500.00, Card payoff -$100.00, Ready to pay $400.00; bought the 1st: $400.00 / $0.00 / $500.00' }, () => {
+// (Both pass since the payment-attribution change: each purchase is its own piece, paid in date order, and a roll
+// only holds what its category's purchases still owe. v1.75.3 and v1.75.4 showed $500.00 / -$100.00 / $400.00 for
+// R5's purchase on the 25th, and $900.00 / -$50.00 / $0.00 for R6.)
+test('QA-R5. paid on the 20th, then a FUNDED $500.00 Hobbies purchase on the 25th of the same month: the same page as that purchase made on the 1st of the next month', () => {
   const mk = (day, m) => rolledP1(blank([tx('visa', -10000, P1 + '-03', 'groc'), ...pay('visa', 10000, P1 + '-20'), tx('visa', -50000, day, 'fun')], [asg('fun', m, 50000)]));
   assert.ok(shows(mk(M + '-01', M)) === '40000 / 0 / 50000', shows(mk(M + '-01', M)));
   assert.ok(shows(mk(P1 + '-25', P1)) === '40000 / 0 / 50000', shows(mk(P1 + '-25', P1)));
 });
-test('QA-R6. the card paid $100.00 on the 1st (in credit), $100.00 of Groceries bought on the 3rd, rolled: nothing is owed, so nothing is held', { todo: 'same in v1.75.3: Ready to assign $900.00, Card payoff -$50.00, Ready to pay $0.00 instead of $850.00 / $0.00 / $50.00' }, () => {
+test('QA-R6. the card paid $100.00 on the 1st (in credit), $100.00 of Groceries bought on the 3rd, rolled: nothing is owed, so nothing is held', () => {
   const d = rolledP1(blank([...pay('visa', 10000, P1 + '-01'), tx('visa', -10000, P1 + '-03', 'groc'), tx('visa', -5000, M + '-05', 'fun')], [asg('fun', M, 5000)]));
   assert.ok(shows(d) === '85000 / 0 / 5000', shows(d));
 });
@@ -212,7 +223,7 @@ test('QA-S4. a v1.75.3 roll, backfilled, undone from History and rolled again: t
 test('QA-S5. generated budgets through the store: backfill leaves this month\'s and later pages as they were, is idempotent, and its records sum to what rolled', async () => {
   let n = 0, cent = 0; const bad = [];
   for (let s = 1; n < 60 && s < 400; s++) {
-    const { d: g, info } = gen(s, B, F, { post: false, twice: false });
+    const { d: g, info } = gen(s, B, FOLD, { post: false, twice: false });
     if (!info.rolls) continue;
     n++;
     const old = strip(g);

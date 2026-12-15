@@ -292,22 +292,29 @@ test('after a payment beyond what was set aside, the Fund writes the re-labelled
 });
 
 // ---- B. Money set aside, and taking it back --------------------------------------------------------------
-test('payoffSetAside: what was assigned in and not used by a payment yet, this month or carried', () => {
-  assert.deepEqual(F.payoffSetAside(base(), M), { total: 0, funded: 0, spare: 0, cards: [] });
+// Since the payment-attribution change, "set aside for card payments" is every budget card's Ready to pay (what its
+// purchases' categories paid for too), plus what Card payoff holds that no card needs: all of it can be taken back.
+// The part that is Card payoff's own money (what this test was written for, and what `total` used to be) is
+// `inPayoff`. Every budget here has Visa Demo's $160.00 that Groceries paid for, so each old total is $160.00 higher:
+//   nothing assigned $0.00 -> $160.00; $85.00 assigned -> $245.00 (Visa Demo $160.00 + $50.00, Store card $35.00);
+//   $1,000.00 assigned -> $1,160.00 ($850.00 behind the cards' held debt, $150.00 spare, $160.00 from Groceries);
+//   $85.00 assigned and $35.00 of it used by a payment -> $210.00.
+test('payoffSetAside: the cards\' Ready to pay, from their categories and from Card payoff (what was assigned in and not used by a payment yet, this month or carried), and what no card needs', () => {
+  assert.deepEqual(F.payoffSetAside(base(), M), { total: 16000, funded: 16000, spare: 0, inPayoff: 0, cards: [{ id: 'visa', name: 'Visa Demo', amount: 16000, ready: 16000, fromPayoff: 0 }] });
   const d = base({ payAssign: 8500 });
   const a = F.payoffSetAside(d, M);
-  assert.deepEqual([a.total, a.funded, a.spare], [8500, 8500, 0]);
-  assert.deepEqual(a.cards.map(k => [k.name, k.amount]), [['Visa Demo', 5000], ['Store card', 3500]]);
+  assert.deepEqual([a.total, a.funded, a.spare, a.inPayoff], [24500, 24500, 0, 8500]);
+  assert.deepEqual(a.cards.map(k => [k.name, k.amount, k.fromPayoff]), [['Visa Demo', 21000, 5000], ['Store card', 3500, 3500]]);
   // Assigned last month: the same, carried.
   const carried = base({ payAssign: 8500, payMonth: P1 });
   assert.equal(payRow(carried).assigned, 0);
-  assert.equal(F.payoffSetAside(carried, M).total, 8500);
+  assert.deepEqual([F.payoffSetAside(carried, M).total, F.payoffSetAside(carried, M).inPayoff], [24500, 8500]);
   // More than the debt: the rest is spare.
-  const over = base({ payAssign: 100000, payMonth: P1 });
-  assert.deepEqual([payRow(over).available, F.payoffSetAside(over, M).funded, F.payoffSetAside(over, M).spare, F.payoffSetAside(over, M).total], [15000, 85000, 15000, 100000]);
+  const over = base({ payAssign: 100000, payMonth: P1 }), o = F.payoffSetAside(over, M);
+  assert.deepEqual([payRow(over).available, o.funded, o.spare, o.total, o.inPayoff], [15000, 101000, 15000, 116000, 100000]);
   // A payment used some of it: only the rest is set aside.
   const used = base({ payAssign: 8500, extraTx: () => pay('store', 3500, M + '-06', 'p4') });
-  assert.equal(F.payoffSetAside(used, M).total, 5000);
+  assert.deepEqual([F.payoffSetAside(used, M).total, F.payoffSetAside(used, M).inPayoff], [21000, 5000]);
 });
 
 for (const [name, make] of Object.entries({
@@ -320,10 +327,17 @@ for (const [name, make] of Object.entries({
   const d = make();
   const cap = F.payoffSetAside(d, M).total;
   assert.ok(cap > 0);
+  // The cap is $160.00 higher than it was in each case (Visa Demo's Ready to pay from Groceries: see above).
+  const A = F.payoffSetAside(d, M), usedThisMonth = /part used/.test(name) ? 3500 : 0;
   for (const x of [1, Math.floor(cap / 2), cap]) {
     const sh = F.payoffShift(d, M, -x);
     assert.equal(sh.delta, -x);
-    assert.equal(sh.assigned, payRow(d).assigned - x);
+    // What is written: Assigned lower by x. One case writes more (this was always `assigned - x` while only Card
+    // payoff's own money could be taken): Store card's $35.00 payment this month used money that was in Card payoff,
+    // and money assigned to the category counts for the month's payments first. Taking more than Card payoff still
+    // holds ($50.00) would leave that payment without it (which changes nothing anyone sees), so Assigned is lowered
+    // past it, by the $35.00 the payment used (payoffUnassignFor). Everything shown below still moves by exactly x.
+    assert.equal(sh.assigned, payRow(d).assigned - x - (x > A.inPayoff ? usedThisMonth : 0));
     const after = { ...d, months: [...d.months.filter(b => !(b.category_id === 'pay' && b.month === M)), asg('pay', M, sh.assigned)] };
     assert.equal(rta(after) - rta(d), x, `${x}: Ready to assign rises by all of it`);
     assert.equal(sh.rtaAfter, rta(after));
@@ -354,11 +368,29 @@ test('payoffShift says what a take-back does to each card; takeBackFromPayoff wr
   assert.equal(hist.length, 1, 'one history entry: one Undo');
   assert.match(hist[0].label, /Took \$85\.00 back from Card payoff to Ready to assign/);
   await store.undoBatch(hist[0].batch);
-  assert.equal(F.payoffSetAside(await loadD(), M).total, 8500, 'Undo puts it back');
+  // ($245.00: the $85.00 in Card payoff and Visa Demo's $160.00 from Groceries. It was $85.00 while only the first counted.)
+  const back = await loadD();
+  assert.deepEqual([F.payoffSetAside(back, M).total, F.payoffSetAside(back, M).inPayoff, rta(back)], [24500, 8500, rta(d)], 'Undo puts it back');
   // A closed month's assignments are locked.
   await assert.rejects(F.takeBackFromPayoff({ ...d, prefs: { ...d.prefs, closed_through: M } }, M, 100), /is closed/);
+  // All of it, what the cards' categories set aside too: every card's Ready to pay goes to $0.00, no balance and no
+  // other category changes, Card payoff shows the $245.00 more as card debt to fund, and Undo restores it exactly.
+  const all = F.payoffShift(back, M, -24500);
+  assert.deepEqual(all.cards.map(c => [c.name, c.before, c.after]), [['Visa Demo', 21000, 0], ['Store card', 3500, 0]]);
+  assert.equal(all.assigned, -24500);
+  assert.equal(await F.takeBackFromPayoff(back, M, 99999), 24500, 'capped at all of it');
+  const d3 = await loadD();
+  assert.deepEqual([rta(d3) - rta(d), payRow(d3).available, payRow(d).available], [24500, -101000, -76500]);
+  assert.deepEqual(ready(d3), { visa: 0, store: 0, gold: 0 });
+  assert.deepEqual(Object.values(B.coverageAll(d3, M)).map(c => c.debt), Object.values(B.coverageAll(d, M)).map(c => c.debt), 'no balance changes');
+  for (const id of ['groc', 'fun', 'gas']) assert.equal(B.monthView(d3, M).groups.flatMap(g => g.rows).find(r => r.id === id).available, B.monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === id).available, id);
+  assert.equal(F.payoffSetAside(d3, M).total, 0);
   // Nothing set aside: nothing written.
-  assert.equal(await F.takeBackFromPayoff(base(), M, 100), 0);
+  assert.equal(await F.takeBackFromPayoff(d3, M, 100), 0);
+  assert.equal((await store.historyList(9)).filter(x => !/^Undo: /.test(x.label || '')).length, 2, 'no entry for the take-back of nothing');
+  await store.undoBatch((await store.historyList(9)).find(x => /Took \$245\.00 back/.test(x.label || '')).batch);
+  const d4 = await loadD();
+  assert.deepEqual([rta(d4), F.payoffSetAside(d4, M).total, payRow(d4).assigned], [rta(d), 24500, payRow(d).assigned], 'Undo of the whole take-back');
 });
 
 // ---- On screen --------------------------------------------------------------------------------------------
@@ -577,42 +609,60 @@ test('Budget: a request from another screen opens on the On cards list', async (
   await unmount();
 });
 
-test('Card payoff sheet: Take back to Ready to assign, for money carried from last month; Move… uses the same cap', async () => {
+// Numbers changed with the payment-attribution change: what is set aside for card payments, and can be taken back,
+// is now the cards' whole Ready to pay. Here that is the $85.00 carried in Card payoff (Visa Demo $50.00, Store card
+// $35.00: what this test had) plus Visa Demo's $160.00 that Groceries paid for: $245.00, Visa Demo $210.00. And
+// Move… out of Card payoff goes to Ready to assign only.
+test('Card payoff sheet: Take back to Ready to assign, for money carried from last month and for what the cards\' categories set aside; Move… uses the same cap and goes to Ready to assign only', async () => {
   let d = base({ payAssign: 8500, payMonth: P1 });
   const loadD = await seed(d);
   d = await loadD();
-  const rta0 = rta(d);
+  const rta0 = rta(d), debt0 = Object.values(B.coverageAll(d, M)).map(c => c.debt).join(), groc0 = B.monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === 'groc').available;
   await show(Budget, d);
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
-  assert.match(sheetText(), /\$85\.00 set aside for card payments ?Visa Demo \$50\.00 · Store card \$35\.00/);
+  assert.match(sheetText(), /\$245\.00 set aside for card payments ?Visa Demo \$210\.00 · Store card \$35\.00/);
   assert.ok(!btn('Zero', doc.body), 'nothing assigned this month: no Zero (the old dead end)');
 
   // Move… no longer says "Only -$765.00 available there".
   await click(btn('Move…', doc.body));
-  const move = find(x => x.attributes['aria-label'] === 'Move money', 'Move sheet');
+  let move = find(x => x.attributes['aria-label'] === 'Move money', 'Move sheet');
   await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'From Card payoff', 'From'));
-  assert.ok(find(x => x.localName === 'button' && within(x, move) && text(x) === 'All $85.00', 'All chip'));
+  assert.ok(find(x => x.localName === 'button' && within(x, move) && text(x) === 'All $245.00', 'All chip'));
+  // Out of Card payoff: to Ready to assign only, and the sheet says so.
+  assert.match(text(move), /Money set aside for card payments goes back to Ready to assign only\. From there you can assign it anywhere\./);
+  await click(find(x => x.localName === 'button' && hasCls(x, 'selectbtn') && within(x, move), 'the To list'));
+  let opts = everywhere().filter(x => x.localName === 'button' && x.attributes.role === 'option').map(text);
+  assert.ok(opts.length === 1 && opts[0].startsWith('Ready to assign'), opts.join(' | '));
+  await click(find(x => x.localName === 'button' && x.attributes.role === 'option', 'Ready to assign'));
+  // Into Card payoff: the categories are still there.
+  await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Into Card payoff', 'Into'));
+  assert.doesNotMatch(text(move), /goes back to Ready to assign only/);
+  await click(find(x => x.localName === 'button' && hasCls(x, 'selectbtn') && within(x, move), 'the From list'));
+  opts = everywhere().filter(x => x.localName === 'button' && x.attributes.role === 'option').map(text);
+  assert.ok(opts.some(o => o.includes('Groceries')) && opts.some(o => o.startsWith('Ready to assign')), opts.join(' | '));
+  await click(find(x => x.localName === 'button' && x.attributes.role === 'option' && text(x).startsWith('Ready to assign'), 'Ready to assign'));
+  await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'From Card payoff', 'From'));
   const amt = find(x => x.localName === 'input' && within(x, move), 'amount');
-  await type(amt, '90');
-  assert.match(text(move), /Only \$85\.00 is set aside there\./);
-  assert.ok(off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $90.00', 'Move')), 'over the cap');
-  await type(amt, '85');
-  assert.ok(!off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $85.00', 'Move')), 'the set-aside money can move');
+  await type(amt, '250');
+  assert.match(text(move), /Only \$245\.00 is set aside there\./);
+  assert.ok(off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $250.00', 'Move')), 'over the cap');
+  await type(amt, '245');
+  assert.ok(!off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $245.00', 'Move')), 'the set-aside money can move');
   await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Cancel', 'Cancel'));
 
   // Take back: all by default, with what it does to the cards.
   const takeBtn = btn('Take back to Ready to assign', doc.body);
   await click(takeBtn);
-  const tb = find(x => x.attributes['aria-label'] === 'Take back to Ready to assign' && x.attributes.role === 'dialog', 'Take back sheet');
-  const box = find(x => x.localName === 'input' && within(x, tb), 'amount');
-  assert.equal(box.value ?? box.attributes.value, '85.00', 'all of it by default');
-  assert.match(text(tb), /\$85\.00 is set aside in Card payoff for card payments/);
-  assert.match(text(tb), /Visa Demo's Ready to pay drops to \$160\.00; Store card's to \$0\.00\./);
-  await type(box, '100');
-  assert.match(text(tb), /Only \$85\.00 is set aside there\./);
+  let tb = find(x => x.attributes['aria-label'] === 'Take back to Ready to assign' && x.attributes.role === 'dialog', 'Take back sheet');
+  let box = find(x => x.localName === 'input' && within(x, tb), 'amount');
+  assert.equal(box.value ?? box.attributes.value, '245.00', 'all of it by default');
+  assert.match(text(tb), /\$245\.00 is set aside for card payments\. Taking it back doesn't change what you owe on any card: that part of the balance just isn't set aside any more, and shows in Card payoff as card debt to fund\./);
+  assert.match(text(tb), /Visa Demo's Ready to pay drops to \$0\.00; Store card's to \$0\.00\. Ready to assign becomes \$5,160\.00, Card payoff -\$1,010\.00\./);
+  await type(box, '250');
+  assert.match(text(tb), /Only \$245\.00 is set aside there\./);
   assert.ok(off(find(x => x.localName === 'button' && within(x, tb) && text(x).startsWith('Take back $'), 'go')));
   await type(box, '35');
-  assert.match(text(tb), /Visa Demo's Ready to pay drops to \$175\.00\. Ready to assign becomes \$4,950\.00\./);
+  assert.match(text(tb), /Visa Demo's Ready to pay drops to \$175\.00\. Ready to assign becomes \$4,950\.00, Card payoff -\$800\.00\./);
   assert.doesNotMatch(text(tb), /Store card/, 'Store card keeps its minimum');
   toasts.length = 0;
   await click(find(x => x.localName === 'button' && within(x, tb) && text(x) === 'Take back $35.00', 'go'));
@@ -624,7 +674,43 @@ test('Card payoff sheet: Take back to Ready to assign, for money carried from la
   assert.deepEqual(ready(d), { visa: 17500, store: 3500, gold: 0 });
   assert.match(toasts.join('|'), /Took \$35\.00 back to Ready to assign/);
   assert.ok(!maybe(x => x.attributes['aria-label'] === 'Take back to Ready to assign' && x.attributes.role === 'dialog'), 'the sheet closed');
-  assert.match(sheetText(), /\$50\.00 set aside for card payments ?Visa Demo \$15\.00 · Store card \$35\.00/);
+  assert.match(sheetText(), /\$210\.00 set aside for card payments ?Visa Demo \$175\.00 · Store card \$35\.00/);
+
+  // $200.00 more: the $50.00 left in Card payoff first (Store card's $35.00, Visa Demo's $15.00), then $150.00 of what
+  // Groceries set aside for Visa Demo. Visa Demo keeps $10.00 Ready to pay; its balance, and Groceries, don't change;
+  // Card payoff shows the $150.00 as more card debt to fund: -$800.00 - $200.00 = -$1,000.00.
+  await click(btn('Take back to Ready to assign', doc.body));
+  tb = find(x => x.attributes['aria-label'] === 'Take back to Ready to assign' && x.attributes.role === 'dialog', 'Take back sheet');
+  box = find(x => x.localName === 'input' && within(x, tb), 'amount');
+  assert.equal(box.value ?? box.attributes.value, '210.00');
+  await type(box, '200');
+  assert.match(text(tb), /Visa Demo's Ready to pay drops to \$10\.00; Store card's to \$0\.00\. Ready to assign becomes \$5,150\.00, Card payoff -\$1,000\.00\./);
+  await click(find(x => x.localName === 'button' && within(x, tb) && text(x) === 'Take back $200.00', 'go'));
+  await wait(80);
+  d = await loadD();
+  await show(Budget, d, false);
+  assert.deepEqual([rta(d) - rta0, payRow(d).assigned, payRow(d).available], [23500, -23500, -100000]);
+  assert.deepEqual(ready(d), { visa: 1000, store: 0, gold: 0 });
+  assert.equal(Object.values(B.coverageAll(d, M)).map(c => c.debt).join(), debt0, 'no card balance changed');
+  assert.equal(B.monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === 'groc').available, groc0, 'Groceries is as it was');
+  assert.match(sheetText(), /\$10\.00 set aside for card payments ?Visa Demo \$10\.00/);
+
+  // Move… out: the last $10.00, to Ready to assign, as a take-back (its own History entry).
+  await click(btn('Move…', doc.body));
+  move = find(x => x.attributes['aria-label'] === 'Move money', 'Move sheet');
+  await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'From Card payoff', 'From'));
+  await type(find(x => x.localName === 'input' && within(x, move), 'amount'), '10');
+  toasts.length = 0;
+  await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $10.00', 'Move'));
+  await wait(80);
+  d = await loadD();
+  assert.deepEqual([rta(d) - rta0, payRow(d).assigned, F.payoffSetAside(d, M).total], [24500, -24500, 0]);
+  assert.match(toasts.join('|'), /Moved \$10\.00 → Ready to assign/);
+  assert.match((await store.historyList(5))[0].label, /Took \$10\.00 back from Card payoff to Ready to assign/);
+  // Nothing left: no Take back.
+  await show(Budget, d, false);
+  assert.ok(!btn('Take back to Ready to assign', doc.body), 'nothing set aside any more');
+  assert.doesNotMatch(sheetText(), /set aside for card payments/);
   await click(btn('Close', doc.body));
   await unmount();
 });
@@ -732,7 +818,8 @@ test('Card payoff sheet on a later month\'s page: money set aside earlier is tak
   await show(Budget, d);
   await click(btn('Next month', root));
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
-  assert.match(sheetText(), new RegExp(`\\$85\\.00 set aside for card payments ?Visa Demo \\$50\\.00 · Store card \\$35\\.00 ?It was set aside before ${next}\\. ?Take money back on ${cur}'s page`));
+  // ($245.00, Visa Demo $210.00: the $85.00 in Card payoff plus Visa Demo's $160.00 from Groceries. Was $85.00 / $50.00.)
+  assert.match(sheetText(), new RegExp(`\\$245\\.00 set aside for card payments ?Visa Demo \\$210\\.00 · Store card \\$35\\.00 ?It was set aside before ${next}\\. ?Take money back on ${cur}'s page`));
   assert.ok(!maybe(x => x.localName === 'button' && /^Take back/.test(text(x))), 'no Take back button there');
   // Nothing is added to it on a later month's page: no Add box, no Fund, one line pointing to this month's page.
   assert.match(sheetText(), new RegExp(`Fund card debt on ${cur}'s page`));
@@ -752,8 +839,10 @@ test('Card payoff sheet on a later month\'s page: money set aside earlier is tak
   assert.ok(find(x => x.localName === 'button' && within(x, move) && text(x) === 'All $0.00', 'All chip'));
   // Move… in isn't offered there either.
   assert.ok(off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Into Card payoff', 'Into')), 'Into is off');
-  assert.match(text(move), new RegExp(`On a later month's page, money isn't moved into Card payoff, and out of it only to Ready to assign\\. ?Fund card debt on ${cur}'s page`));
-  assert.match(text(move), new RegExp(`\\$85\\.00 was set aside before ${next}\\. ?Move it on ${cur}'s page`));
+  // (The line no longer adds "and out of it only to Ready to assign": that is true on every page now, and said under the list.)
+  assert.match(text(move), new RegExp(`On a later month's page, money isn't moved into Card payoff\\. ?Fund card debt on ${cur}'s page`));
+  assert.match(text(move), /Money set aside for card payments goes back to Ready to assign only\./);
+  assert.match(text(move), new RegExp(`\\$245\\.00 was set aside before ${next}\\. ?Move it on ${cur}'s page`));
   await type(find(x => x.localName === 'input' && within(x, move), 'amount'), '10');
   assert.ok(off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $10.00', 'Move')));
   await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Cancel', 'Cancel'));
@@ -768,7 +857,8 @@ test('Card payoff sheet on a later month\'s page: money set aside earlier is tak
   await show(Budget, d);
   await click(btn('Next month', root));
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
-  assert.match(sheetText(), new RegExp(`\\$125\\.00 set aside for card payments.*Take back \\$40\\.00 ?to Ready to assign ?\\$85\\.00 of it was set aside before ${next}\\. ?Take that back on ${cur}'s page`));
+  // ($285.00 and $245.00: each $160.00 more than before, Visa Demo's Ready to pay from Groceries.)
+  assert.match(sheetText(), new RegExp(`\\$285\\.00 set aside for card payments.*Take back \\$40\\.00 ?to Ready to assign ?\\$245\\.00 of it was set aside before ${next}\\. ?Take that back on ${cur}'s page`));
   await click(find(x => x.localName === 'button' && /^Take back \$40\.00 ?to Ready to assign$/.test(text(x)), 'Take back'));
   const tb = find(x => x.attributes['aria-label'] === 'Take back to Ready to assign' && x.attributes.role === 'dialog', 'Take back sheet');
   const box = find(x => x.localName === 'input' && within(x, tb), 'amount');
@@ -780,7 +870,7 @@ test('Card payoff sheet on a later month\'s page: money set aside earlier is tak
   await click(find(x => x.localName === 'button' && within(x, tb) && text(x) === 'Take back $40.00', 'go'));
   await wait(80);
   d = await loadD();
-  assert.deepEqual([payRow(d, N).assigned, rta(d, N) - rtaN, rta(d) - rtaM, F.payoffSetAside(d, M).total, F.payoffSetAside(d, N).total], [0, 4000, 4000, 8500, 8500]);
+  assert.deepEqual([payRow(d, N).assigned, rta(d, N) - rtaN, rta(d) - rtaM, F.payoffSetAside(d, M).total, F.payoffSetAside(d, N).total, F.payoffSetAside(d, M).inPayoff, F.payoffSetAside(d, N).inPayoff], [0, 4000, 4000, 24500, 24500, 8500, 8500]);
   await unmount();
   await act(() => render(null, doc.body));
 });
@@ -875,17 +965,20 @@ test('An earlier month\'s page: no Add, Fund or Move… in for Card payoff, a po
   await click(btn('Move…', doc.body));
   let move = find(x => x.attributes['aria-label'] === 'Move money', 'Move sheet');
   assert.ok(off(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Into Card payoff', 'Into')), 'Into is off');
-  assert.match(text(move), new RegExp(`On an earlier month's page, money isn't moved into Card payoff, and out of it only to Ready to assign\\. ?Fund card debt on ${cur}'s page`));
+  assert.match(text(move), new RegExp(`On an earlier month's page, money isn't moved into Card payoff\\. ?Fund card debt on ${cur}'s page`));
+  assert.match(text(move), /Money set aside for card payments goes back to Ready to assign only\./);
   await click(find(x => x.localName === 'button' && hasCls(x, 'selectbtn') && within(x, move), 'the To list'));
   let opts = everywhere().filter(x => x.localName === 'button' && x.attributes.role === 'option').map(text);
   assert.ok(opts.length === 1 && opts[0].startsWith('Ready to assign'), opts.join(' | '));
   await click(find(x => x.localName === 'button' && x.attributes.role === 'option', 'Ready to assign'));
-  assert.ok(find(x => x.localName === 'button' && within(x, move) && text(x) === 'All $85.00', 'All chip'));
+  // (All $245.00, was $85.00: Visa Demo's $160.00 from Groceries is set aside too, and nothing has changed since
+  // last month that would stop it coming back on that page.)
+  assert.ok(find(x => x.localName === 'button' && within(x, move) && text(x) === 'All $245.00', 'All chip'));
   await type(find(x => x.localName === 'input' && within(x, move), 'amount'), '10');
   await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Move $10.00', 'Move'));
   await wait(80);
   d = await loadD();
-  assert.deepEqual([rta(d) - rta0, rta(d, P1) - rtaP, F.payoffSetAside(d, M).total], [1000, 1000, 7500], 'exactly $10.00 back, on that page and this month');
+  assert.deepEqual([rta(d) - rta0, rta(d, P1) - rtaP, F.payoffSetAside(d, M).inPayoff, F.payoffSetAside(d, M).total], [1000, 1000, 7500, 23500], 'exactly $10.00 back, on that page and this month');
   await unmount();
   await act(() => render(null, doc.body));
   // Hobbies › Move… on that page: Card payoff is in neither list.
@@ -905,7 +998,9 @@ test('An earlier month\'s page: no Add, Fund or Move… in for Card payoff, a po
   await unmount();
   await act(() => render(null, doc.body));
 
-  // This month's page: Card payoff's Move… still offers the categories.
+  // This month's page. Was: "Card payoff's Move… still offers the categories". Now money leaves Card payoff to
+  // Ready to assign only on every page, so its own "From" list is Ready to assign alone; into it, the categories
+  // are offered as before. And from Groceries' sheet: Card payoff is a destination, never a source.
   await show(Budget, d);
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
   await click(btn('Move…', doc.body));
@@ -913,8 +1008,27 @@ test('An earlier month\'s page: no Add, Fund or Move… in for Card payoff, a po
   await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'From Card payoff', 'From'));
   await click(find(x => x.localName === 'button' && hasCls(x, 'selectbtn') && within(x, move), 'the To list'));
   opts = everywhere().filter(x => x.localName === 'button' && x.attributes.role === 'option').map(text);
+  assert.ok(opts.length === 1 && opts[0].startsWith('Ready to assign'), opts.join(' | '));
+  await click(find(x => x.localName === 'button' && x.attributes.role === 'option', 'Ready to assign'));
+  await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Into Card payoff', 'Into'));
+  await click(find(x => x.localName === 'button' && hasCls(x, 'selectbtn') && within(x, move), 'the From list'));
+  opts = everywhere().filter(x => x.localName === 'button' && x.attributes.role === 'option').map(text);
   assert.ok(opts.some(o => o.includes('Hobbies')), opts.join(' | '));
   await click(find(x => x.localName === 'button' && x.attributes.role === 'option' && text(x).includes('Hobbies'), 'Hobbies'));
+  await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Cancel', 'Cancel'));
+  await unmount();
+  await act(() => render(null, doc.body));
+  await show(Budget, d);
+  await click(find(x => hasCls(x, 'crow') && text(x).includes('Groceries'), 'Groceries row'));
+  await click(btn('Move…', doc.body));
+  move = find(x => x.attributes['aria-label'] === 'Move money', 'Move sheet');
+  for (const [dir, has] of [['From Groceries', true], ['Into Groceries', false]]) {
+    await click(find(x => x.localName === 'button' && within(x, move) && text(x) === dir, dir));
+    await click(find(x => x.localName === 'button' && hasCls(x, 'selectbtn') && within(x, move), 'the list'));
+    opts = everywhere().filter(x => x.localName === 'button' && x.attributes.role === 'option').map(text);
+    assert.ok(opts.some(o => o.includes('Hobbies')) && opts.some(o => o.includes('Card payoff')) === has, dir + ': ' + opts.join(' | '));
+    await click(find(x => x.localName === 'button' && x.attributes.role === 'option' && text(x).includes('Hobbies'), 'Hobbies'));
+  }
   await click(find(x => x.localName === 'button' && within(x, move) && text(x) === 'Cancel', 'Cancel'));
   await unmount();
   await act(() => render(null, doc.body));
@@ -930,30 +1044,34 @@ test('Card payoff sheet on an earlier month\'s page: Take back offers what is st
   await show(Budget, d);
   await click(btn('Previous month', root));
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
-  assert.match(sheetText(), new RegExp(`\\$85\\.00 set aside for card payments.*Take back \\$50\\.00 ?to Ready to assign ?\\$35\\.00 of it isn't set aside any more: it was used by card payments or taken back since ${prev}\\. ?See what's set aside on ${cur}'s page`));
+  // That page shows $245.00 set aside (Card payoff's $85.00 and Visa Demo's $160.00 from Groceries; it showed the $85.00
+  // while only Card payoff's own money counted). $50.00 comes back there, as before: a lower assignment last month
+  // can't reach past this month's payment, which used $35.00 of it. The other $195.00 is still set aside ($245.00 on
+  // this month's page), so the line no longer says it "isn't set aside any more": it says this page doesn't take it.
+  assert.match(sheetText(), new RegExp(`\\$245\\.00 set aside for card payments.*Take back \\$50\\.00 ?to Ready to assign ?The other \\$195\\.00 isn't taken back on this page: card payments, purchases or take-backs have changed it since ${prev}\\. ?See what's set aside on ${cur}'s page`));
   await click(find(x => x.localName === 'button' && /^Take back \$50\.00 ?to Ready to assign$/.test(text(x)), 'Take back'));
   const tb = find(x => x.attributes['aria-label'] === 'Take back to Ready to assign' && x.attributes.role === 'dialog', 'Take back sheet');
   const box = find(x => x.localName === 'input' && within(x, tb), 'amount');
   assert.equal(box.value ?? box.attributes.value, '50.00');
-  assert.match(text(tb), new RegExp(`\\$50\\.00 set aside in Card payoff by ${B.monthLabel(P1)} is still set aside for card payments\\.`));
+  assert.match(text(tb), new RegExp(`\\$50\\.00 of the money set aside for card payments can be taken back on ${B.monthLabel(P1)}'s page\\.`));
   // The effect line is this month's: its Ready to assign, by name.
   assert.match(text(tb), new RegExp(`${cur}'s Ready to assign becomes ${B.fmt(rta0 + 5000).replace(/[$.]/g, '\\$&')}\\.`));
   await type(box, '60');
-  assert.match(text(tb), /Only \$50\.00 is still set aside there\./);
+  assert.match(text(tb), /Only \$50\.00 can be taken back on this page\./);
   assert.ok(off(find(x => x.localName === 'button' && within(x, tb) && text(x).startsWith('Take back $'), 'go')));
   await type(box, '50');
   await click(find(x => x.localName === 'button' && within(x, tb) && text(x) === 'Take back $50.00', 'go'));
   await wait(80);
   d = await loadD();
-  assert.deepEqual([rta(d) - rta0, F.payoffSetAside(d, M).total], [5000, 0], 'this month got exactly what the sheet said');
+  assert.deepEqual([rta(d) - rta0, F.payoffSetAside(d, M).inPayoff, F.payoffSetAside(d, M).total], [5000, 0, 19500], 'this month got exactly what the sheet said; the cards keep what their categories set aside ($160.00 + $35.00)');
   // Nothing left now: no Take back on that page, a pointer to this month's page.
   await show(Budget, d);
   await click(btn('Previous month', root));
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
-  assert.equal(F.payoffSetAside(d, P1).total, 3500, 'that page still shows the $35.00 that was used since');
+  assert.deepEqual([F.payoffSetAside(d, P1).total, F.payoffTakeable(d, P1, M).here, F.payoffTakeable(d, M, M).here], [19500, 0, 19500], 'that page shows what is set aside now; this month\'s page takes it back');
   {
     assert.ok(!maybe(x => x.localName === 'button' && /^Take back/.test(text(x))), 'no Take back button');
-    assert.match(sheetText(), new RegExp(`None of it is set aside any more: it was used by card payments or taken back since ${prev}\\. ?See what's set aside on ${cur}'s page`));
+    assert.match(sheetText(), new RegExp(`None of it is taken back on this page: card payments, purchases or take-backs have changed it since ${prev}\\. ?See what's set aside on ${cur}'s page`));
     const sent = [], was = globalThis.dispatchEvent;
     globalThis.dispatchEvent = e => { sent.push([e.type, e.detail]); };
     try { await click(find(x => x.localName === 'button' && text(x).startsWith("See what's set aside on"), 'the pointer')); } finally { globalThis.dispatchEvent = was; }
@@ -964,13 +1082,18 @@ test('Card payoff sheet on an earlier month\'s page: Take back offers what is st
 });
 
 test('Card payoff sheet: nothing set aside, no Take back; a closed month disables it', async () => {
+  // (The plain budget has Visa Demo's $160.00 from Groceries set aside now, so "nothing set aside" is that budget
+  // with the $160.00 taken back: Card payoff then shows -$1,010.00.)
   let d = base();
+  assert.equal(F.payoffSetAside(d, M).total, 16000);
+  d = assignPay(d, -16000);
+  assert.deepEqual([F.payoffSetAside(d, M).total, ready(d).visa, payRow(d).available], [0, 0, -101000]);
   let loadD = await seed(d);
   d = await loadD();
   await show(Budget, d);
   await click(find(x => hasCls(x, 'crow') && text(x).includes('Card payoff'), 'Card payoff row'));
   assert.ok(!btn('Take back to Ready to assign', doc.body));
-  assert.ok(btn('Fund $850.00', doc.body), 'its button says Fund, not Cover');
+  assert.ok(btn('Fund $1,010.00', doc.body), 'its button says Fund, not Cover');
   await click(btn('Close', doc.body));
   await unmount();
   d = base({ payAssign: 8500, prefs: { closed_through: M } });

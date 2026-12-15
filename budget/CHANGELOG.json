@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.75.5",
+    "date": "2026-12-15",
+    "changes": [
+      "Card payments are counted in a simpler way: a payment pays the card’s purchases first, oldest first, and only what is beyond them pays older debt held in Card payoff. A card purchase from a category that has the money always becomes that card’s Ready to pay and never changes Ready to assign",
+      "Your Ready to assign, Card payoff and Ready to pay may change once with this update, up or down, where earlier card payments are now counted this way. No money is added or lost",
+      "Assigning, moving, covering and Fill to targets now cost exactly the amount shown, on any month’s page. Moving money between two categories never changes Ready to assign",
+      "💳 Card payoff: \"Take back to Ready to assign\" now covers all of a card’s Ready to pay, including money from purchases your categories paid for. The card’s balance doesn’t change; the part no longer set aside shows as card debt to fund. Money leaving Card payoff goes to Ready to assign only",
+      "A card purchase with nothing assigned, on a card you have since paid, now shows under Cash to cover right away instead of waiting on cards, and no longer lowers Ready to assign by itself at month end"
+    ]
+  },
+  {
     "version": "1.75.4",
     "date": "2026-12-14",
     "changes": [
