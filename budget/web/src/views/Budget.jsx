@@ -18,8 +18,9 @@ import { Icon, IconField, NameField } from './IconField.jsx';
 import { catIcon } from '../icons.jsx';
 import { Dashboard, useWidth, WIDE_MIN } from './Dashboard.jsx';
 import { overPlan, planCheck, notDupKey } from '../features.js';
-import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, coverableLedger, rollWhens, rollWhenText, rollWhenPhrase, rollLeftover, statusTiles, overspendParts, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom, paymentsToFund, payoffSetAside, payoffShift, payoffShiftLine, takeBackFromPayoff, takeTile, fundNote, assignedAfterAdd, payoffMatched, payoffTakeable, payoffFundable } from '../features.js';
+import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, coverableLedger, rollWhens, rollWhenText, rollWhenPhrase, rollLeftover, statusTiles, overspendParts, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom, paymentsToFund, payoffSetAside, payoffShift, payoffShiftLine, takeBackFromPayoff, takeTile, fundNote, assignedAfterAdd, payoffMatched, payoffTakeable, payoffFundable, payoffBorrowed, payoffRepayLine, takeBackWhere } from '../features.js';
 import { Help } from './Info.jsx';
+import { TakeBackSheet } from './TakeBack.jsx';
 import { staleTips, TIP_REMIND_DAYS } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
 import { Select } from './Pick.jsx';
@@ -356,7 +357,12 @@ export function Budget({ data }) {
       {sort !== 'groups' && sort !== 'needs' && (() => {
         // One list across all groups, so watching the budget doesn't mean scrolling through every group.
         const all = v.groups.flatMap(g => g.rows.map(r => ({ ...r, group_name: g.name })));
-        const used = all.filter(r => r.assigned || r.activity || r.available);
+        // The payoff category is never folded away while money is set aside for card payments (the cards'
+        // Ready to pay can be its purchases' categories' money, with $0.00 in every column here) or it has a
+        // shortfall: its sheet is where that money is taken back to Ready to assign.
+        const payId = data.prefs?.payoff_category_id;
+        const asideHere = payId && all.some(r => r.id === payId) ? payoffSetAside(data, month).total : 0;
+        const used = all.filter(r => r.assigned || r.activity || r.available || (r.id === payId && (asideHere > 0 || r.available < 0)));
         const rows = [...used].sort(sort === 'spent'
           ? (a, b) => spentOf(b) - spentOf(a) || a.available - b.available
           : (a, b) => a.available - b.available || spentOf(b) - spentOf(a));
@@ -1058,7 +1064,7 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
             <div class="setaside">
               <span class="col"><b><span class="money">{fmt(aside.total)}</span> set aside for card payments</b>
                 <span class="sub">{moneyText(aside.cards.map(k => `${k.name} ${fmt(k.amount)}`).concat(aside.spare > 0 ? [`${fmt(aside.spare)} not needed by any card`] : []).join(' · '))}</span></span>
-              {takeable.here > 0 && <button ref={takeRef} class="outline" disabled={closed} onClick={() => setTaking(true)}>Take back {(takeable.earlier > 0 || gone > 0) && <span class="money">{fmt(takeable.here)} </span>}to Ready to assign</button>}
+              {takeable.here > 0 && <button ref={takeRef} class="outline" disabled={closed} onClick={() => setTaking(true)}>Take back {(takeable.earlier > 0 || gone > 0) && <span class="money">{fmt(takeable.here)} </span>}{payoffBorrowed(data, month) > 0 ? '' : 'to Ready to assign'}</button>}
               {gone > 0 && <span class="sub aside-earlier">{takeable.here > 0 ? <>The other <span class="money">{fmt(gone)}</span> isn't taken back on this page: card payments, purchases or take-backs have changed it since {pageName}. </> : <>None of it is taken back on this page: card payments, purchases or take-backs have changed it since {pageName}. </>}
                 <button type="button" class="link catlink" onClick={() => goCat(c.id, nowMonth)}>See what's set aside on {nowName}'s page<span aria-hidden="true">{'\u00a0'}›</span></button></span>}
               {takeable.earlier > 0 && <span class="sub aside-earlier">{takeable.here > 0 ? <><span class="money">{fmt(takeable.earlier)}</span> of it was set aside before {monthLabel(month).split(' ')[0]}. </> : <>It was set aside before {monthLabel(month).split(' ')[0]}. </>}
@@ -1536,7 +1542,9 @@ function MoveSheet({ c, data, month, rta, ui, onClose }) {
   const nowMonth = ym(), nowName = monthLabel(nowMonth).split(' ')[0];
   // On an earlier month's page: the part of what that page shows set aside that doesn't come back there.
   const gone = takeable && month < nowMonth ? takeable.total - takeable.here : 0;
-  const [dirS, setDir] = useState(c.available > 0 ? 'out' : 'in');     // out: from this category; in: into it
+  // It opens on "From": for a category with money in it; for the payoff category (Available at or below $0.00
+  // while it holds card debt) when money set aside there can leave on this page.
+  const [dirS, setDir] = useState(c.available > 0 || (aside > 0 && c.available <= 0) ? 'out' : 'in');     // out: from this category; in: into it
   const dir = noIn ? 'out' : dirS;
   // The other side's list. From the payoff category's own sheet, out: Ready to assign alone. From another
   // category's sheet: the payoff category is never a source ("Into" this one), and a destination ("From"
@@ -1551,13 +1559,16 @@ function MoveSheet({ c, data, month, rta, ui, onClose }) {
   const cents = parseMoney(val);
   const src = dir === 'out' ? c : (other ? rows.find(r => r.id === other) : null);
   const srcAvail = dir === 'out' ? aside ?? c.available : (other ? (rows.find(r => r.id === other)?.available || 0) : rta);
+  // Out of the payoff category in a month that has borrowed from a later one: the first of it repays that.
+  const repay = takeable && dir === 'out' && cents > 0 && cents <= srcAvail && payoffBorrowed(data, month) > 0 ? payoffShift(data, month, -cents) : null;
   const go = async () => {
     if (!cents || cents > srcAvail) return;
     const from = dir === 'out' ? c.id : other, to = dir === 'out' ? other : c.id;
     if ((noTo && to === noTo) || (from === payId && to)) return;
     const name = id => id ? rows.find(r => r.id === id)?.name : 'Ready to assign';
     // Out of the payoff category: the Take back write (one history entry of its own, Undo puts it back).
-    if (from === payId) { const took = await takeBackFromPayoff(data, month, cents); if (took) ui.toast(`Moved ${fmt(took)} → Ready to assign`); onClose(); return; }
+    // (Where the month has borrowed from a later one, the first of it repays that: the toast says so.)
+    if (from === payId) { const sh = payoffShift(data, month, -cents), took = await takeBackFromPayoff(data, month, cents); if (took) ui.toast(`Moved ${fmt(took)}${takeBackWhere(sh, '→')}`); onClose(); return; }
     beginBatch(`Moved ${fmt(cents)} from ${name(from)} to ${name(to)}`);
     try {
       if (from) { const r = rows.find(x => x.id === from); await assign(from, month, r.assigned - cents); }
@@ -1582,6 +1593,7 @@ function MoveSheet({ c, data, month, rta, ui, onClose }) {
           </Select>
         </div>
         {takeable && dir === 'out' && <span class="head payout" role="note">Money set aside for card payments goes back to Ready to assign only. From there you can assign it anywhere.</span>}
+        {repay && repay.repays > 0 && <span class="head" role="status">{moneyText(payoffRepayLine(repay))}; {month !== nowMonth ? `${monthLabel(repay.at).split(' ')[0]}'s Ready to assign` : 'Ready to assign'} {repay.rtaAfter === repay.rta ? 'stays' : 'becomes'} <span class="money">{fmt(repay.rtaAfter)}</span>.</span>}
         <div class="field"><span class="lbl">Amount</span><input class="num money" inputMode="decimal" value={val} placeholder="0.00" onInput={e => setVal(e.target.value)} autoFocus /></div>
         <div class="row" style="flex-wrap:wrap">
           <button class="chip" onClick={() => setVal((Math.max(0, srcAvail) / 100).toFixed(2))}>All <span class="money">{fmt(Math.max(0, srcAvail))}</span></button>
@@ -1592,49 +1604,6 @@ function MoveSheet({ c, data, month, rta, ui, onClose }) {
         {dir === 'out' && gone > 0 && <span class="head aside-earlier"><span class="money">{fmt(gone)}</span> more isn't moved on this page: card payments, purchases or take-backs have changed it since {monthLabel(month).split(' ')[0]}. <button type="button" class="link catlink" onClick={() => { onClose(); goCat(c.id, nowMonth); }}>See {nowName}'s page<span aria-hidden="true">{'\u00a0'}›</span></button></span>}
         {dir === 'out' && takeable && takeable.earlier > 0 && <span class="head aside-earlier"><span class="money">{fmt(takeable.earlier)}</span> was set aside before {monthLabel(month).split(' ')[0]}. <button type="button" class="link catlink" onClick={() => { onClose(); goCat(c.id, takeable.at); }}>Move it on {monthLabel(takeable.at).split(' ')[0]}'s page<span aria-hidden="true">{'\u00a0'}›</span></button></span>}
         <div class="row"><button class="primary" style="flex:1" disabled={!cents || cents > srcAvail} onClick={go}>Move <span class="money">{fmt(cents || 0)}</span></button><button onClick={onClose}>Cancel</button></div>
-      </div>
-    </div>
-  ), document.body);
-}
-
-/**
- * The payoff category's "Take back to Ready to assign": money set aside for card payments (payoffSetAside:
- * the cards' Ready to pay, from their purchases' categories or from the payoff category's own money, and
- * what the category holds that no card needs) goes back to Ready to assign, as a lower assignment in the
- * payoff category in this month. No card's balance changes and no other category does: what's no longer set
- * aside is the payoff category's shortfall, card debt to fund like any other. The amount starts at all of
- * it; a line says what it does to each card's Ready to pay, to the category and to Ready to assign
- * (payoffShift, by simulation).
- */
-function TakeBackSheet({ c, data, month, ui, onClose }) {
-  useModal(onClose);
-  // What can come back on this page (payoffTakeable): all that's set aside, in a later month what was
-  // assigned in that month, in an earlier month what's still set aside now and comes back there in full.
-  const aside = { total: payoffTakeable(data, month).here };
-  const ref = useRef(null);
-  useSheetFocus(ref);
-  const [val, setVal] = useState((aside.total / 100).toFixed(2));
-  const [busy, setBusy] = useState(false);
-  const cents = readMoney(val);   // null: not an amount
-  const closed = isClosedMonth(data, month);
-  const ok = !closed && cents !== null && cents > 0 && cents <= aside.total;
-  const sh = ok ? payoffShift(data, month, -cents) : null;
-  const go = async () => {
-    if (!ok || busy) return;
-    setBusy(true);
-    try { const took = await takeBackFromPayoff(data, month, cents); haptic('success'); ui.toast(`Took ${fmt(took)} back to Ready to assign`); onClose(); } finally { setBusy(false); }
-  };
-  return createPortal((
-    <div class="scrim">
-      <div class="sheet takeback" role="dialog" aria-modal="true" aria-label="Take back to Ready to assign" ref={ref} tabIndex={-1}>
-        <div class="handle" />
-        <div class="row between tbhead"><b class="ttl">Take back to Ready to assign</b><button class="ghost" onClick={onClose}>Cancel</button></div>
-        <span class="head"><span class="money">{fmt(aside.total)}</span> {month > ym() ? `was set aside in ${c.name} for card payments in ${monthLabel(month)}` : month < ym() ? `of the money set aside for card payments can be taken back on ${monthLabel(month)}'s page` : 'is set aside for card payments'}. Taking it back doesn't change what you owe on any card: that part of the balance just isn't set aside any more, and shows in {c.name} as card debt to fund.</span>
-        <div class="field"><span class="lbl">Amount</span><input class="num money" inputMode="decimal" value={val} placeholder="0.00" onInput={e => setVal(e.target.value)} onFocus={e => e.target.select()} onKeyDown={e => { if (e.key === 'Enter') go(); }} aria-label="Amount to take back" autoFocus /></div>
-        <div class="row" style="flex-wrap:wrap"><button class="chip" onClick={() => setVal((aside.total / 100).toFixed(2))}>All <span class="money">{fmt(aside.total)}</span></button></div>
-        {cents !== null && cents > aside.total && <span class="head neg" role="alert">Only <span class="money">{fmt(aside.total)}</span> {month < ym() ? 'can be taken back on this page.' : 'is set aside there.'}</span>}
-        {sh && <span class="tbeffect" role="status">{moneyText(payoffShiftLine(sh) || "No card's Ready to pay changes: no card needs this money.")} {month !== ym() ? `${monthLabel(sh.at).split(' ')[0]}'s Ready to assign` : 'Ready to assign'} becomes <span class="money">{fmt(sh.rtaAfter)}</span>{month === ym() && <>, {c.name} <span class="money">{fmt(c.available - cents)}</span></>}.</span>}
-        <div class="row"><button class="primary" style="flex:1" disabled={!ok || busy} onClick={go}>Take back <span class="money">{fmt(ok ? cents : 0)}</span></button></div>
       </div>
     </div>
   ), document.body);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'preact/hooks';
+import { useState, useEffect, useRef, useMemo } from 'preact/hooks';
 import { Shell, useUI, nav } from '../main.jsx';
 import { balances, fmt, parseMoney, readMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView, overspendLedger, monthLabel } from '../budget.js';
 import { put, remove, restore, haptic, beginBatch, endBatch, canChangeAll } from '../store.js';
@@ -6,7 +6,8 @@ import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
 import { pop } from '../fun.js';
-import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth, payoffDebtLines } from '../features.js';
+import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth, payoffDebtLines, payoffTakeable, payoffShift, payoffBorrowed } from '../features.js';
+import { TakeBackSheet } from './TakeBack.jsx';
 import { CoverSheet } from './Cover.jsx';
 import { SearchResults } from './Search.jsx';
 import { CsvImport } from './CsvImport.jsx';
@@ -172,18 +173,56 @@ export function PaymentsToFund({ data }) {
   );
 }
 
-/** Banner listing every card/loan with money already set aside to pay it. */
+/**
+ * Banner listing every card/loan with money already set aside to pay it.
+ * "Take back to Ready to assign…" opens the payoff category's Take back sheet (the one on the Budget tab:
+ * TakeBackSheet) for this month. The money can't be taken from one chosen card (it comes off the cards'
+ * Ready to pay in the model's order, as a lower assignment in the payoff category), so there is ONE link
+ * for the whole banner, never one per card:
+ *  - exactly one card here can be reached by a take-back (its Ready to pay falls when all is taken back;
+ *    not a loan, or a card off the budget): the link sits under that card's line, and the sheet's amount
+ *    starts at min(that card's Ready to pay, what can be taken back). It's true there: no other card changes.
+ *  - two or more: the link sits at the bottom of the banner, after every card's line, and the sheet starts
+ *    at all that can be taken back (as from the Budget tab). A link under one card would say the money comes
+ *    off that card; the sheet's line lists every card that changes.
+ * Shown as the payoff category's own Take back button is: to people who can change the budget, while
+ * something can be taken back on this month's page (payoffTakeable), disabled in a closed month.
+ * In a month that has borrowed from a later one the first of it repays that, so it's "Take back…" alone.
+ */
 function ReadyToPay({ data, cards }) {
   const ui = useUI();
-  const items = cards.map(a => ({ a, c: cardCoverage(a, data, ym()) })).filter(x => x.c.ready > 0);
+  const month = ym();
+  const items = cards.map(a => ({ a, c: cardCoverage(a, data, month) })).filter(x => x.c.ready > 0);
   const [open, setOpen] = useState(items.length === 1 ? items[0].a.id : null);
+  const [take, setTake] = useState(null);   // { start }: the Take back sheet is open, its amount starting there (0: all)
+  const link = useRef(null), box = useRef(null);   // the one link, wherever it's drawn now
+  const payoff = data.categories.find(x => x.id === data.prefs?.payoff_category_id && !x.deleted);
+  const T = useMemo(() => {
+    const none = { here: 0, row: null, reach: new Set(), borrowed: false };
+    if (!payoff || !canChangeAll() || !items.length) return none;
+    const here = payoffTakeable(data, month).here;
+    if (!(here > 0)) return none;
+    let row = null;
+    for (const g of monthView(data, month).groups) for (const r of g.rows) if (r.id === payoff.id) row = r;
+    if (!row) return none;
+    // The cards whose Ready to pay falls when all of it is taken back: the ones a take-back can reach.
+    return { here, row, reach: new Set(payoffShift(data, month, -here).cards.map(k => k.id)), borrowed: payoffBorrowed(data, month) > 0 };
+  }, [data, month, payoff?.id, items.length, canChangeAll()]);
+  // Back to the link (under the one card or at the bottom, wherever it is after the take-back), or (it went
+  // with the money) to the card.
+  const close = () => { setTake(null); setTimeout(() => { const b = link.current; (b && b.isConnected ? b : box.current)?.focus?.({ preventScroll: true }); }, 80); };
+  useEffect(() => { if (take && !T.row) close(); }, [take, T.row]);
   if (!items.length) return null;
   const total = items.reduce((s, x) => s + x.c.ready, 0);
   const from = data.accounts.find(a => !a.closed && !isLiability(a.type))?.id;
-  const payoff = data.categories.find(x => x.id === data.prefs?.payoff_category_id && !x.deleted);
+  const closed = isClosedMonth(data, month);
+  const reached = items.filter(x => T.reach.has(x.a.id));
+  const offered = reached.length > 0, only = reached.length === 1 ? reached[0].a.id : null;
+  const words = T.borrowed ? 'Take back…' : 'Take back to Ready to assign…';
   return (
-    <div class="card" style="background:var(--pos-bg)">
+    <div class="card rtpcard" style="background:var(--pos-bg)" tabIndex={-1} ref={box}>
       <div class="row between rtphead"><span class="eyebrow" style="color:var(--pos-ink)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
+      {closed && offered && <span class="head rtpclosed">🔒 <b>{monthLabel(month)} is closed.</b> Assignments are locked, so money isn't taken back. Reopen under Settings › Budget rules if you need to change it.</span>}
       {items.map(({ a, c }) => (
         <div class="col" key={a.id} style="gap:4px">
           <div class="row between rtprow">
@@ -192,8 +231,13 @@ function ReadyToPay({ data, cards }) {
             {canChangeAll() && <button class="primary" style="min-height:36px;padding:6px 12px" onClick={() => ui.open({ account_id: from, pay_to: a.id, amount: c.ready })}>Pay <span class="money">{fmt(c.ready)}</span></button>}
           </div>
           {open === a.id && <ReadySources acct={a} data={data} c={c} payoff={payoff} />}
+          {only === a.id && <button type="button" key="take" class="link rtptake" ref={link} disabled={closed} onClick={() => { if (!closed) setTake({ start: Math.min(c.ready, T.here) }); }}>{words}</button>}
         </div>
       ))}
+      {reached.length > 1 && <button type="button" key="takeall" class="link rtptake rtptakeall" ref={link} disabled={closed}
+        aria-label={T.borrowed ? 'Take back money set aside for card payments' : 'Take back to Ready to assign the money set aside for card payments'}
+        onClick={() => { if (!closed) setTake({ start: 0 }); }}>{words}</button>}
+      {take && T.row && <TakeBackSheet c={T.row} data={data} month={month} ui={ui} start={take.start} onClose={close} />}
     </div>
   );
 }

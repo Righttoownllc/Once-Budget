@@ -125,6 +125,15 @@ input.money:not(.num) { font-variant-numeric: inherit; }
 .tz-big .row.rtprow { flex-wrap: wrap; row-gap: 6px; }
 .tz-big .row.rtprow > .linkish { flex: 1 1 calc(8em * var(--tz, 1)); max-width: 100%; overflow-wrap: break-word; }
 .tz-big .row.rtprow > .primary { flex: none; margin-left: auto; max-width: 100%; }
+/* "Take back to Ready to assign…", one per Ready to pay card: under the card's line when a take-back can reach
+   only that card, else at the bottom, across the card under a rule (.rtptakeall), so it reads as the whole
+   card's and not the last row's. A violet underlined link (5.9:1 on the green card,
+   6.4:1 in Dark), second to the green Pay button. The link itself is the 44px box: padding and a floor,
+   never a fixed height, so at large text it wraps inside the card and only grows taller. */
+button.rtptake { align-self: flex-start; box-sizing: border-box; min-height: 44px; max-width: 100%; padding: 10px 12px 10px 0; color: var(--credit-ink); font-weight: 700; font-size: 14px; line-height: 1.35; text-align: left; text-decoration: underline; text-underline-offset: 3px; white-space: normal; overflow-wrap: break-word; }
+button.rtptake.rtptakeall { align-self: stretch; margin-top: 2px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--pos-ink) 28%, transparent); border-radius: 0; }
+.rtpcard:focus { outline: none; }   /* focus lands on the card only when the link that opened the sheet has gone */
+.rtpcard .rtpclosed { font-size: 13px; line-height: 1.45; overflow-wrap: break-word; }
 
 /* ---- FAB & sheet ------------------------------------------------------- */
 .fab { position: fixed; right: 18px; bottom: calc(26px + env(safe-area-inset-bottom)); width: 62px; height: 62px; border-radius: 31px; background: var(--pos); color: var(--on-pos); font-size: 34px; font-weight: 300; padding: 0; box-shadow: 0 8px 20px rgba(47,133,90,.35); z-index: 20; }
@@ -1602,6 +1611,10 @@ button.chkbtn { min-height: 44px; padding: 4px 10px; flex: none; }
 .kline .catlink.fundptr { align-self: flex-start; margin-top: 4px; font-size: 13.5px; }
 .kline .sub.minleft .catlink { position: relative; white-space: nowrap; font-size: inherit; }
 .kline .sub.minleft .catlink::before { content: ''; position: absolute; inset: -15px -4px; }
+/* Move…: 44px to tap, for the button in a category's sheet and, in the Move sheet, From/Into and Move/Cancel
+   (floors, not heights: at large text they only grow). */
+.cat .edit > button, .sheet.catdetail .edit > button { min-height: 44px; }
+.sheet.movesheet .seg button, .sheet.movesheet > .row:last-child > button { min-height: 44px; }
 .sheet.takeback .tbhead { flex-wrap: wrap; } .sheet.takeback .ttl { font-size: 17px; flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; }
 .sheet.takeback .tbhead > button { flex: none; margin-left: auto; }
 .sheet.takeback button { min-height: 44px; }

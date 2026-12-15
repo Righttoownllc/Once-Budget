@@ -56,6 +56,7 @@ export const HELP = {
     <p>How much of your card balances is already covered by money in your budget.</p>
     <p>When you buy something with a card, the money comes out of that purchase's category and is set aside for the card. Paying this amount to the card keeps you from carrying debt.</p>
     <p>If it's less than the balance, part of the card is older debt or uncovered spending.</p>
+    <p>Changed your mind? You can take this money back to Ready to assign: tap "Take back to Ready to assign…" in Ready to pay on the Accounts tab, or open your payoff category on the Budget tab. What you owe on the card stays the same.</p>
   </> },
 
   payfund: { title: 'Payments to fund', body: <>

@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.75.6",
+    "date": "2026-12-15",
+    "changes": [
+      "Accounts: \"Take back to Ready to assign…\" now sits in the Ready to pay card, so money set aside for a card payment can be taken back from where you see it. With one card it is under that card; with several there is one link for the card list and the sheet says what each card drops by",
+      "Take back was missing in a month that had borrowed from next month. It is offered now, and says how much goes back to next month’s money first and what reaches Ready to assign",
+      "Budget: your card payoff category is no longer hidden as unused while money is set aside in it; its Move… sheet opens ready to move money out; the buttons there are easier to tap"
+    ]
+  },
+  {
     "version": "1.75.5",
     "date": "2026-12-15",
     "changes": [

@@ -1879,8 +1879,8 @@ function payoffUsedBound(data, month) {
 const takeWrite = (data, month, x, now) => (month === now ? payoffUnassignFor(data, month, x) : x);
 
 /**
- * The most, up to `cap`, that taking back on `month`'s page gives back in full: Ready to Assign rises by
- * exactly that much on that month's page and on this month's (`now`), and the set-aside money falls by it
+ * The most, up to `cap`, that taking back on `month`'s page gives back in full: Ready to Assign (before
+ * borrows) rises by exactly that much on that month's page and on this month's (`now`), and the set-aside money falls by it
  * (this month's; on a later month's page, that page's). Money set aside in an earlier month and used by a payment
  * since doesn't come back (lowering that assignment only turns the payment into one beyond what was set
  * aside), so it's found by simulation: the first cents come back in full, and past the last one that
@@ -1889,12 +1889,14 @@ const takeWrite = (data, month, x, now) => (month === now ? payoffUnassignFor(da
 function payoffStillThere(data, month, cap, now) {
   if (!(cap > 0)) return 0;
   const at = month < now ? now : month;   // where the money is seen to leave: this month, or the later page itself
-  const r0 = monthView(data, month).ready_to_assign, n0 = monthView(data, now).ready_to_assign, s0 = payoffSetAside(data, at).total;
+  // Measured before borrows (rta_raw): in a month that has borrowed from a later one, the first cents taken
+  // back repay that borrow, so the Ready to Assign shown rises by less (payoffShift's repays says by how much).
+  const r0 = monthView(data, month).rta_raw, n0 = monthView(data, now).rta_raw, s0 = payoffSetAside(data, at).total;
   const ok = x => {
     const y = takeWrite(data, month, x, now);
     if (y === null) return false;
     const d = withPayoffDelta(data, month, -y);
-    return monthView(d, month).ready_to_assign - r0 === x && monthView(d, now).ready_to_assign - n0 === x && s0 - payoffSetAside(d, at).total === x;
+    return monthView(d, month).rta_raw - r0 === x && monthView(d, now).rta_raw - n0 === x && s0 - payoffSetAside(d, at).total === x;
   };
   if (ok(cap)) return cap;
   if (!ok(1)) return 0;
@@ -1949,15 +1951,18 @@ function computeTakeable(data, month, now) {
  * than the category's own money: the cards' balances and every other category stay as they are, and the
  * part of a balance no longer set aside is the payoff category's shortfall, to fund like any card debt.
  * { delta (as applied), assigned (the category's Assigned in `month` after it: what to write), at, rta,
- * rtaAfter, cards: [{ id, name, before, after }] } with the cards whose Ready to pay changes, in account
- * order. rta, rtaAfter and the cards are `at`'s: `month`'s own, or for an earlier month this month's
- * (`now`), which is what the change does to the budget as it stands.
+ * rtaAfter, repays, repaysNext, cards: [{ id, name, before, after }] } with the cards whose Ready to pay
+ * changes, in account order. rta, rtaAfter and the cards are `at`'s: `month`'s own, or for an earlier month
+ * this month's (`now`), which is what the change does to the budget as it stands.
+ * rta and rtaAfter are Ready to Assign as shown. A take-back always frees -delta (Ready to Assign before
+ * borrows rises by it), but where `at` has borrowed from a later month the first of it repays that:
+ * repays is that part (repaysNext of it to the month after `at`), and rtaAfter - rta = -delta - repays.
  */
 export function payoffShift(data, month, delta, now = ym()) {
   const row = payoffRowOf(data, month);
   const at = month < now ? now : month;
   const v = monthView(data, at);
-  if (!row) return { delta: 0, assigned: 0, at, rta: v.ready_to_assign, rtaAfter: v.ready_to_assign, cards: [] };
+  if (!row) return { delta: 0, assigned: 0, at, rta: v.ready_to_assign, rtaAfter: v.ready_to_assign, repays: 0, repaysNext: 0, cards: [] };
   if (delta < 0) delta = -Math.min(-delta, payoffTakeable(data, month, now).here) || 0;
   const extra = delta > 0 ? payoffAssignFor(data, month, delta) : delta < 0 ? -(takeWrite(data, month, -delta, now) ?? -delta) : 0;
   const after = withPayoffDelta(data, month, extra);
@@ -1968,7 +1973,37 @@ export function payoffShift(data, month, delta, now = ym()) {
     const before = c0[a.id]?.ready || 0, then = c1[a.id]?.ready || 0;
     if (before !== then) cards.push({ id: a.id, name: a.name, before, after: then });
   }
-  return { delta, assigned: row.assigned + extra, at, rta: v.ready_to_assign, rtaAfter: monthView(after, at).ready_to_assign, cards };
+  // A take-back in a month that has borrowed from a later one repays that first: the borrows counted in
+  // `at`'s Ready to Assign (monthView: as much as the month needs to reach $0.00) shrink as it needs less.
+  const v1 = monthView(after, at), lent = x => x.ready_to_assign - x.rta_raw;
+  const repays = delta < 0 ? Math.max(0, lent(v) - lent(v1)) : 0;
+  const repaysNext = repays ? Math.max(0, Math.min(repays, v.borrowed_from_next - v1.borrowed_from_next)) : 0;
+  return { delta, assigned: row.assigned + extra, at, rta: v.ready_to_assign, rtaAfter: v1.ready_to_assign, repays, repaysNext, cards };
+}
+
+/** What `month`'s Ready to Assign counts of money borrowed from later months (monthView): a take-back there repays it first. */
+export const payoffBorrowed = (data, month, now = ym()) => { const v = monthView(data, month < now ? now : month); return Math.max(0, v.ready_to_assign - v.rta_raw); };
+
+/** Whose money a take-back repays (payoffShift's repays): "January's money that December borrowed". */
+const repaidWho = sh => (sh.repaysNext === sh.repays
+  ? `${monthLabel(addMonths(sh.at, 1)).split(' ')[0]}'s money that ${monthLabel(sh.at).split(' ')[0]} borrowed`
+  : `later months' money that ${monthLabel(sh.at).split(' ')[0]} borrowed`);
+/**
+ * A take-back's (payoffShift, delta < 0) repayment in words, for the sheets' effect line: "$50.00 goes back to
+ * January's money that December borrowed" ('' when it repays nothing).
+ */
+export const payoffRepayLine = sh => (sh.repays > 0 ? `${fmt(sh.repays)} goes back to ${repaidWho(sh)}` : '');
+/**
+ * Where a take-back's (payoffShift, delta < 0) money goes, for a toast or a history label, `to` being the
+ * word or arrow before each place: "to Ready to assign"; all of it repaying a borrow, "to January's money
+ * that December borrowed"; part of it, ": $161.38 to January's money that December borrowed, $857.78 to
+ * Ready to assign".
+ */
+export function takeBackWhere(sh, to = 'to') {
+  const gain = sh.rtaAfter - sh.rta;
+  if (!(sh.repays > 0)) return ` ${to} Ready to assign`;
+  if (!(gain > 0)) return ` ${to} ${repaidWho(sh)}`;
+  return `: ${fmt(sh.repays)} ${to} ${repaidWho(sh)}, ${fmt(gain)} ${to} Ready to assign`;
 }
 
 /**
@@ -2009,7 +2044,7 @@ export async function takeBackFromPayoff(data, month, amount, now = ym()) {
   const row = payoffRowOf(data, month);
   const sh = payoffShift(data, month, -Math.max(0, amount), now);
   if (!row || !(sh.delta < 0)) return 0;
-  beginBatch(`Took ${fmt(-sh.delta)} back from ${row.name} to Ready to assign`);
+  beginBatch(`Took ${fmt(-sh.delta)} back from ${row.name}${takeBackWhere(sh)}`);
   try { await assign(row.id, month, sh.assigned); } finally { endBatch(); }
   return -sh.delta;
 }
