@@ -46,6 +46,7 @@ import { Onboarding } from './views/Onboarding.jsx';
 import { obActive, obStage, onObChange, decideOnboarding, obDecided, isDecided, onboarded, takesPairLink, setStage, endOnboarding } from './onboarding.js';
 import { installFacts } from './firstrun.js';
 import { getPref } from './store.js';
+import { makeBack } from './back.js';
 
 // Any view can open the quick-add sheet: ui.open({ account_id }) or ui.open({ tx }) to edit,
 // and show a toast: ui.toast('Saved', { undo: async () => {} }).
@@ -230,6 +231,9 @@ export function nav(h) {
   // A new screen starts at its top (the page itself scrolls, so the last screen's position would carry over).
   requestAnimationFrame(() => { scrollTo(0, 0); document.body.scrollTop = 0; document.documentElement.scrollTop = 0; });
 }
+// Back in the Android app: its shell asks here first (back.js) and closes the app only on false.
+// Older app versions and browsers never call it; their Back is the popstate handler above.
+window.__budgetBack = makeBack({ modals: modalStack, hist: history, loc: location, obActive, inPicker: () => pickerActive, depth: depthNow, home: HOME, goHome: () => nav(HOME), prompt: () => exitToast() });
 document.addEventListener('click', e => {
   if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
   const a = e.target.closest && e.target.closest('a[href^="#/"]');

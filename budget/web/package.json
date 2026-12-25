@@ -1,6 +1,6 @@
 {
   "name": "budget-web",
-  "version": "1.75.7",
+  "version": "1.75.8",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",

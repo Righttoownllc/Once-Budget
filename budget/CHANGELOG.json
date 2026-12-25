@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.75.8",
+    "date": "2026-12-24",
+    "changes": [
+      "Android app (needs the 1.75.8 app): the Back button now closes just the sheet or summary on top, one per press, even when it opened by itself as the app started. Before, Back on \"While you were away\" or \"What's new\" could close the whole app, and a second Back after closing a sheet could too",
+      "Android app: on the Budget tab with nothing open, Back shows \"Press back again to exit\" and only a second Back within a couple of seconds leaves the app",
+      "Older installed apps keep working exactly as before until they are updated"
+    ]
+  },
+  {
     "version": "1.75.7",
     "date": "2026-12-24",
     "changes": [
