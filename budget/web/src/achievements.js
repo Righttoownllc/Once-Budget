@@ -153,7 +153,7 @@ export async function checkBadges(data, toast) {
     for (const b of monthly) await setPref(mkey(b.id, month), today());
     if (first) await setPref('badges:init', today());
   } finally { checking = false; }
-  if (first && fresh.length > 1) { toast(`🏅 You've already earned ${fresh.length} badges. See them under Menu › Badges`, { plain: true, win: true }); return; }
+  if (first && fresh.length > 1) { toast(`🏅 You've already earned ${fresh.length} badges. See them under Menu › Badges`, { plain: true, win: true, auto: { kind: 'win', live: true } }); return; }
   confetti(fresh.length > 1 ? 90 : 60);
-  toast(fresh.length === 1 ? `🏅 Badge earned: ${fresh[0].icon} ${fresh[0].title}` : `🏅 ${fresh.length} badges earned: ${fresh.map(b => b.icon).join(' ')}`, { plain: true, win: true });
+  toast(fresh.length === 1 ? `🏅 Badge earned: ${fresh[0].icon} ${fresh[0].title}` : `🏅 ${fresh.length} badges earned: ${fresh.map(b => b.icon).join(' ')}`, { plain: true, win: true, auto: { kind: 'win', live: true, lines: fresh.map(b => `🏅 Badge earned: ${b.icon} ${b.title}`) } });
 }

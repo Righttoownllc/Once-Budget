@@ -32,6 +32,9 @@ import { Badges } from './views/Fun.jsx';
 import { checkBadges } from './achievements.js';
 import { sendWidget } from './widget.js';
 import { initPullSync } from './pullsync.js';
+import { Toast, isTextField } from './Toast.jsx';
+import { Away } from './views/Away.jsx';
+import { setSummaryHost, armSummary, collect, pokeSummary, summaryClosed } from './startup-summary.js';
 import './autobackup.js';   // automatic backups (app) start themselves
 import { Grid } from './views/Grid.jsx';
 import { Report } from './views/Report.jsx';
@@ -49,7 +52,7 @@ import { getPref } from './store.js';
 export const UI = createContext({ open: () => {}, toast: () => {} });
 export const useUI = () => useContext(UI);
 
-/** Every undo asks first: undo buttons and the tappable toast sit where a stray tap lands easily. */
+/** Every undo asks first: undo buttons sit where a stray tap lands easily. */
 export const confirmUndo = label => ask(`Undo ${label ? `"${label}"` : 'the last change'}?\n\nThis reverses that change. If you didn't mean to, Redo puts it back.`, { title: 'Undo this change?', ok: 'Undo it', cancel: 'Keep it' });
 /** After an Undo: say what was undone, with Redo in case it was a mis-tap. */
 export const undoToast = (ui, label, n) => ui.toast(`Undid: ${label}${n > 1 ? ` (${n} rows)` : ''}`, { plain: true, action: { label: 'Redo', fn: async () => { await redo(); ui.toast(`Redone: ${label}`, { plain: true }); } } });
@@ -59,6 +62,12 @@ export const undoToast = (ui, label, n) => ui.toast(`Undid: ${label}${n > 1 ? ` 
 // closes it instead of leaving the page. At the root, back shows "press again to exit".
 const modalStack = [];
 let suppressPop = 0;
+// Android's WebView steps over history entries added without a tap, and once one is added that way
+// its Back finds nothing to go back to and closes the app (the shell: canGoBack() else finish()). So a
+// sheet or dialog that opens by itself there ("While you were away", What's new, last month's review)
+// adds no entry: Back then leaves the screen under it, and the popstate handler below steps forward
+// again and closes the sheet instead. In a browser every sheet keeps its entry, as before.
+const openedByTap = () => { try { return !isNative || !navigator.userActivation || navigator.userActivation.isActive; } catch { return true; } };
 /**
  * guard (optional): called before an accidental close (Back, tap outside); return true or a promise
  * of true to allow it. Explicit buttons call onClose directly and skip it.
@@ -67,15 +76,18 @@ export function useModal(onClose, guard) {
   const guardRef = useRef(guard);
   guardRef.current = guard;
   useEffect(() => {
-    history.pushState({ modal: true }, '');
+    onClose.entry = openedByTap();
+    if (onClose.entry) history.pushState({ modal: true }, '');
     onClose.guard = () => (guardRef.current ? guardRef.current() : true);
     modalStack.push(onClose);
     document.body.classList.add('modal-open'); document.documentElement.classList.add('modal-open');
+    dispatchEvent(new Event('budget:modal'));   // a sheet or dialog opened: the toast gets out of its way (Toast.jsx)
     return () => {
+      pokeSummary();   // "While you were away" may have been waiting for this sheet to close
       const i = modalStack.lastIndexOf(onClose);
       if (i >= 0) {
         modalStack.splice(i, 1);
-        if (history.state && history.state.modal) { suppressPop++; history.back(); }
+        if (onClose.entry && history.state && history.state.modal) { suppressPop++; history.back(); }
       }
       if (!modalStack.length) { document.body.classList.remove('modal-open'); document.documentElement.classList.remove('modal-open'); }
     };
@@ -112,13 +124,22 @@ export function useSheetFocus(ref) {
     };
   }, []);
 }
+// A tap outside closes the topmost sheet. Not the second tap of a double tap: the first may have
+// opened a dialog (Undo asks first) whose scrim is already drawn while useModal hasn't registered it
+// yet, and that tap would close the sheet underneath instead. Taps are timed by when they were made
+// (timeStamp), not by when a busy page got round to them.
+const DOUBLE_TAP = 400;
+let lastTap = -1e9;
 document.addEventListener('click', e => {
+  const prev = lastTap; lastTap = e.timeStamp || performance.now();
   if (!(e.target.classList && e.target.classList.contains('scrim') && modalStack.length)) return;
+  if (lastTap - prev < DOUBLE_TAP) return;
   const top = modalStack[modalStack.length - 1];
   Promise.resolve(top.guard ? top.guard() : true).then(ok => { if (ok && modalStack.includes(top)) top(); });
 });
 let lastRootPop = 0;
 let exitToast = () => {};
+let toastSeq = 0;
 addEventListener('popstate', () => {
   if (suppressPop > 0) { suppressPop--; return; }
   // Out of the budget (choosing one): Back must not land back inside it. Deliberate jumps leave the
@@ -127,7 +148,10 @@ addEventListener('popstate', () => {
   if (modalStack.length) {
     const top = modalStack[modalStack.length - 1];
     // Back already left the sheet's history entry: put it back, then close only if the sheet agrees.
-    history.pushState({ modal: true }, '');
+    // A sheet without one (it opened by itself in the Android app): Back left the screen under it, so
+    // step forward to that screen again (no new entry: one added here would be stepped over).
+    if (top.entry === false) { suppressPop++; history.forward(); }
+    else history.pushState({ modal: true }, '');
     Promise.resolve(top.guard ? top.guard() : true).then(ok => { if (ok && modalStack.includes(top)) top(); });
     return;
   }
@@ -587,15 +611,41 @@ function App() {
     addEventListener('budget:limited', f); addEventListener('unhandledrejection', quiet); addEventListener('budget:moved', moved); addEventListener('budget:conflicts', conflicts);
     return () => { removeEventListener('budget:limited', f); removeEventListener('unhandledrejection', quiet); removeEventListener('budget:moved', moved); removeEventListener('budget:conflicts', conflicts); };
   }, []);
-  const showToast = (msg, opts = {}) => {
-    const id = Date.now();
-    // Any toast without its own undo/action becomes "tap to undo the latest change" when one exists.
+  // at: when the thing it reports happened, for a toast that waited in startup-summary.js.
+  const rawToast = (msg, opts = {}, at) => {
+    const id = ++toastSeq;
+    // Any toast without its own undo/action gets an Undo button for the latest change when one exists.
     if (!opts.undo && !opts.action && !opts.plain) {
-      historyList(3).then(l => { const b = l.find(x => !x.undone && !(x.label || '').startsWith('Undo:') && Date.now() - x.ts < 4000); if (b) setToast(t => t && t.id === id ? { ...t, undoBatch: b } : t); });
+      historyList(3).then(l => { const b = l.find(x => !x.undone && !(x.label || '').startsWith('Undo:') && (at ? x.ts <= at && at - x.ts < 4000 : Date.now() - x.ts < 4000)); if (b) setToast(t => t && t.id === id ? { ...t, undoBatch: b } : t); });
     }
     setToast({ id, msg, ...opts });
     setTimeout(() => setToast(t => (t && t.id === id ? null : t)), (opts.undo || opts.action) ? 7000 : opts.win ? 4200 : 2500);
+    return id;
   };
+  // What the app did by itself (opts.auto: tap-to-pay purchases logged, scheduled posted, card overspending
+  // rolled, badges) is collected first: one becomes this toast, several become "While you were away".
+  const showToast = (msg, opts = {}) => { if (opts.auto && collect({ ...opts.auto, msg, opts })) return; rawToast(msg, opts); };
+  const toastRef = useRef(null); toastRef.current = toast;
+  const [away, setAway] = useState(null);
+  const awayBlock = useRef(true), autoToast = useRef(null);
+  useEffect(() => {
+    setSummaryHost({
+      // Not while the app is in the background (it would expire unseen), and not while a text field
+      // has focus (the dialog takes the focus, and the keys being typed would go nowhere).
+      blocked: () => awayBlock.current || modalStack.length > 0 || document.hidden || isTextField(document.activeElement),
+      toast: it => { autoToast.current = { key: it.key, id: rawToast(it.msg, it.opts, it.t) }; },
+      showing: it => !!autoToast.current && autoToast.current.key === it.key && toastRef.current?.id === autoToast.current.id,
+      hide: () => { const id = autoToast.current?.id; setToast(t => (t && t.id === id ? null : t)); },
+      show: setAway,
+    });
+    // Back in front: what was collected in the background is shown now (one: a toast; more: the dialog).
+    const vis = () => { if (!document.hidden) { armSummary(); pokeSummary(); } };
+    const blur = () => setTimeout(pokeSummary, 0);   // a text field let go: after the focus has settled
+    document.addEventListener('visibilitychange', vis);
+    document.addEventListener('focusout', blur);
+    return () => { document.removeEventListener('visibilitychange', vis); document.removeEventListener('focusout', blur); };
+  }, []);
+  const closeAway = () => { summaryClosed(); setAway(null); };
   exitToast = () => showToast('Press back again to exit');
   // A conversion started on Choose a budget continues in this budget's Settings (ServerCard).
   useEffect(() => { if (peekPendingAction()) location.replace('#/more/sync'); }, []);
@@ -658,7 +708,7 @@ function App() {
   const dataRef = useRef(data); dataRef.current = data;
   useEffect(() => {
     if (!isNative) return;
-    const run = l => dataRef.current && logConfirmed(dataRef.current, l, showToast, tx => setSheet({ tx, tip: true }), c => { const d = dataRef.current; if (!d) return; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet(captureDraft(d, c)); });
+    const run = l => dataRef.current && logConfirmed(dataRef.current, l, showToast, tx => setSheet({ tx: dataRef.current?.txs.find(t => t.id === tx.id) || tx, tip: true }), c => { const d = dataRef.current; if (!d) return; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet(captureDraft(d, c)); });
     run(captures());
     return onCaptures(run);
   }, [!!data]);
@@ -721,6 +771,19 @@ function App() {
   // Keep the home-screen widget current.
   useEffect(() => { if (isNative && data) sendWidget(data); }, [data]);
 
+  // "While you were away" waits for the first run, What's new, the menu and any sheet (open or about to).
+  awayBlock.current = !data || !obReady || showOb || !!sheet || !!whatsNew || menu || !!launchCap;
+  useEffect(() => { if (data) armSummary(); }, [!!data]);
+  useEffect(() => { pokeSummary(); });
+
+  // While "While you were away" is the top sheet, a toast (a tip added from a row) is drawn inside it,
+  // above OK, where it covers no row.
+  const toastInAway = !!away && !sheet;
+  const toastEl = toast && <Toast key={toast.id} toast={toast} inline={toastInAway} onClose={() => setToast(null)}
+    onUndoLatest={async () => { const b = toast.undoBatch; if (!(await confirmUndo(b.label))) return; setToast(null); const n = await undoBatch(b.batch); undoToast({ toast: showToast }, b.label, n); }}
+    onUndo={async () => { if (!(await confirmUndo(toast.msg))) return; await toast.undo(); setToast(null); }}
+    onAction={async () => { await toast.action.fn(); setToast(null); }} />;
+
   let view;
   if (!data || !obReady) view = <Shell route={route}><p class="muted">Loading…</p></Shell>;
   else if (showOb) view = <Onboarding data={data} key={ob?.step + (ob?.mode || '')} />;
@@ -747,6 +810,7 @@ function App() {
       {data && !showOb && !['report', 'recap', 'budgets'].includes(route) && <BottomBar onMenu={() => setMenu(true)} />}
       {menu && <Menu data={data} onClose={() => setMenu(false)} />}
       {data && !sheet && !showOb && canAddPurchases() && !['report', 'recap', 'about', 'budgets', 'more', 'badges', 'history', 'setup'].includes(route) && <button class="fab" aria-label="Add transaction" onClick={() => ui.open({ account_id: route === 'accounts' && arg ? arg : undefined })}>+</button>}
+      {away && <Away items={away} data={data} onClose={closeAway} covered={!!sheet} notice={toastInAway ? toastEl : null} capWaiting={id => captures().some(c => c.id === id)} onGo={h => { closeAway(); setTimeout(() => nav(h), 250); }} />}
       {data && sheet && <QuickAdd data={data} opts={sheet} onClose={ui.close} />}
       {whatsNew && <WhatsNew since={whatsNew} onClose={() => setWhatsNew(null)} />}
       <DialogHost />
@@ -755,13 +819,7 @@ function App() {
           {delta.lines.map(l => <CatPill {...l} />)}
         </div>
       )}
-      {toast && (
-        <div class={'toast' + (toast.undoBatch ? ' tappable' : '') + (toast.win ? ' win' : '')} role="status" onClick={async () => { if (toast.undoBatch) { const b = toast.undoBatch; if (!(await confirmUndo(b.label))) return; setToast(null); const n = await undoBatch(b.batch); undoToast({ toast: showToast }, b.label, n); } }}>
-          <span>{moneyText(toast.msg)}{toast.undoBatch ? <span class="head" style="color:#b9c3d3;margin-left:8px">tap to undo</span> : null}</span>
-          {toast.undo && <button class="link" style="color:#8fe0b0" onClick={async e => { e.stopPropagation(); if (!(await confirmUndo(toast.msg))) return; await toast.undo(); setToast(null); }}>Undo</button>}
-          {toast.action && <button class="link" style="color:#8fe0b0" onClick={async () => { await toast.action.fn(); setToast(null); }}>{toast.action.label}</button>}
-        </div>
-      )}
+      {!toastInAway && toastEl}
     </UI.Provider>
   );
 }

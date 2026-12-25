@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.75.7",
+    "date": "2026-12-24",
+    "changes": [
+      "\"While you were away\": when two or more things happened by themselves as the app opens (tap-to-pay purchases logged, scheduled transactions posted, card overspending rolled, badges), you get one summary with a single OK instead of a chain of messages. Each logged purchase has its own Undo and + Tip, and one line shows what each category has now",
+      "Messages at the bottom of the screen can be dismissed with ✕, get out of the way when you open a sheet or tap into a field, and have a proper Undo button instead of undoing on any tap",
+      "Purchases confirmed from notifications while the app was in the background now show when you come back"
+    ]
+  },
+  {
     "version": "1.75.6",
     "date": "2026-12-15",
     "changes": [

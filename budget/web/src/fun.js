@@ -76,7 +76,7 @@ export function watchMilestones(data, toast) {
   const w = wins.find(x => x.big) || wins[0];
   if (w.big) confetti();
   haptic('success');
-  toast(wins.length > 1 ? `${w.msg} (+${wins.length - 1} more)` : w.msg, { plain: true, win: true });
+  toast(wins.length > 1 ? `${w.msg} (+${wins.length - 1} more)` : w.msg, { plain: true, win: true, auto: { kind: 'win', live: true, lines: wins.map(x => x.msg) } });
 }
 /** Forget the starting point (another budget opened). */
 export const resetMilestones = () => { prev = null; };

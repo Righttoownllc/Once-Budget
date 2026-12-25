@@ -245,6 +245,19 @@ function autoAccount(data, cap) {
 }
 
 const logged = new Set(), asked = new Set();
+// Purchases logConfirmed wrote that the `data` it is handed may not hold yet (id → { tx, at }). Shared by
+// every pass: finishing one purchase refreshes the capture list, which starts another pass (main.jsx)
+// while this one is still waiting, and each "now $…" must count what any pass wrote before it. Where
+// `data` has the transaction, `data` is the truth (a tip since). An entry goes when its Undo runs, or
+// after RECENT_MS (`data` reloads within moments of a write; passes may hold older and newer `data`).
+const recent = new Map(), RECENT_MS = 10000;
+/** `data.txs` plus what was just logged and isn't in it yet. */
+function withRecent(data) {
+  const have = new Set(data.txs.map(t => t.id)), now = Date.now();
+  for (const [id, r] of recent) if (now - r.at > RECENT_MS) recent.delete(id);
+  const extra = [...recent.values()].filter(r => !have.has(r.tx.id)).map(r => r.tx);
+  return extra.length ? data.txs.concat(extra) : data.txs;
+}
 /** Writes purchases confirmed from the notification ("Save as …"); a toast offers Undo for each.
  *  One on a card Budget hasn't learned isn't logged to a guessed account: it stays waiting (the banner
  *  and Quick add, with the category already picked), and a toast says so, once, with a button to open it. */
@@ -255,7 +268,7 @@ export async function logConfirmed(data, list, toast, openTx, openCapture) {
     if (cat && isNewCard(data, cap)) {
       if (!asked.has(cap.id)) {
         asked.add(cap.id);
-        toast(`New card ••${cap.last4}: choose its account to log ${fmt(-cap.amount)} at ${captureDraft(data, cap).payee}`, { plain: true, ...(openCapture ? { action: { label: 'Choose', fn: () => openCapture(cap) } } : {}) });
+        toast(`New card ••${cap.last4}: choose its account to log ${fmt(-cap.amount)} at ${captureDraft(data, cap).payee}`, { plain: true, ...(openCapture ? { action: { label: 'Choose', fn: () => openCapture(cap) } } : {}), auto: { id: 'card:' + cap.id, kind: 'card', capId: cap.id, when: cap.postedAt } });
       }
       continue;
     }
@@ -264,11 +277,17 @@ export async function logConfirmed(data, list, toast, openTx, openCapture) {
     logged.add(cap.id);
     const d = captureDraft(data, cap);
     const saved = await put('transactions', { id: captureTxId(cap), account_id, date: d.date, payee: d.payee, memo: '', category_id: cat.id, amount: -cap.amount, cleared: 0, transfer_id: null, created_at: cap.postedAt || undefined });
-    await doneCapture(cap);
-    const v = monthView({ ...data, txs: data.txs.concat([saved]) }, ym());
+    // Available right after this purchase, worked out before anything else is awaited: doneCapture()
+    // lets another pass in, and what that one logs comes after this purchase, not before it.
+    recent.set(saved.id, { tx: saved, at: Date.now() });
+    const v = monthView({ ...data, txs: withRecent(data) }, ym());
     let avail = null; for (const g of v.groups) for (const r of g.rows) if (r.id === cat.id) avail = r.available;
-    // Saved from the notification without the tip: the toast offers to add one (and Undo).
-    toast(`Logged ${fmt(-cap.amount)} at ${d.payee} · ${cat.name} now ${fmt(avail)}`, { undo: () => remove('transactions', saved.id), ...(openTx ? { action: { label: '+ Tip', fn: () => openTx(saved) } } : {}) });
+    await doneCapture(cap);
+    // Saved from the notification without the tip: the toast offers to add one (and Undo). `auto`: the
+    // app did this by itself, so several at once are listed together instead (startup-summary.js); the
+    // list shows each category's Available as it is now, not this figure (views/Away.jsx).
+    toast(`Logged ${fmt(-cap.amount)} at ${d.payee} · ${cat.name} now ${fmt(avail)}`, { undo: () => { recent.delete(saved.id); return remove('transactions', saved.id); }, ...(openTx ? { action: { label: '+ Tip', fn: () => openTx(saved) } } : {}),
+      auto: { id: 'cap:' + cap.id, kind: 'purchase', txId: saved.id, when: cap.postedAt, cents: cap.amount, amount: fmt(-cap.amount), payee: d.payee, category: cat.name, categoryId: cat.id, available: fmt(avail) } });
   }
   if (list.some(c => c.confirm)) refreshCaptures();
 }

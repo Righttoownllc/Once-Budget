@@ -111,11 +111,11 @@ export function Budget({ data }) {
       // (cash/debit overspending, which never rolls).
       const r = await autoRoll(data).catch(() => ({ after: data }));
       if (r.notice) tell(r.notice, { title: 'Card overspending' });
-      else if (r.rolled) ui.toast(`Rolled ${fmt(r.rolled)} of card overspending into ${data.categories.find(c => c.id === data.prefs?.payoff_category_id)?.name || 'your payoff category'}`, { plain: true });
+      else if (r.rolled) ui.toast(`Rolled ${fmt(r.rolled)} of card overspending into ${data.categories.find(c => c.id === data.prefs?.payoff_category_id)?.name || 'your payoff category'}`, { plain: true, auto: { kind: 'roll' } });
       if (hasPrev && seen !== prev) { setReview(prev); try { localStorage.setItem(perBudget('budget.reviewedMonth'), prev); } catch {} }
       else setRoll(rolloverCheck(r.after));
     })();
-    autoPostDue(data).then(n => n && ui.toast(`${n} scheduled transaction${n === 1 ? '' : 's'} posted`));
+    autoPostDue(data).then(n => n && ui.toast(`${n} scheduled transaction${n === 1 ? '' : 's'} posted`, { auto: { kind: 'scheduled' } }));
   }, []);
 
   // "Fund minimums" (covering.minimums): what the minimums still need, from the data as it is now, so

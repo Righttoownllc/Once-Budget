@@ -44,6 +44,7 @@ const ALLOW = {
   'fun.js': { msg: 'celebration messages: watchMilestones() shows them as toasts' },
   'store.js': { labelFor: 'undo-history labels (see HOSTED)' },
   'views/Accounts.jsx': { msg: "NewAccount's onDone(msg): a toast" },
+  'views/Away.jsx': { label: 'what the Undo question quotes for a row: ask() draws its message through moneyText()' },
   'views/Budget.jsx': {
     list: 'part of an ask() message',
     short: 'part of an ask() message',
@@ -149,7 +150,7 @@ test('every ALLOW and PROPS entry still matches code (no stale exceptions)', () 
 
 test('toasts, dialogs and undo-history labels draw their text through moneyText()', () => {
   const main = readFileSync(new URL('main.jsx', SRC), 'utf8');
-  assert.match(main, /\{moneyText\(toast\.msg\)\}/, 'toast');
+  assert.match(readFileSync(new URL('Toast.jsx', SRC), 'utf8'), /\{moneyText\(toast\.msg\)\}/, 'toast (drawn by Toast.jsx since the toast got its Dismiss button)');
   assert.match(main, /<span class="head">Last:<\/span> \{moneyText\(last\.label\)\}/, 'bottom bar');
   assert.match(main, /last \? moneyText\(last\.label\)/, 'menu Undo');
   assert.match(main, /\{moneyText\(rd\.label\)\}/, 'menu Redo');
