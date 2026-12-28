@@ -9,6 +9,7 @@ import { pop } from '../fun.js';
 import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth, payoffDebtLines, payoffTakeable, payoffShift, payoffBorrowed } from '../features.js';
 import { TakeBackSheet } from './TakeBack.jsx';
 import { CoverSheet } from './Cover.jsx';
+import { catIcon } from '../icons.jsx';
 import { SearchResults } from './Search.jsx';
 import { CsvImport } from './CsvImport.jsx';
 import { Help } from './Info.jsx';
@@ -139,24 +140,31 @@ export function PaymentsToFund({ data }) {
   });
   const sheet = limit > 0 && P.payoff && <CoverSheet data={data} month={month} ids={[P.payoff.id]} limit={limit} note={fundNote(data, month, limit, forLines.map(l => l.name))} ui={ui} onDone={() => setDone(true)} onClose={close} />;
   if (!P.lines.length) return done ? <div class="card ptfdone" role="status" tabIndex={-1} ref={box}><span aria-hidden="true">✓ </span>Every card's minimum payment has money behind it.</div> : null;
+  // Design 1 (Issues/mockups/payments-to-fund/1-payments-card): a violet card, its title and what's short
+  // in all, a sentence, one row per card (due state in words, minimum, ready, short, a violet outline
+  // Fund), "Fund all" across the bottom (the one filled button; with a single fundable card its own Fund is
+  // the filled one) and a line saying what funding does.
+  const n = P.lines.length, shortAll = P.lines.reduce((t, l) => t + l.short, 0);
+  const dueWords = l => (l.overdue ? 'Overdue' : l.days === 0 ? 'Due today' : l.days === 1 ? 'Due tomorrow' : `Due in ${l.days} days`);
   return (
     <div class="card ptf" tabIndex={-1} ref={box} role="group" aria-label="Payments to fund">
       <div class="row between ptfhead">
-        <span class="eyebrow">Payments to fund <Help k="payfund" /></span>
-        {can && fundable.length > 1 && <button class="primary" disabled={closed} onClick={e => open(e, 'all')}>Fund all · <span class="money">{fmt(P.fundAll)}</span></button>}
+        <b class="ptft">{n === 1 ? 'Payment to fund' : 'Payments to fund'} <Help k="payfund" /></b>
+        <span class="ptftot"><span class="money">{fmt(shortAll)}</span> <small>short</small></span>
       </div>
+      <span class="ptfwhy">{n === 1 ? "This card doesn't have its minimum payment set aside yet." : `${n} cards don't have their minimum payment set aside yet.`}</span>
       {P.noPayoff && <span class="head ptfnote">There's no payoff category yet, so there's nowhere to set money aside for card payments. <a class="link" href="#/more/rules">Set one up in Settings › Budget rules<span aria-hidden="true">{'\u00a0'}›</span></a></span>}
       {closed && can && fundable.length > 0 && <span class="head ptfnote">🔒 <b>{monthLabel(month)} is closed.</b> Assignments are locked. Reopen under Settings › Budget rules if you need to change it.</span>}
       {P.lines.map(l => (
         <div class="ptfline" key={l.id}>
           <span class="col">
-            <span class="t">{l.name}{l.overdue ? <span class="pill late">Overdue</span> : l.soon ? <span class="pill amber">Due soon</span> : null}</span>
+            <span class="t">{l.name}{l.overdue || l.soon ? <span class={'pill ' + (l.overdue ? 'late' : 'amber')}>{dueWords(l)}</span> : null}</span>
             <span class="sub">
-              minimum <span class="money">{fmt(l.min)}</span>{!l.minSet && ' (estimated)'}
+              {l.minSet ? <><span class="money">{fmt(l.min)}</span> minimum</> : <>About <span class="money">{fmt(l.min)}</span> minimum, estimated</>}
               {l.due && <> · <span class={'ptfdue' + (l.overdue ? ' late' : l.soon ? ' soon' : '')}>{l.overdue ? 'was due' : 'due'} {shortDay(l.due)}</span></>}
               {l.paid > 0 && <> · <span class="money">{fmt(l.paid)}</span> paid this month</>}
-              {' · '}<span class="money">{fmt(l.ready)}</span> ready · <b><span class="money">{fmt(l.short)}</span> short</b>
             </span>
+            <span class="sub"><span class="money">{fmt(l.ready)}</span> ready · <b><span class="money">{fmt(l.short)}</span> short</b></span>
             {can && l.fund > l.short && <span class="sub">Funding it takes <span class="money">{fmt(l.fund)}</span>: {l.first.other > 0
               ? <>{pName} is <span class="money">{fmt(l.first.other)}</span> overspent apart from its card debt, and that's filled first{l.first.cards > 0 ? ", then other cards' minimums" : ''}.</>
               : <>{pName} pays other cards' minimums first.</>}</span>}
@@ -165,9 +173,11 @@ export function PaymentsToFund({ data }) {
             {l.left > 0 && l.uncat.n > 0 && <a class="link" href={'#/accounts/' + l.id}>{l.uncat.n} uncategorized purchase{l.uncat.n === 1 ? '' : 's'}<span aria-hidden="true">{'\u00a0'}›</span></a>}
             {l.left > 0 && l.overspent > 0 && <a class="link" href="#/budget" onClick={() => goTile('card')}>Cover overspending<span aria-hidden="true">{'\u00a0'}›</span></a>}
           </span>
-          {can && l.fund > 0 && <button class="primary" disabled={closed} onClick={e => open(e, l.id)} aria-label={`Fund ${fmt(l.fund)} for ${l.name}`}>Fund <span class="money">{fmt(l.fund)}</span></button>}
+          {can && l.fund > 0 && <button class={'fundbtn' + (fundable.length === 1 ? ' solid' : '')} disabled={closed} onClick={e => open(e, l.id)} aria-label={`Fund ${fmt(l.fund)} for ${l.name}`}>Fund <span class="money">{fmt(l.fund)}</span></button>}
         </div>
       ))}
+      {can && fundable.length > 1 && <button class="fundall" disabled={closed} onClick={e => open(e, 'all')}>Fund all · <span class="money">{fmt(P.fundAll)}</span></button>}
+      {P.payoff && <span class="ptffoot">Funding moves budget money into {catIcon(data, P.payoff) && <span aria-hidden="true">{catIcon(data, P.payoff)}{'\u00a0'}</span>}{pName}. Nothing leaves your bank until you pay the card.</span>}
       {sheet}
     </div>
   );

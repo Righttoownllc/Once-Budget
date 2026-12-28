@@ -69,20 +69,76 @@ let suppressPop = 0;
 // adds no entry: Back then leaves the screen under it, and the popstate handler below steps forward
 // again and closes the sheet instead. In a browser every sheet keeps its entry, as before.
 const openedByTap = () => { try { return !isNative || !navigator.userActivation || navigator.userActivation.isActive; } catch { return true; } };
+// A closing sheet takes its history entry back with history.back(), which lands a moment later (its
+// popstate is the one suppressPop swallows). Anything that adds an entry before it has landed is undone
+// by it: a menu item's screen was opened and at once left again. So what follows a close waits here
+// until every such step has landed (the popstate handler runs it), not for a guessed number of ms.
+const SETTLE_MS = 1000;   // a step that hasn't landed by now never will: carry on
+const settled = [];
+let settleTimer = null;
+const runSettled = () => {
+  clearTimeout(settleTimer); settleTimer = null;
+  for (const f of settled.splice(0)) { try { f(); } catch (e) { setTimeout(() => { throw e; }); } }
+};
+function whenSettled(f) {
+  if (suppressPop <= 0) { f(); return; }
+  settled.push(f);
+  if (settleTimer == null) settleTimer = setTimeout(() => { settleTimer = null; suppressPop = 0; runSettled(); }, SETTLE_MS);
+}
+/**
+ * Do f once the sheet or dialog on top has closed and its history entry is gone (at once when nothing
+ * is open). For "close, then go somewhere": afterClose(() => nav('#/history')); onClose();
+ */
+export function afterClose(f) {
+  const top = modalStack[modalStack.length - 1];
+  if (top) top.after.push(f); else whenSettled(f);
+}
+// The scrim a sheet has just drawn: the one in the page that no sheet has taken yet (of several, the
+// one that already has the focus, else the last).
+const taken = new WeakSet();
+const ownScrim = () => {
+  try {
+    const fresh = [...document.querySelectorAll('.scrim')].filter(x => !taken.has(x));
+    const at = document.activeElement;
+    const el = fresh.find(x => x.contains(at)) || fresh[fresh.length - 1] || null;
+    if (el) taken.add(el);
+    return el;
+  } catch { return null; }
+};
+const focusNow = () => { try { return document.activeElement || null; } catch { return null; } };
+const focusOn = el => { try { el.focus({ preventScroll: true }); } catch {} };
 /**
  * guard (optional): called before an accidental close (Back, tap outside); return true or a promise
  * of true to allow it. Explicit buttons call onClose directly and skip it.
+ *
+ * Every sheet and dialog also gets what useSheetFocus gives the category sheet: the screen behind is
+ * inert while it is open, focus moves into it (unless it put the focus somewhere inside itself), Tab
+ * stays inside the top one (the keydown listener below), and on close focus goes back to what had it.
  */
-export function useModal(onClose, guard) {
+export function useModal(close, guard) {
   const guardRef = useRef(guard);
   guardRef.current = guard;
+  const after = useRef(null);   // what to do once this one has closed; null: it has
+  if (!after.current) after.current = { list: [] };
   useEffect(() => {
+    // One stack entry per opening, not per close function: a sheet opened again is another sheet to
+    // Back (back.js holds a closing one for a moment), even when its close function is the same object.
+    const onClose = () => close();
+    onClose.after = after.current.list;
     onClose.entry = openedByTap();
     if (onClose.entry) history.pushState({ modal: true }, '');
     onClose.guard = () => (guardRef.current ? guardRef.current() : true);
     modalStack.push(onClose);
     document.body.classList.add('modal-open'); document.documentElement.classList.add('modal-open');
     dispatchEvent(new Event('budget:modal'));   // a sheet or dialog opened: the toast gets out of its way (Toast.jsx)
+    const before = focusNow();
+    const el = onClose.el = ownScrim();
+    setPageInert(++pageInertCount);
+    if (el && !el.contains(focusNow())) {
+      const sheet = onClose.sheet = el.querySelector('.sheet, [role="dialog"], [role="alertdialog"]') || el;
+      if (!sheet.hasAttribute('tabindex')) sheet.setAttribute('tabindex', '-1');
+      focusOn(sheet);
+    }
     return () => {
       pokeSummary();   // "While you were away" may have been waiting for this sheet to close
       const i = modalStack.lastIndexOf(onClose);
@@ -91,9 +147,31 @@ export function useModal(onClose, guard) {
         if (onClose.entry && history.state && history.state.modal) { suppressPop++; history.back(); }
       }
       if (!modalStack.length) { document.body.classList.remove('modal-open'); document.documentElement.classList.remove('modal-open'); }
+      setPageInert(--pageInertCount);
+      // After the inert attribute is gone (the next render). Only when the focus was left nowhere: a
+      // close that opened something else, or put the focus somewhere itself, keeps what it chose.
+      setTimeout(() => {
+        const at = focusNow();
+        if (before && before.isConnected && before !== document.body && (!at || at === document.body || !at.isConnected)) focusOn(before);
+      });
+      after.current.closed = true;
+      for (const f of onClose.after.splice(0)) whenSettled(f);
     };
   }, []);
+  /** closed(f): do f once this sheet has gone and its history entry with it (see afterClose). */
+  return f => { if (after.current.closed) whenSettled(f); else after.current.list.push(f); };
 }
+// Tab and Shift+Tab stay inside the sheet on top.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Tab' || e.defaultPrevented || !modalStack.length) return;
+  const el = modalStack[modalStack.length - 1].el;
+  if (!el) return;
+  const f = [...el.querySelectorAll(FOCUSABLE)].filter(x => x.offsetParent !== null || x === document.activeElement);
+  if (!f.length) { e.preventDefault(); return; }
+  const first = f[0], last = f[f.length - 1], at = document.activeElement;
+  if (e.shiftKey && (at === first || !el.contains(at) || at === modalStack[modalStack.length - 1].sheet)) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (at === last || !el.contains(at))) { e.preventDefault(); first.focus(); }
+});
 /**
  * A sheet that's part of a screen (the category sheet) gets what Quick add, What's new and the menu
  * get from App: the screen behind it is inert while it's open. Also, focus moves into the sheet, Tab
@@ -131,18 +209,63 @@ export function useSheetFocus(ref) {
 // (timeStamp), not by when a busy page got round to them.
 const DOUBLE_TAP = 400;
 let lastTap = -1e9;
+// Some scrims close their sheet themselves (onClick on the scrim: the pickers, the net-worth sheet).
+// The second tap of a double tap is stopped before it gets there, so they follow the same rule. And
+// the sheet a tap is for is the one on top when the tap arrives (tapTop): by the time the listener
+// below runs, such a scrim has closed its own sheet and the page has drawn again, and the tap went on
+// to close the sheet underneath as well (outside the account picker: Quick add gone too).
+let tapTop = null;
+document.addEventListener('click', e => {
+  tapTop = modalStack[modalStack.length - 1] || null;
+  if (!(e.target.classList && e.target.classList.contains('scrim') && modalStack.length)) return;
+  const t = e.timeStamp || performance.now();
+  if (t - lastTap < DOUBLE_TAP) { lastTap = t; e.stopPropagation(); }
+}, true);
 document.addEventListener('click', e => {
   const prev = lastTap; lastTap = e.timeStamp || performance.now();
   if (!(e.target.classList && e.target.classList.contains('scrim') && modalStack.length)) return;
   if (lastTap - prev < DOUBLE_TAP) return;
-  const top = modalStack[modalStack.length - 1];
+  const top = tapTop || modalStack[modalStack.length - 1];
+  if (!modalStack.includes(top)) return;   // its own scrim closed it already
   Promise.resolve(top.guard ? top.guard() : true).then(ok => { if (ok && modalStack.includes(top)) top(); });
 });
 let lastRootPop = 0;
 let exitToast = () => {};
 let toastSeq = 0;
+// popstate is not only Back: the engine also fires it when a screen is put in place of another
+// (location.replace('#/…'), even to the address already showing). Read as a Back, that closed the sheet
+// on top or showed "Press back again to exit" with no Back pressed (the purchase opened from a
+// tap-to-pay notification). Where the engine says how the page moved (the Navigation API), only a
+// step through history counts as Back; elsewhere the app's own replaces go through showInPlace().
+// (A replace to the address already showing looks like history.replaceState() there in every way but
+// the popstate after it, so the last move of any kind is kept: a step through history always says
+// 'traverse' just before its popstate.)
+let moved = null;   // how the page last moved: 'traverse' | 'replace' | 'push' | 'reload'; null: not known
+try {
+  const n = globalThis.navigation;
+  if (n && n.addEventListener) n.addEventListener('navigate', e => { moved = e.navigationType; });
+} catch {}
+// A page restored on a sheet's history entry (reloaded, or brought back after the app was stopped,
+// with a sheet open): the sheet is gone, its entry is not. Step off it, so that Back starts from the
+// screen itself. A sheet stacked on another left two.
+let dangling = 0;
+const dropDangling = () => {
+  if (dangling >= 4 || modalStack.length || !(history.state && history.state.modal) || history.length < 2) return;
+  dangling++; suppressPop++; history.back();
+};
 addEventListener('popstate', () => {
-  if (suppressPop > 0) { suppressPop--; return; }
+  const how = moved; moved = null;
+  if (how && how !== 'traverse') {
+    // A screen replaced in place: no Back. The trail follows, as below.
+    if (!modalStack.length && !obActive() && !(history.state && history.state.root)) {
+      const depth = (history.state && history.state.depth) || 0;
+      trail = trail.slice(0, depth);
+      if (depth) trail[depth - 1] = location.hash;
+      saveTrail();
+    }
+    return;
+  }
+  if (suppressPop > 0) { suppressPop--; if (dangling) dropDangling(); if (!suppressPop) runSettled(); return; }
   // Out of the budget (choosing one): Back must not land back inside it. Deliberate jumps leave the
   // picker through goRoute() first.
   if (pickerActive && location.hash !== '#/budgets') location.replace('#/budgets');
@@ -203,6 +326,7 @@ if (!history.state || !(history.state.root || history.state.page || history.stat
     history.pushState({ sub: true, depth: 1 }, '', start); trail = [start]; saveTrail();
   }
 }
+else dropDangling();
 // The Budget entry above the first one is added at your first tap, not while the app loads: Android
 // skips back over entries added without a tap, and with nothing left to go back to it closes the app
 // instead of letting Back on Budget say "press back again to exit".
@@ -212,6 +336,9 @@ const pathOf = h => (h || '').split('?')[0];
 /** Every in-app screen change goes through here (links included, see the click handler below). */
 export function nav(h) {
   if (h === '#/add') { pendingAdd = true; dispatchEvent(new Event('budget:add')); return; }   // a sheet, not a screen
+  // A sheet that has just closed is still taking its history entry back: a screen added now would be
+  // left again when that step lands. Go once it has.
+  if (suppressPop > 0) { whenSettled(() => nav(h)); return; }
   if (!h || h === location.hash) return;
   if (history.state && history.state.root) {   // nothing tapped yet (opened from a notification): Budget first
     if (h === HOME) return;
@@ -279,6 +406,17 @@ function useData() {
  * Back can't step back into the budget; from there Back behaves like the home screen.
  */
 let pickerActive = false;
+/**
+ * Show a screen in place of the one showing, without a navigation: location.replace() fires popstate
+ * (see the popstate handler), which is how a sheet opened right after it got closed again. Leaves the
+ * entry as location.replace() left it (no state: a screen with nothing under it in the trail).
+ */
+function showInPlace(h) {
+  if (location.hash === h) return;
+  history.replaceState(null, '', h);
+  trail = []; saveTrail();
+  dispatchEvent(new HashChangeEvent('hashchange'));
+}
 export function openPicker() { pickerActive = true; location.replace('#/budgets'); }
 export const setPickerActive = on => { pickerActive = on; };
 /** Deliberate navigation (reminder notification, captured purchase): leaves the picker if it's open. */
@@ -379,7 +517,7 @@ function CaptureBanner() {
 const swipe = { y: 0, done: false };
 const reduceMotion = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; } };
 
-function BottomBar({ onMenu }) {
+function BottomBar({ onMenu, inert }) {
   const [last, setLast] = useState(null);
   useEffect(() => {
     let seen = 0;
@@ -388,7 +526,7 @@ function BottomBar({ onMenu }) {
   }, []);
   return (
     // A swipe up on the bar opens the menu too (tap still works).
-    <button class="bbar" onClick={onMenu} aria-label="Open menu"
+    <button class="bbar" onClick={onMenu} aria-label="Open menu" inert={inert}
       onTouchStart={e => { swipe.y = e.touches[0].clientY; swipe.done = false; }}
       onTouchMove={e => { if (!swipe.done && swipe.y - e.touches[0].clientY > 24) { swipe.done = true; onMenu(); } }}>
       <span class="grip" />
@@ -403,8 +541,10 @@ function Menu({ onClose: done, data }) {
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false), sheetRef = useRef(null), drag = useRef(null);
   const onClose = () => { if (closingRef.current) return; closingRef.current = true; setClosing(true); setTimeout(done, reduceMotion() ? 0 : 200); };
-  useModal(onClose);
-  const later = fn => setTimeout(fn, reduceMotion() ? 0 : 220);
+  const closed = useModal(onClose);
+  // What a menu item does comes after the menu has gone and its history entry with it: a timer here
+  // raced the close's history.back(), and the screen just opened was left again.
+  const then = fn => { closed(fn); onClose(); };
   const dragStart = e => { if (sheetRef.current.scrollTop > 0) return; drag.current = { y: e.touches[0].clientY, dy: 0 }; };
   const dragMove = e => {
     if (!drag.current) return;
@@ -422,9 +562,9 @@ function Menu({ onClose: done, data }) {
   const [last, setLast] = useState(null);
   const [rd, setRd] = useState(null);   // the Undo that Redo would reverse
   useEffect(() => { historyList(5).then(l => setLast(l.find(b => !b.undone && !(b.label || '').startsWith('Undo:')) || null)); redoable().then(setRd); }, []);
-  const go = h => { onClose(); later(() => nav(h)); };
-  const undo = async () => { if (!last || !(await confirmUndo(last.label))) return; const n = await undoBatch(last.batch); onClose(); later(() => undoToast(ui, last.label, n)); };
-  const doRedo = async () => { if (!rd) return; await redo(); onClose(); later(() => ui.toast(`Redone: ${rd.label}`, { plain: true })); };
+  const go = h => then(() => nav(h));
+  const undo = async () => { if (!last || !(await confirmUndo(last.label))) return; const n = await undoBatch(last.batch); then(() => undoToast(ui, last.label, n)); };
+  const doRedo = async () => { if (!rd) return; await redo(); then(() => ui.toast(`Redone: ${rd.label}`, { plain: true })); };
   const Item = ({ h, icon, label, sub }) => (
     <button class="mitem" onClick={() => go(h)}><span class="micon">{icon}</span><span class="col" style="flex:1;text-align:left"><b>{label}</b>{sub && <span class="head">{sub}</span>}</span><span class="muted">›</span></button>
   );
@@ -448,7 +588,7 @@ function Menu({ onClose: done, data }) {
         <Item h="#/recap" icon="✨" label="Monthly recap" sub="Last month as a story, to keep or share" />
         <Item h="#/more/notifications" icon="🔔" label="Reminders" sub="Due-today notifications" />
         <Item h="#/history" icon="↶" label="History" sub="Every change, undoable" />
-        {hasBudgets() && <button class="mitem" onClick={() => { onClose(); later(openPicker); }}><span class="micon">📒</span><span class="col" style="flex:1;text-align:left"><b>Switch budget</b><span class="head">{budgetName ? `Leave ${budgetName} and choose a budget` : 'Choose or add a budget'}</span></span><span class="muted">›</span></button>}
+        {hasBudgets() && <button class="mitem" onClick={() => then(openPicker)}><span class="micon">📒</span><span class="col" style="flex:1;text-align:left"><b>Switch budget</b><span class="head">{budgetName ? `Leave ${budgetName} and choose a budget` : 'Choose or add a budget'}</span></span><span class="muted">›</span></button>}
         <Item h="#/more" icon="⚙" label="Settings" sub="Privacy, notifications, budget rules, backups" />
         <Item h="#/about" icon="ⓘ" label="About &amp; privacy" sub="Our rules, permissions, open source" />
         </div>
@@ -599,7 +739,7 @@ function App() {
   const data = useData();
   const [sheet, setSheet] = useState(null);
   const [whatsNew, setWhatsNew] = useState(null);
-  const [pageInert, setPageInertState] = useState(0);   // a category sheet is open (useSheetFocus)
+  const [pageInert, setPageInertState] = useState(0);   // how many sheets and dialogs are open (useModal)
   setPageInert = setPageInertState;
   const [toast, setToast] = useState(null);
   // Hide balances switched: draw again so hover titles (money.jsx moneyMask) follow it; the blur itself is CSS.
@@ -686,7 +826,7 @@ function App() {
   }, [ob, route, !!data]);
   const [menu, setMenu] = useState(false);
   const ui = { open: (opts = {}) => setSheet(opts), close: () => setSheet(null), toast: showToast,
-    openCapture: c => { if (!data) return; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet(captureDraft(data, c)); } };
+    openCapture: c => { if (!data) return; setPickerActive(false); if (location.hash === '#/budgets') showInPlace(HOME); setSheet(captureDraft(data, c)); } };
   // Bill reminders run natively; keep the shell's copy of the scheduled items current.
   useEffect(() => { if (isNative && data) syncReminders(data); }, [data]);
   // One-tap logging: keep the phone's category hints current, and log purchases saved from the notification.
@@ -712,7 +852,7 @@ function App() {
   const dataRef = useRef(data); dataRef.current = data;
   useEffect(() => {
     if (!isNative) return;
-    const run = l => dataRef.current && logConfirmed(dataRef.current, l, showToast, tx => setSheet({ tx: dataRef.current?.txs.find(t => t.id === tx.id) || tx, tip: true }), c => { const d = dataRef.current; if (!d) return; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet(captureDraft(d, c)); });
+    const run = l => dataRef.current && logConfirmed(dataRef.current, l, showToast, tx => setSheet({ tx: dataRef.current?.txs.find(t => t.id === tx.id) || tx, tip: true }), c => { const d = dataRef.current; if (!d) return; setPickerActive(false); if (location.hash === '#/budgets') showInPlace(HOME); setSheet(captureDraft(d, c)); });
     run(captures());
     return onCaptures(run);
   }, [!!data]);
@@ -730,11 +870,11 @@ function App() {
   }, []);
   useEffect(() => {
     if (!launchCap || !data) return;
-    refreshCaptures().then(l => { const c = l.find(x => x.id === launchCap); if (c) { setPickerActive(false); location.replace('#/budget'); setSheet(captureDraft(data, c)); } setLaunchCap(null); });
+    refreshCaptures().then(l => { const c = l.find(x => x.id === launchCap); if (c) { setPickerActive(false); showInPlace(HOME); setSheet(captureDraft(data, c)); } setLaunchCap(null); });
   }, [launchCap, data]);
   // Widget "+" and the home-screen shortcut (#/add): Quick add, without adding a screen to Back.
   useEffect(() => {
-    const go = () => { if (!pendingAdd || !dataRef.current) return; pendingAdd = false; setPickerActive(false); if (location.hash === '#/budgets') location.replace('#/budget'); setSheet({}); };
+    const go = () => { if (!pendingAdd || !dataRef.current) return; pendingAdd = false; setPickerActive(false); if (location.hash === '#/budgets') showInPlace(HOME); setSheet({}); };
     go();
     addEventListener('budget:add', go);
     return () => removeEventListener('budget:add', go);
@@ -783,10 +923,13 @@ function App() {
   // While "While you were away" is the top sheet, a toast (a tip added from a row) is drawn inside it,
   // above OK, where it covers no row.
   const toastInAway = !!away && !sheet;
+  // A toast's own button closes that toast only: what the button did may have raised the next one
+  // ("Redone: …" after Redo), which closing whatever is showing took away before it was seen.
+  const closeToast = id => setToast(t => (t && t.id === id ? null : t));
   const toastEl = toast && <Toast key={toast.id} toast={toast} inline={toastInAway} onClose={() => setToast(null)}
     onUndoLatest={async () => { const b = toast.undoBatch; if (!(await confirmUndo(b.label))) return; setToast(null); const n = await undoBatch(b.batch); undoToast({ toast: showToast }, b.label, n); }}
-    onUndo={async () => { if (!(await confirmUndo(toast.msg))) return; await toast.undo(); setToast(null); }}
-    onAction={async () => { await toast.action.fn(); setToast(null); }} />;
+    onUndo={async () => { if (!(await confirmUndo(toast.msg))) return; await toast.undo(); closeToast(toast.id); }}
+    onAction={async () => { await toast.action.fn(); closeToast(toast.id); }} />;
 
   let view;
   if (!data || !obReady) view = <Shell route={route}><p class="muted">Loading…</p></Shell>;
@@ -811,14 +954,16 @@ function App() {
   return (
     <UI.Provider value={ui}>
       <div inert={sheet || whatsNew || menu || pageInert ? true : undefined}>{view}</div>
-      {data && !showOb && !['report', 'recap', 'budgets'].includes(route) && <BottomBar onMenu={() => setMenu(true)} />}
+      {data && !showOb && !['report', 'recap', 'budgets'].includes(route) && <BottomBar onMenu={() => setMenu(true)} inert={pageInert ? true : undefined} />}
       {menu && <Menu data={data} onClose={() => setMenu(false)} />}
-      {data && !sheet && !showOb && canAddPurchases() && !['report', 'recap', 'about', 'budgets', 'more', 'badges', 'history', 'setup'].includes(route) && <button class="fab" aria-label="Add transaction" onClick={() => ui.open({ account_id: route === 'accounts' && arg ? arg : undefined })}>+</button>}
-      {away && <Away items={away} data={data} onClose={closeAway} covered={!!sheet} notice={toastInAway ? toastEl : null} capWaiting={id => captures().some(c => c.id === id)} onGo={h => { closeAway(); setTimeout(() => nav(h), 250); }} />}
+      {data && !sheet && !showOb && canAddPurchases() && !['report', 'recap', 'about', 'budgets', 'more', 'badges', 'history', 'setup'].includes(route) && <button class="fab" aria-label="Add transaction" inert={pageInert ? true : undefined} onClick={() => ui.open({ account_id: route === 'accounts' && arg ? arg : undefined })}>+</button>}
+      {away && <Away items={away} data={data} onClose={closeAway} covered={!!sheet} notice={toastInAway ? toastEl : null} capWaiting={id => captures().some(c => c.id === id)} onGo={h => { afterClose(() => nav(h)); closeAway(); }} />}
       {data && sheet && <QuickAdd data={data} opts={sheet} onClose={ui.close} />}
       {whatsNew && <WhatsNew since={whatsNew} onClose={() => setWhatsNew(null)} />}
       <DialogHost />
-      {delta && (
+      {/* Not over "While you were away": it lists each category's Available now itself, and at a large
+          font size the pill sat on its title. */}
+      {delta && !toastInAway && (
         <div class="pillstack" role="status" key={delta.id}>
           {delta.lines.map(l => <CatPill {...l} />)}
         </div>

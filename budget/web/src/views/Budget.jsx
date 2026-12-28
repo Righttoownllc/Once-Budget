@@ -17,7 +17,7 @@ import { Glance } from './Fun.jsx';
 import { Icon, IconField, NameField } from './IconField.jsx';
 import { catIcon } from '../icons.jsx';
 import { Dashboard, useWidth, WIDE_MIN } from './Dashboard.jsx';
-import { overPlan, planCheck, notDupKey } from '../features.js';
+import { overPlan, planCheck, notDupKey, rowCover } from '../features.js';
 import { isClosedMonth, ageOfMoney, moneyCheck, pace, fillToTargets, assignLikeLastMonth, rolloverCheck, dueScheduled, postScheduled, skipScheduled, autoPostDue, perBudget, autoRoll, coverFrom, spendSplit, rollSettings, rollsBefore, coverableLedger, rollWhens, rollWhenText, rollWhenPhrase, rollLeftover, statusTiles, overspendParts, clearStaleBorrow, borrowItems, undoBorrow, coverNotes, goCat, liveRefills, refillFrom, paymentsToFund, payoffSetAside, payoffShift, payoffShiftLine, takeBackFromPayoff, takeTile, fundNote, assignedAfterAdd, payoffMatched, payoffTakeable, payoffFundable, payoffBorrowed, payoffRepayLine, takeBackWhere } from '../features.js';
 import { Help } from './Info.jsx';
 import { TakeBackSheet } from './TakeBack.jsx';
@@ -971,7 +971,9 @@ function DueRow({ s, data }) {
 /**
  * One category in the Budget list: the whole name on its own line (it wraps, never "…") with only
  * Available beside it, a quiet "Spent $X of $Y · Group" line, and for an overspent category its split as
- * chips (💵 cash, 💳 each card). In a status tile's filtered list (mode 'cash' or 'card') the row also
+ * chips (💵 cash, 💳 each card) with, in the plain list, a Cover for the cash part beside them ("Cover
+ * $40.00": the Cover sheet opened on its cash part) or, all on cards, "can stay on the card" and a quiet
+ * outline "Cover…" (rowCover). In a status tile's filtered list (mode 'cash' or 'card') the row also
  * has the Cover for its part: the cash part beside the chips, or one line per card with its own Cover.
  * parts: overspendParts (worked out here when not given); when: cardRollWhen; onCoverPart(part) opens
  * the Cover sheet for a part ('cash' or { card, cap }); onTile(k) switches to another tile's list.
@@ -1019,6 +1021,10 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
   const gone = takeable && month < nowMonth ? aside.total - takeable.here : 0;
   // The split of an overspent row (not the payoff category's: its shortfall is card debt to fund).
   const p = parts || (over && !isPayoff && !inline ? overspendParts(data, month, c) : null);
+  // The Budget list's own Cover beside the pills (not in a tile's list, which has its own; not for people
+  // who can't change the budget): the cash part, or for an all-card row a quiet "Cover…" (rowCover).
+  const rc = p && !mode && canChangeAll() ? rowCover(data, month, c, p) : null;
+  const [rowSheet, setRowSheet] = useState(null);   // rowCover's open: the Cover sheet from the row's button
   // "Spent $665.00 of $600.00": of what it had this month (assigned, plus any carried in), when that's
   // just what was assigned; otherwise both, so carried money or carried overspending never reads wrong.
   const had = spent + c.available;
@@ -1150,10 +1156,15 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
           <span class="chipset">
             {p.cash > 0 && <span class="pchip c"><span aria-hidden="true">💵 </span>Cash <span class="money">{fmt(p.cash)}</span></span>}
             {p.cards.map(k => <span class="pchip k" key={k.id}><span aria-hidden="true">💳 </span>{k.name} <span class="money">{fmt(k.amount)}</span></span>)}
+            {rc?.why && <span class="why">{rc.why}</span>}
           </span>
-          {mode === 'cash' && p.cash > 0 && <button class="primary" disabled={closed} onClick={() => onCoverPart('cash')} aria-label={`Cover ${c.name}'s cash part`}>Cover</button>}
+          {mode === 'cash' && p.cash > 0 && canChangeAll() && <button class="primary" disabled={closed} onClick={() => onCoverPart('cash')} aria-label={`Cover ${c.name}'s cash part`}>Cover</button>}
+          {rc && (rc.kind === 'cash'
+            ? <button class="primary rowcover" disabled={closed} onClick={() => setRowSheet(rc.open)} aria-label={moneyMask(`Cover ${fmt(rc.amount)} cash for ${c.name}`)}>Cover <span class="money">{fmt(rc.amount)}</span></button>
+            : <button class="quiet rowcover" disabled={closed} onClick={() => setRowSheet(rc.open)} aria-label={moneyMask(`Cover ${c.name}: ${fmt(rc.amount)} on ${rc.on}`)}>Cover…</button>)}
         </div>
       )}
+      {rowSheet && <CoverSheet data={data} month={month} ids={[c.id]} part={rowSheet.part || null} start={rowSheet.start || null} ui={ui} onClose={() => setRowSheet(null)} />}
       {p && mode === 'card' && <CardParts data={data} month={month} c={c} p={p} when={when} closed={closed} onCoverPart={onCoverPart} onTile={onTile} onToggle={onToggle} />}
       {view === 'list' && extra.length > 0 && <div class="head" onClick={onToggle}>{moneyText(extra)}</div>}
       {refill && <div class="catnote later" onClick={onToggle}><span aria-hidden="true">↻</span> <span class="money">{fmt(refill.need)}</span> to put back by {shortDay(refill.by)}</div>}

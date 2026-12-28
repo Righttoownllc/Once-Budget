@@ -420,12 +420,12 @@ test('Accounts: Payments to fund sits above Ready to pay, with due dates in word
   const lines = all(box).filter(x => hasCls(x, 'ptfline')).map(text);
   assert.equal(lines.length, 2);
   // Overdue first: Gold Demo, whose debt is an uncategorized starting balance (no Fund, a pointer instead).
-  assert.match(lines[0], /^Gold Demo ?Overdue ?minimum \$\d+\.\d\d \(estimated\) · was due \w+ \d+ · \$0\.00 ready · \$\d+\.\d\d short/);
+  assert.match(lines[0], /^Gold Demo ?Overdue ?About \$\d+\.\d\d minimum, estimated · was due \w+ \d+ ?\$0\.00 ready · \$\d+\.\d\d short/);
   assert.match(lines[0], /Enter the real minimum/);
   assert.match(lines[0], /can't be funded in Card payoff yet: that debt isn't there\./);
   assert.match(lines[0], /1 uncategorized purchase ›/);
   assert.doesNotMatch(lines[0], /Fund \$/);
-  assert.match(lines[1], /^Store card ?Due soon ?minimum \$35\.00 · due \w+ \d+ · \$10\.00 ready · \$25\.00 short ?Fund \$25\.00$/);
+  assert.match(lines[1], /^Store card ?Due in 3 days ?\$35\.00 minimum · due \w+ \d+ ?\$10\.00 ready · \$25\.00 short ?Fund \$25\.00$/);
   assert.ok(!btn('Fund all · $25.00', box), 'one fundable card: no Fund all');
   const link = find(x => x.localName === 'a' && text(x).startsWith('1 uncategorized'), 'the pointer');
   assert.equal(link.attributes.href, '#/accounts/gold');
@@ -489,7 +489,7 @@ test('Accounts: two short cards get Fund all; once funded the card says so; view
     await show(Accounts, d);
     const box = card('ptf');
     assert.ok(box, 'the card shows');
-    assert.match(text(box), /Store card ?minimum \$35\.00 · \$0\.00 ready · \$35\.00 short/);
+    assert.match(text(box), /Store card ?\$35\.00 minimum ?\$0\.00 ready · \$35\.00 short/);
     assert.equal(all(box).filter(x => x.localName === 'button' && /Fund/.test(text(x))).length, 0, 'no Fund buttons');
   } finally { store.access.role = null; }
   await unmount();

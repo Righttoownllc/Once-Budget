@@ -76,7 +76,7 @@ const TP = String(process.env.TRUST_PROXY || '').trim().toLowerCase();
 const TRUST_ALL = ['1', 'true', 'yes', '*', 'all'].includes(TP);
 const TRUST_LIST = TRUST_ALL || ['', '0', 'false', 'no'].includes(TP) ? [] : TP.split(',').map(s => s.trim()).filter(Boolean);
 export const trustProxySetting = TRUST_ALL ? 'all' : TRUST_LIST.join(',') || null;
-if (TRUST_ALL) console.warn(`[proxy] TRUST_PROXY=${TP} believes forwarded headers from anyone who can reach this port: if the port is also reachable without the proxy, a visitor can claim a private address and skip the server-wide password limit. List the proxy's address in TRUST_PROXY instead (for example 172.17.0.1), or make sure the port isn't published directly.`);
+if (TRUST_ALL) console.warn(`[proxy] TRUST_PROXY=${TP} believes forwarded headers from anyone who can reach this port. If the port is also reachable without the proxy, a visitor can claim any address for each password try, and, when their connection arrives from a private address (another machine on the network, some Docker port mappings), claim a home address and skip the server-wide password limit. List the proxy's address in TRUST_PROXY instead (for example TRUST_PROXY=172.17.0.1), or make sure the port isn't published directly.`);
 const TPH = String(process.env.TRUST_PROXY_HEADER || '').trim().toLowerCase();
 export const trustProxyHeader = TPH === 'cf-connecting-ip' ? 'cf-connecting-ip' : 'x-forwarded-for';
 if (TPH && TPH !== trustProxyHeader) console.warn(`[proxy] TRUST_PROXY_HEADER=${TPH} isn't one of x-forwarded-for, cf-connecting-ip: using x-forwarded-for.`);
@@ -104,6 +104,20 @@ export function clientIp(c) {
   // The proxy appends the address it saw, so the last entry is the one it vouches for.
   const xff = (c.req.header('x-forwarded-for') || '').split(',').map(s => s.trim()).filter(Boolean);
   return forwardedIp(xff[xff.length - 1]) || peer;
+}
+
+/**
+ * Whether a request counts as coming from the home network (the server-wide password cap neither
+ * counts nor holds back those): its address ([clientIp]) is a private one. With TRUST_PROXY=true the
+ * forwarded address is believed from any peer, so there a private forwarded address counts only when
+ * the connection itself came from a private address too (where a proxy on this machine, in Docker or
+ * on the LAN connects from). Someone reaching the port straight from the internet can then no longer
+ * say "X-Forwarded-For: 192.168.1.5" to get past the cap. A proxy listed by address (or "private") is
+ * believed as before.
+ */
+export function fromHomeNetwork(c) {
+  if (!isPrivateIp(clientIp(c))) return false;
+  return !TRUST_ALL || isPrivateIp(peerIp(c));
 }
 
 const first = v => (v || '').split(',')[0].trim();

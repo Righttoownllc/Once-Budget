@@ -1,5 +1,27 @@
 [
   {
+    "version": "1.75.10",
+    "date": "2026-12-27",
+    "changes": [
+      "If a save fails part way (for example covering Groceries from two categories and the second part cannot be stored), the screen now goes straight back to what is really saved. Before, the page could keep showing the change as done until the app was reopened",
+      "The same holds when a sync or the first download is interrupted part way",
+      "Importing a large file is slightly faster"
+    ]
+  },
+  {
+    "version": "1.75.9",
+    "date": "2026-12-25",
+    "changes": [
+      "Budget tab: an overspent category now shows a pill for each part (\"Cash $40.00\", \"Visa Demo $22.00\") with a Cover button for the cash part right on the row. The Cover sheet opens on \"Cash part\" with \"All\" beside it",
+      "Accounts: the Payments to fund card has a cleaner layout with one Fund button per card and \"Fund all\"",
+      "Opening the app from a tap-to-pay notification no longer shows a stray \"Press back again to exit\", and the sheet no longer closes by itself",
+      "Menu items always open their page, also with system animations turned off",
+      "Toasts: the ✕ stays on the first line at large text; \"Redone\" is shown after Redo; a double tap outside a picker no longer closes the sheet under it; sheets keep keyboard focus inside them",
+      "Android app (needs the 1.75.9 app): Back pressed while the app is still loading shows \"Press back again to exit\" instead of closing it; two quick Backs both count; if the page stops in the background the app reloads it in place",
+      "Server: with TRUST_PROXY=true, a visitor from a public address can no longer claim a home-network address to get round the password try limit"
+    ]
+  },
+  {
     "version": "1.75.8",
     "date": "2026-12-24",
     "changes": [

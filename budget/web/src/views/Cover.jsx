@@ -52,6 +52,8 @@ const hintOff = () => { try { return localStorage.getItem(HINT_KEY) === '1'; } c
  * Opened for the payoff category alone it's the "Fund card debt" sheet: the category holds card debt, it
  * isn't overspent, so the wording says fund, not cover. limit: fund at most this much (Accounts' Payments
  * to fund and "Fund minimums": paymentsToFund's amounts); note: a line saying what that amount does.
+ * start: 'cash' opens the "Cash part / All" choice on the cash part (the Budget row's Cover: only what has
+ * left the bank is covered unless All is picked); otherwise it opens on All.
  */
 /**
  * The one line that says part of a cash part was on a card paid since: "$100.00 of this was on Visa
@@ -65,10 +67,10 @@ export function PaidSince({ data, paid }) {
   return <>{l.map(([id, c], i) => <Fragment key={id}>{i > 0 && (i === l.length - 1 ? ' and ' : ', ')}<span class="money">{fmt(c)}</span>{i ? '' : ' of this was'} on {name(id)}</Fragment>)}, which {l.length < 2 ? 'has' : 'have'} been paid since: it needs covering now.</>;
 }
 
-export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only = null, limit = null, note = null }) {
+export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only = null, limit = null, note = null, start = null }) {
   useModal(onClose);
   const [busy, setBusy] = useState(false);
-  const [part, setPart] = useState('all');   // 'all' | 'cash': leave the card part to roll at month end
+  const [part, setPart] = useState(start === 'cash' ? 'cash' : 'all');   // 'all' | 'cash': leave the card part to roll at month end
   const [unfold, setUnfold] = useState(false);   // before-payday money shown
   const [hint, setHint] = useState(!hintOff());
   const [confirm, setConfirm] = useState(null);   // { item | goal, parts? }: the confirm step
@@ -288,8 +290,8 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
     </>}
     {!only && cardHere > 0 && <>
       <div class="seg" role="group" aria-label="How much to cover">
-        <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All <span class="money">{fmt(coverable)}</span></button>
         <button class={part === 'cash' ? 'on' : ''} aria-pressed={part === 'cash'} onClick={() => setPart('cash')}>{moneyText(cashHere > 0 ? `Cash part ${fmt(cashHere)}` : 'Leave it on the card')}</button>
+        <button class={part === 'all' ? 'on' : ''} aria-pressed={part === 'all'} onClick={() => setPart('all')}>All <span class="money">{fmt(coverable)}</span></button>
       </div>
       <span class="head"><span class="money">{fmt(cardHere)}</span> of it was on a credit card. {part === 'cash' ? `That part stays on the card: at the end of the month it moves to ${payoffName}, and your debt plan pays it.` : 'Covering it now sets the money aside to pay that card.'}</span>
     </>}

@@ -71,7 +71,7 @@ test('QA-D7. a late call still does the work of the Back before it, and nothing 
 });
 
 // What the builder calls "passed over once": measured here at the function level.
-test('QA-D8. a sheet closed by Back and opened again with the SAME close function inside the hold: the next Back is not lost', { todo: 'low: only for a sheet whose close function is the same object on every open; none found on the emulator (Quick add, category, menu, Take back, 0 lost of 77), see the QA report' }, () => {
+test('QA-D8. a sheet closed by Back and opened again with the SAME close function inside the hold: the next Back is not lost', () => {
   const a = rig(); const s = a.sheet('S'); a.back(a.t); a.run(); is(a.modals.length, 0, 'closed');
   a.t += 400; a.modals.push(s); a.back(a.t); a.run();
   is(a.log.join(), 'close S,close S', 'the reopened sheet is closed by the next Back');

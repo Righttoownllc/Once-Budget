@@ -11,7 +11,7 @@ import { epochOf, newEpoch } from './db.js';
 import { db, SYNC_TABLES, checkRow, upsert, softDelete, writeTime, list, changesSince, transaction, backupNow, now, listBackups, restoreFrom, integrityCheck, lastIntegrity, hasDailyBackup } from './db.js';
 import { auth, authMode, ownerOnly, adminOnly, cfEmail, cfVerified, HYBRID } from './auth.js';
 import { keyFingerprint, hasPassword, setPassword, createPassword, tryPassword, newDevice, deviceFor, removeDevice, removeOtherDevices, newPairCode, takePairCode, awayAddress, setAwayAddress, homeAddress, setHomeAddress, isPrivate, pairOpenPage, allowed, failed, cookieFrom, sessionCookie, setupPage, loginPage, pairPage, logoutPage, PAGE_SCRIPT, serverKeyId, serverPublicKey, signBytes } from './pairing.js';
-import { clientIp, isPrivateIp, requestOrigin, csrfGuard, hostGuard, securityHeaders, PAGE_CSP, trustProxySetting, trustProxyHeader } from './security.js';
+import { clientIp, fromHomeNetwork, requestOrigin, csrfGuard, hostGuard, securityHeaders, PAGE_CSP, trustProxySetting, trustProxyHeader } from './security.js';
 import { publicKey, subscribe as pushSubscribe, unsubscribe as pushUnsubscribe, subCount, remindDue, sendToHousehold } from './push.js';
 import { accountBalances, monthView, spendingReport } from './budget.js';
 
@@ -99,7 +99,7 @@ if (authMode === 'password') {
   app.get('/login', c => (!hasPassword() ? c.redirect('/setup') : html(c, loginPage())));
   app.post('/login', async c => {
     const f = await c.req.parseBody();
-    const r = await tryPassword(ip(c), String(f.password || ''), isPrivateIp(ip(c)));
+    const r = await tryPassword(ip(c), String(f.password || ''), fromHomeNetwork(c));
     if (r === 'limited') return html(c, loginPage('Too many tries. Wait a few minutes and try again.'), 429);
     if (r !== 'ok') return html(c, loginPage('That password is not right.'), 401);
     const d = newDevice(String(f.name || '').trim() || (c.req.header('user-agent') || 'Browser').replace(/^.*\((?:[^;)]*;\s*)?([^;)]+).*$/, '$1').slice(0, 40), 'browser', admin().id);
@@ -283,7 +283,7 @@ api.post('/server-password', async c => {
   // old one keeps nothing. The device making the change stays signed in.
   const changed = async () => { await setPassword(pw); return c.json({ ok: true, changed: true, signedOut: removeOtherDevices(c.get('device')?.id ?? null) }); };
   if (HYBRID && (await cfEmail(c)) === u.email) return changed();
-  const r = await tryPassword(clientIp(c), String(current || ''), isPrivateIp(clientIp(c)));
+  const r = await tryPassword(clientIp(c), String(current || ''), fromHomeNetwork(c));
   if (r === 'limited') return c.json({ error: 'Too many tries. Wait a few minutes and try again.' }, 429);
   if (r !== 'ok') return c.json({ error: 'The current password is not right.' }, 403);
   return changed();

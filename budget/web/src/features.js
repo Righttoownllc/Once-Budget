@@ -1575,6 +1575,33 @@ export function overspendParts(data, month, row) {
 }
 
 /**
+ * The Cover beside an overspent row's pills in the Budget list (cover: cash versus card, variant A), from
+ * its overspendParts `p`. null: nothing to cover here (no parts, or only card debt that moves to the
+ * payoff category before `month`). Otherwise { kind, amount, switch, why, on, open }:
+ * - kind 'cash': a cash part to cover now, amount = that part: the filled "Cover $40.00".
+ * - kind 'card': all on cards (amount = what of it can be covered here): the quiet outline "Cover…",
+ *   with why = 'can stay on the card' / 'can stay on the cards' while it moves to the payoff category by
+ *   itself, or 'stays overspent until you cover it' when it doesn't (rolling off, or an ended month).
+ * - switch: the Cover sheet shows its "Cash part / All" choice for this category (its card part waits for
+ *   a roll: the same test as the sheet's). open is what to open: { start: 'cash' } = the sheet with the
+ *   cash part picked (an all-card row: "Leave it on the card" picked, nothing to cover until All is);
+ *   { part: 'cash' } = the cash part alone, where the sheet has no choice to show (so the button's amount
+ *   is the sheet's amount); {} = all of it.
+ * - on: for an all-card row, the card's name (or 'cards'), for the button's name: the row draws the names,
+ *   "Cover $40.00 cash for Groceries" and "Cover Dining out: $48.50 on Visa Demo" (masked by Hide balances).
+ */
+export function rowCover(data, month, row, p) {
+  if (!p || !(row.available < 0)) return null;
+  const here = p.cards.reduce((t, k) => t + k.here, 0);
+  const sw = here > 0 && (cardPartOfOverspend(data, month, row) > 0 || p.early > 0);
+  if (p.cash > 0) return { kind: 'cash', amount: p.cash, switch: sw, why: '', on: '', open: sw ? { start: 'cash' } : here > 0 ? { part: 'cash' } : {} };
+  if (!(here > 0)) return null;
+  const n = p.cards.filter(k => k.here > 0).length;
+  return { kind: 'card', amount: here, switch: sw, why: sw ? `can stay on the card${n > 1 ? 's' : ''}` : 'stays overspent until you cover it',
+    on: n > 1 ? 'cards' : p.cards.find(k => k.here > 0).name, open: sw ? { start: 'cash' } : {} };
+}
+
+/**
  * The Budget header's three status tiles for `month`, and the lists they filter to:
  * cash: the cash or debit part of every overspent category, with card purchases the card has been paid
  * for since (overspendSplit's paid part: that cash is gone too) (what has to be covered now; card debt never

@@ -1530,6 +1530,18 @@ div.fnote { display: flex; flex-direction: column; align-items: center; gap: 0; 
 .pchip.c { background: var(--cash-bg); color: var(--cash-ink); }
 .pchip.k { background: var(--credit-bg); color: var(--credit-ink); }
 .pchips > button { flex: none; margin-left: auto; min-height: 44px; min-width: 76px; max-width: 100%; }
+/* -- Cover: cash versus card (variant A), the Budget list's row -- the cash part's "Cover $40.00" beside the
+   pills, or for an all-card row "can stay on the card" and a quiet outline "Cover…". The button keeps its
+   place on the right while the pills wrap; when they need the room (large text, 320px) it drops to its
+   own line. */
+.pchips .why { font-size: 12.5px; color: var(--muted); line-height: 1.5; overflow-wrap: break-word; min-width: 0; }
+.pchips .chipset { align-items: center; }
+.pchips > button.rowcover { padding: 6px 12px; font-size: 14px; white-space: normal; overflow-wrap: break-word; }
+.pchips > button.quiet { background: none; border: 1.5px solid var(--credit); color: var(--credit-ink); font-weight: 600; }
+.pchips > button.quiet:disabled { opacity: .5; }
+/* The Cover sheet's "Cash part / All" choice: 44px to tap, and its words wrap at large text. */
+.coversheet .seg button { min-height: 44px; white-space: normal; overflow-wrap: break-word; }
+/* -- end cover: cash versus card -- */
 /* On cards: one line per card part, each with an outline Cover. */
 .kparts { display: flex; flex-direction: column; gap: 6px; }
 .kline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
@@ -1569,20 +1581,30 @@ button.chkbtn { min-height: 44px; padding: 4px 10px; flex: none; }
 /* ---- Card payments: Payments to fund (Accounts), set aside / Take back (the payoff category's sheet) ----
    Rows wrap the way .kline does: the words get ~11em (times the text zoom --tz, which em doesn't follow)
    and the button goes under them, right-aligned, when there isn't room. Every button and link is 44px+. */
-.card.ptf { box-shadow: inset 4px 0 0 var(--loan); }
+/* Design 1 (Issues/mockups/payments-to-fund): violet = budget money for cards (Fund); green stays for Pay. */
+.card.ptf { --fund: #5b3fc4; --on-fund: #fff; gap: 6px; box-shadow: inset 4px 0 0 var(--credit); padding-left: 18px; }
+:root[data-theme=dark] .card.ptf { --fund: #a78bfa; --on-fund: #1a1335; }
 .card.ptf:focus, .card.ptfdone:focus { outline: none; } .card.ptf:focus-visible, .card.ptfdone:focus-visible { outline: 2px solid var(--pos); outline-offset: 2px; }
-.row.ptfhead { flex-wrap: wrap; row-gap: 6px; }
-.row.ptfhead > .eyebrow { min-width: 0; overflow-wrap: break-word; }
-.row.ptfhead > button { flex: none; margin-left: auto; min-height: 44px; max-width: 100%; white-space: normal; }
-.ptfline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.row.ptfhead { flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.row.ptfhead > .ptft { min-width: 0; overflow-wrap: break-word; font-weight: 700; font-size: 16px; color: var(--credit-ink); }
+.row.ptfhead > .ptftot { margin-left: auto; font-weight: 800; font-size: 17px; color: var(--ink); max-width: 100%; }
+.row.ptfhead > .ptftot small { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.ptf .ptfwhy { font-size: 13px; color: var(--muted); line-height: 1.4; }
+.ptf .ptffoot { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+.ptfline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
 .ptfline > .col { flex: 1 1 calc(11em * var(--tz, 1)); min-width: 0; gap: 2px; overflow-wrap: break-word; }
-.ptfline .t { font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.ptfline .sub { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.ptfline .t { font-weight: 600; font-size: 15px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ptfline .t .pill { font-size: 12px; font-weight: 700; }
+:root[data-theme=dark] .ptfline .t .pill.amber { background: #4a3a10; color: #fcd34d; }
+.ptfline .sub { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .ptfline .sub b { color: var(--ink); white-space: nowrap; }
-.ptfline .ptfdue.soon { color: var(--warn-ink); font-weight: 700; }
-.ptfline .ptfdue.late { color: var(--neg); font-weight: 700; }
-.ptfline > button { flex: none; margin-left: auto; min-height: 44px; min-width: 76px; max-width: 100%; white-space: normal; }
-.ptf a.link { display: inline-block; padding: 12px 2px; color: var(--pos-ink); font-weight: 600; font-size: 13.5px; line-height: 1.5; text-decoration: none; align-self: flex-start; max-width: 100%; }
+.ptfline .ptfdue.soon { color: var(--warn-ink); font-weight: 600; }
+.ptfline .ptfdue.late { color: var(--neg); font-weight: 600; }
+.ptf button.fundbtn { flex: none; margin-left: auto; min-height: 44px; min-width: 76px; max-width: 100%; padding: 6px 14px; border-radius: 12px; background: none; border: 1.5px solid var(--credit); color: var(--credit-ink); font-weight: 700; font-size: 14px; white-space: normal; }
+.ptf button.fundbtn.solid, .ptf button.fundall { background: var(--fund); border: 0; color: var(--on-fund); }
+.ptf button.fundall { min-height: 48px; width: 100%; border-radius: 12px; font-weight: 700; font-size: 15px; white-space: normal; }
+.ptf button.fundbtn:disabled, .ptf button.fundall:disabled { opacity: .5; }
+.ptf a.link { display: inline-block; padding: 12px 2px; color: var(--credit-ink); font-weight: 600; font-size: 13px; line-height: 1.5; text-decoration: underline; text-underline-offset: 2px; align-self: flex-start; max-width: 100%; }
 .ptf .ptfnote { font-size: 13px; line-height: 1.45; } .ptf .ptfnote a.link { display: inline; padding: 0; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; position: relative; }
 .ptf .ptfnote a.link::before { content: ''; position: absolute; inset: -13px -4px; }
 .card.ptfdone { background: var(--pos-bg); color: var(--pos-ink); font-size: 14px; font-weight: 600; display: block; }
@@ -1642,6 +1664,19 @@ button.chkbtn { min-height: 44px; padding: 4px 10px; flex: none; }
 .awaynow { display: flex; flex-direction: column; gap: 2px; padding: 8px 0 2px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
 /* A toast raised while the dialog is open sits in the dialog, above OK: it covers no row. */
 .sheet.away > .toast.inline { position: static; transform: none; width: auto; max-width: none; margin: 0; box-shadow: none; animation: none; }
+
+/* ==== Shell builder block (toasts, sheet focus). Keep edits to these rules inside this block. ==========
+   The toast's ✕ is always on the first line, at the right: it used to be the last item of a wrapping
+   row, and .tmsg's min-width (a percentage, counted as nothing when the toast's width is worked out,
+   then as the whole row) pushed it under even a one-word message. The message may now shrink to its
+   text; Undo and the like still wrap under a long one. Lengths in px (Android's font size is text zoom). */
+.toast { padding-right: 50px; min-height: 44px; }
+.toast > .tmsg { min-width: 0; }
+.toast > button.tclose { position: absolute; top: 0; right: 2px; margin: 0; width: 44px; height: 44px; }
+.sheet.away > .toast.inline { position: relative; }
+/* Focus starts on the sheet or dialog itself (useModal, main.jsx): no ring round the whole of it. */
+.sheet[tabindex="-1"]:focus, .dialog[tabindex="-1"]:focus, .scrim[tabindex="-1"]:focus { outline: none; }
+/* ==== end of the shell builder block ================================================================= */
 
 /* ---- First run (views/Onboarding.jsx; design: Issues/mockups/onboarding) ------------------------------
    All colours from the theme's variables, so Light, Dark and AMOLED follow. Sizes come from the content

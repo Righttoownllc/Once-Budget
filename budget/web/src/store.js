@@ -66,8 +66,42 @@ const bump = () => { dataVer++; };
 // doesn't mean re-reading thousands of transactions from storage (most of a save's time on a phone).
 const mirror = {};   // table -> Map(id -> row), once read
 // Applied as each write happens (so it's current before the save finishes and the screen redraws);
-// if the write is then rolled back, the copy is dropped and read again from storage.
-const after = (tx, fn, t) => { fn(); bump(); if (tx?.on) tx.on('abort', () => { delete mirror[t]; bump(); }); };
+// if the write is then rolled back, the copy of every table that transaction wrote is dropped and read
+// again from storage (rolledBack). Storage is the truth, so nothing a rolled-back change wrote can stay
+// on the page, and whatever another, committed change wrote is read back with the rest. Kept per
+// outermost transaction: a put() inside atomically() runs in a transaction nested in it, which gets
+// no 'abort' of its own when the whole is rolled back (so the copy used to keep the rolled-back rows
+// until the page reloaded).
+const touched = new WeakMap();   // outermost transaction -> Set(tables it has written)
+const stale = {};                // table -> goes up when its copy is dropped, or written while not read yet
+const drop = t => { delete mirror[t]; stale[t] = (stale[t] || 0) + 1; };
+const rootOf = tx => { while (tx?.parent) tx = tx.parent; return tx; };
+/**
+ * The transaction under `root` was rolled back: forget the copies of the tables it wrote. Called by
+ * whoever ran it as soon as it fails (before views are told to redraw), and for everything else (a
+ * sync, a first download, an abort the database made itself) from the transaction's own 'error', which
+ * comes as it fails, before whoever awaits it hears of it, and 'abort', which comes a moment later; a
+ * later call finds nothing left to do. Wrongly called for a change that was saved after all, it only
+ * costs a read: the tables are read again from storage. The redraw is the caller's, as for any write.
+ */
+function rolledBack(root) {
+  const set = root && touched.get(root);
+  if (!set?.size) return;
+  for (const t of set) drop(t);
+  set.clear();
+  bump();
+}
+const after = (tx, fn, t) => {
+  fn(); bump();
+  if (!mirror[t]) stale[t] = (stale[t] || 0) + 1;   // a read of the table under way may miss this write: it reads again
+  const root = rootOf(tx);
+  if (!root?.on) return;
+  let set = touched.get(root);
+  if (!set) { touched.set(root, set = new Set()); const gone = () => rolledBack(root); root.on('error', gone); root.on('abort', gone); }
+  set.add(t);
+};
+/** Inside a transaction's function: the outermost transaction it runs in (for rolledBack). */
+const currentRoot = () => rootOf(Dexie.currentTransaction);
 for (const t of [...TABLES, 'history']) {
   const keep = TABLES.includes(t);
   db[t].hook('creating', function (key, obj, tx) { const row = { ...obj }; if (key != null && row.id == null) row.id = key; after(tx, () => keep && mirror[t]?.set(row.id, row), t); });
@@ -77,13 +111,15 @@ for (const t of [...TABLES, 'history']) {
     after(tx, () => keep && mirror[t]?.set(key, row), t);
   });
   db[t].hook('deleting', function (key, obj, tx) { after(tx, () => keep && mirror[t]?.delete(key), t); });
-  const clear = db[t].clear.bind(db[t]); db[t].clear = () => { delete mirror[t]; bump(); return clear(); };
+  const clear = db[t].clear.bind(db[t]); db[t].clear = () => { drop(t); bump(); return clear(); };
 }
 /** A table's rows that aren't deleted: from the in-memory copy, reading storage only the first time. */
 export async function liveRows(t) {
-  if (!mirror[t]) {
+  while (!mirror[t]) {
+    const at = stale[t];
     const all = await db[t].toArray();
-    if (!mirror[t]) mirror[t] = new Map(all.map(r => [r.id, r]));
+    // Dropped (a rollback, a clear) or written while this read was under way: what it read may be old.
+    if (!mirror[t] && at === stale[t]) mirror[t] = new Map(all.map(r => [r.id, r]));
   }
   const out = [];
   for (const r of mirror[t].values()) if (!r.deleted) out.push(r);
@@ -313,8 +349,10 @@ export async function put(tbl, row) {
     // so editing or clearing it doesn't move it. Older rows keep their last-changed time as theirs.
     if (tbl === 'transactions') full.created_at = prior?.created_at || full.created_at || prior?.updated_at || full.updated_at;
   }
+  let root;
   try {
     await db.transaction('rw', db[tbl], db.outbox, db.history, async () => {
+      root = currentRoot();
       const before = await db[tbl].get(full.id);
       await db[tbl].put(full);
       // Offline mode has no server to push to; connecting later uploads everything at once.
@@ -322,6 +360,7 @@ export async function put(tbl, row) {
       await record(tbl, before, full);
     });
   } catch (e) {
+    rolledBack(root);
     syncState.lastError = 'Save failed: ' + e.message;
     notify();
     throw e;
@@ -340,8 +379,12 @@ export async function put(tbl, row) {
 export async function atomically(fn) {
   if (budgetChanged()) { reloadApp(); throw new Error('Switching budgets'); }
   quietDepth++;
+  let root;
   try {
-    return await db.transaction('rw', [...TABLES.map(t => db[t]), db.outbox, db.history], fn);
+    return await db.transaction('rw', [...TABLES.map(t => db[t]), db.outbox, db.history], async () => { root = currentRoot(); return fn(); });
+  } catch (e) {
+    rolledBack(root);   // before the redraw below: the page shows what storage holds, not what was rolled back
+    throw e;
   } finally {
     if (--quietDepth === 0) notify();
   }
@@ -363,8 +406,10 @@ export async function putMany(tbl, rows, label) {
     // Imported in one go: keep the file's order within a day (a millisecond apart, in sequence).
     if (tbl === 'transactions') full.forEach((r, i) => { r.created_at = prior[i]?.created_at || r.created_at || prior[i]?.updated_at || ts - full.length + i; });
   }
+  let root;
   try {
     await db.transaction('rw', db[tbl], db.outbox, db.history, async () => {
+      root = currentRoot();
       const before = await db[tbl].bulkGet(full.map(r => r.id));
       await db[tbl].bulkPut(full);
       if (!isLocal()) await db.outbox.bulkPut(full.map(r => ({ tbl, row_id: r.id })));
@@ -373,6 +418,7 @@ export async function putMany(tbl, rows, label) {
       if (n > HISTORY_MAX) { const old = await db.history.orderBy('seq').limit(n - HISTORY_MAX).primaryKeys(); await db.history.bulkDelete(old); }
     });
   } catch (e) {
+    rolledBack(root);
     syncState.lastError = 'Save failed: ' + e.message;
     notify();
     throw e;
@@ -412,8 +458,10 @@ export async function assign(category_id, month, assigned) {
   // The redraw waits for the commit, as in atomically(): a listener's reads would otherwise join this
   // transaction and fail on tables outside it.
   quietDepth++;
+  let root;
   try {
     return await db.transaction('rw', db.budget_months, db.outbox, db.history, async () => {
+      root = currentRoot();
       // Reuse the live row for this category/month; fall back to reviving a soft-deleted one.
       const rows = await db.budget_months.where('[category_id+month]').equals([category_id, month]).toArray();
       const live = rows.filter(r => !r.deleted);
@@ -422,6 +470,9 @@ export async function assign(category_id, month, assigned) {
       for (const extra of live.slice(1)) await put('budget_months', { ...extra, deleted: 1 });
       return put('budget_months', { ...(existing || {}), category_id, month, assigned, deleted: 0 });
     });
+  } catch (e) {
+    rolledBack(root);
+    throw e;
   } finally {
     if (--quietDepth === 0) notify();
   }

@@ -16,17 +16,37 @@ export const SETTLE = 2000;     // ms without a new item before the batch is sho
 export const MAX_WAIT = 6000;   // ms after the first item, however many keep arriving
 export const WINDOW = 5000;     // ms after arm() in which `live` items count as automatic
 export const GAP = 400;         // ms between a sheet closing and the batch that waited for it
+export const RETRY = 1000;      // ms between looks while a batch that is due is still held back
 
 export function createSummary({ now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = t => clearTimeout(t) } = {}) {
   let host = null;       // { blocked(), toast(item), show(items | null), showing(item), hide(item) }
   const seen = new Set();
   let pending = [], open = null, last = null;
-  let first = 0, until = 0, seq = 0, due = false, timer = null, pokeTimer = null;
+  let first = 0, until = 0, seq = 0, due = false, timer = null, pokeTimer = null, retryTimer = null;
 
   const order = l => l.slice().sort((a, b) => b.when - a.when || b.seq - a.seq);
 
+  // A batch that is due and held back (a sheet is open, a field has the focus, the app is in the
+  // background) used to wait for a poke(): from a sheet closing, a field letting go, the app coming to
+  // the front, App drawing again. Whatever is in the way can also go without any of those (a focused
+  // field taken off the page fires no focusout; the look that a poke asked for can itself find something
+  // in the way for a moment), and the batch then sat unseen until the next one. So while one is held
+  // back it also looks again by itself, and once the way is clear shows it as a poke would (after GAP).
+  function retry() {
+    if (retryTimer != null) return;
+    retryTimer = setTimer(() => {
+      retryTimer = null;
+      if (!host || !due || !pending.length || open) return;
+      if (host.blocked()) retry(); else poke();
+    }, RETRY);
+  }
+  function poke() {
+    if (!due || !pending.length || open || pokeTimer != null) return;
+    pokeTimer = setTimer(() => { pokeTimer = null; flush(); }, GAP);
+  }
   function flush() {
-    if (!host || !due || !pending.length || open || host.blocked()) return;
+    if (!host || !due || !pending.length || open) return;
+    if (host.blocked()) return retry();
     let items = pending;
     pending = []; due = false; until = 0;
     // An automatic toast still on screen and more has arrived: both go in the dialog, not a second toast.
@@ -56,10 +76,7 @@ export function createSummary({ now = () => Date.now(), setTimer = (f, ms) => se
       return true;
     },
     /** Something that was in the way (a sheet, What's new, the first run) may be gone: look again shortly. */
-    poke() {
-      if (!due || !pending.length || open || pokeTimer != null) return;
-      pokeTimer = setTimer(() => { pokeTimer = null; flush(); }, GAP);
-    },
+    poke,
     /** The dialog was closed. */
     closed() { open = null; },
     isOpen: () => !!open,

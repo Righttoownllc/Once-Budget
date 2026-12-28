@@ -17,6 +17,8 @@ const pathOf = h => (h || '').split('?')[0];
 /** A sheet this Back has closed counts as gone for this long even while it is still on the stack (it
  * leaves at the next paint, or after its slide-down), so the next Back goes to the one under it. */
 export const CLOSING_MS = 1000;
+/** A step back that hasn't changed the place after this long didn't happen (history.back() fails silently). */
+export const STEP_MS = 400;
 
 /**
  * modals: the open sheets and dialogs, top last (useModal's stack; each is its close function, with
@@ -24,15 +26,17 @@ export const CLOSING_MS = 1000;
  * obActive(): the first-run screens are showing. inPicker(): "Choose a budget" is showing.
  * goHome(): show Budget in place. prompt(): show "Press back again to exit".
  * defer(f): run f in a later task (not a microtask): after the answer has gone to the shell.
+ * wait(f, ms): run f after ms (the look at whether a step back went anywhere).
  *
  * The call only decides and answers. What it decided is done in a later task, so that no close, guard,
  * render or navigation can hold the answer back past the shell's wait (it would then do its own Back
  * as well: one press, two steps). The task does that one thing only if it is still there to do.
  */
-export function makeBack({ modals, hist, loc, obActive, inPicker, depth, home, goHome, prompt, now = Date.now, windowMs = EXIT_WINDOW, defer = f => setTimeout(f, 0) }) {
+export function makeBack({ modals, hist, loc, obActive, inPicker, depth, home, goHome, prompt, now = Date.now, windowMs = EXIT_WINDOW, defer = f => setTimeout(f, 0), wait = (f, ms) => { const t = setTimeout(f, ms); if (t && t.unref) t.unref(); } }) {
   let armed = null;
   let pending = null;   // what the last Back decided and hasn't done yet (one at most)
   let dead = null;      // where a step or the way to Budget failed: Back there asks to exit instead
+  let moving = null;    // the step back that has been taken and hasn't landed yet: { at, t }
   const closing = new Map();   // sheets this Back is closing -> when
   // A step that fails counts as "nothing to do here", so Back always ends at the exit prompt: it can
   // neither throw nor leave the user with a Back that does nothing for ever.
@@ -66,7 +70,9 @@ export function makeBack({ modals, hist, loc, obActive, inPicker, depth, home, g
     later(() => {
       // Closed some other way since, or something opened over it: nothing.
       if (step(() => topOpen(top)) !== top) return keep();
-      const shut = ok => { if (ok && step(() => modals.includes(top))) { closing.set(top, clock()); try { top(); } catch { keep(); } } else keep(); };
+      // A sheet that is off the stack as soon as it is asked to close needs no hold: kept, it would pass
+      // over the same sheet opened again (same close function) for the rest of the hold.
+      const shut = ok => { if (ok && step(() => modals.includes(top))) { closing.set(top, clock()); try { top(); } catch { keep(); } if (!step(() => modals.includes(top))) keep(); } else keep(); };
       let ok;
       try { ok = top.guard ? top.guard() : true; } catch { return keep(); }
       if (ok && typeof ok.then === 'function') ok.then(shut, keep); else shut(ok);
@@ -76,12 +82,17 @@ export function makeBack({ modals, hist, loc, obActive, inPicker, depth, home, g
   // Where a step is taken from: the task goes only if Back is still there (no other Back, tap or
   // route change got in first) and nothing has opened over it.
   const where = () => { try { const st = hist.state; return `${loc.hash} ${hist.length} ${st && st.ob} ${depth()}`; } catch { return null; } };
-  const go = (can, f) => {
+  // chained: the Back before this one took a step that hasn't landed yet. This one is a step from
+  // wherever that one lands (or a second history.back() behind it, which the engine takes in turn).
+  const go = (can, f, chained) => {
     const at = where();
     if (at === null || at === dead || !can()) return false;
     later(() => {
-      if (step(() => modals.length > 0) || where() !== at || !step(can)) return;
-      if (!step(f)) { dead = at; ask(); }
+      if (step(() => modals.length > 0)) return;
+      let from = where();
+      if (from !== at && (!chained || from === null || from === dead)) return;
+      if (!step(can)) return;
+      if (!step(() => f(from))) { dead = from; ask(); }
     });
     return true;
   };
@@ -93,7 +104,25 @@ export function makeBack({ modals, hist, loc, obActive, inPicker, depth, home, g
     const st = hist.state;
     return !!((obActive() && st && typeof st.ob === 'number') || depth() > 0);
   };
-  const stepBack = () => go(canStep, () => { hist.back(); return true; });
+  // history.back() says nothing when it doesn't move (nothing under this entry after all): the place is
+  // looked at again a moment later, and if it is the same, Back here asks to exit from then on.
+  const stepBack = chained => go(canStep, at => {
+    hist.back();
+    const m = moving = { at, t: clock() };
+    step(() => wait(() => {
+      if (moving !== m) return;
+      moving = null;
+      if (where() === at) { dead = at; ask(); }
+    }, STEP_MS));
+    return true;
+  }, chained);
+  // True while that step is still on its way: the screen it leaves is still the one showing.
+  const flying = () => {
+    if (!moving) return false;
+    if (where() !== moving.at) { moving = null; return false; }
+    const d = clock() - moving.t;
+    return d >= 0 && d <= STEP_MS;
+  };
   // 3. Some other screen with nothing under it (it replaced Budget): Budget.
   const canHome = () => {
     if (inPicker() || obActive()) return false;
@@ -115,7 +144,13 @@ export function makeBack({ modals, hist, loc, obActive, inPicker, depth, home, g
       try { n = now(); } catch {}
       if (typeof n === 'number' && n - askedAt > LATE_MS) return null;
     }
-    if (step(closeTop) || step(stepBack) || step(toHome)) { armed = null; return true; }
+    if (step(closeTop)) { armed = null; return true; }
+    // A second Back while the first one's step to Budget is still on its way is Back on Budget (4.), not
+    // one more step from the screen being left: that step would find itself on Budget and do nothing,
+    // and leaving would take one press more.
+    const fly = step(flying);
+    const toBudget = fly && step(() => !obActive() && !inPicker() && depth() === 1);
+    if (!toBudget && (step(() => stepBack(fly)) || step(toHome))) { armed = null; return true; }
     // 4. Nothing to close and nowhere to go back to: ask once, leave on the second Back. The window
     // opens now; the prompt itself is shown by the task.
     let t = 0;
