@@ -57,12 +57,14 @@ export const HELP = {
     <p>When you buy something with a card, the money comes out of that purchase's category and is set aside for the card. Paying this amount to the card keeps you from carrying debt.</p>
     <p>If it's less than the balance, part of the card is older debt or uncovered spending.</p>
     <p>Changed your mind? You can take this money back to Ready to assign: tap "Take back to Ready to assign…" in Ready to pay on the Accounts tab, or open your payoff category on the Budget tab. What you owe on the card stays the same.</p>
+    <p>Money taken back to Ready to assign and not refilled yet is one amount for all your cards, so what's left can show on a different card from the one the purchases were on, and is listed as "What's left after the take-back" instead of under a category.</p>
   </> },
 
   payfund: { title: 'Payments to fund', body: <>
     <p>Cards whose minimum payment doesn't have money behind it yet this month. Fund puts the money into your card payoff category, from Ready to assign or a category you pick, so the payment is ready when it's due.</p>
-    <p>Money in the payoff category is shared across your cards, every minimum first, in your debt plan's order. So the amount to fund one card can be more than that card is short. If the category is also overspent apart from card debt (cash spending filed there, say), that's filled before any card.</p>
-    <p>The minimum and its due date come from the debt planner and the card's scheduled payment. A card leaves the list once its minimum is ready, or once you've paid at least the minimum this month.</p>
+    <p>Money in the payoff category is shared across your cards, every minimum first, in your debt plan's order. So the amount to fund one card can be more than that card is short: its line then says where the rest goes, and the top of the card shows what there is to fund beside what's short. If the category is also overspent apart from card debt (cash spending filed there, say), that's filled before any card.</p>
+    <p>Money you took back to Ready to assign is refilled first. After a take-back, new money in the payoff category puts that back before it reaches any card's minimum, and the line says so: "$1,050.00 you took back to Ready to assign is refilled first".</p>
+    <p>The minimum and its due date come from the debt planner and the card's scheduled payment. A card leaves the list once its minimum is ready, or once you've paid at least the minimum this month. A minimum you've already paid this month isn't set aside again: no card waits behind it.</p>
   </> },
 
   wherewent: { title: 'Where it went', body: <>

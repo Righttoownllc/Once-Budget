@@ -1,12 +1,12 @@
 import { useState, useEffect, useRef, useMemo } from 'preact/hooks';
 import { Shell, useUI, nav } from '../main.jsx';
-import { balances, fmt, parseMoney, readMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView, overspendLedger, monthLabel } from '../budget.js';
+import { balances, fmt, parseMoney, readMoney, today, dayLabel, ym, cardCoverage, newestFirst, stampLabel, monthView, overspendLedger, monthLabel, coverageAll } from '../budget.js';
 import { put, remove, restore, haptic, beginBatch, endBatch, canChangeAll } from '../store.js';
 import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
 import { pop } from '../fun.js';
-import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, goTile, isClosedMonth, payoffDebtLines, payoffTakeable, payoffShift, payoffBorrowed } from '../features.js';
+import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, refillWords, goTile, isClosedMonth, payoffDebtLines, payoffTakeable, payoffShift, payoffBorrowed } from '../features.js';
 import { TakeBackSheet } from './TakeBack.jsx';
 import { CoverSheet } from './Cover.jsx';
 import { catIcon } from '../icons.jsx';
@@ -102,8 +102,10 @@ const shortDay = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString(undefine
  * (paymentsToFund), above Ready to pay, shown only while there are any. Each line says the minimum, when
  * it's due (the card's next scheduled payment), what's ready and what's short; Fund puts the money into
  * the payoff category from a source picked in the Fund sheet (the Cover sheet, limited to that amount).
- * The amounts come from a simulation of the payoff category's share-out (minimums first across every
- * card), so they can be more than one card's own shortfall. A card whose debt isn't held in the payoff
+ * The amounts come from a simulation of the payoff category's share-out (money taken back to Ready to
+ * assign is refilled first, then minimums first across every card), so they can be more than one card's
+ * own shortfall: the line then says where the rest goes, in the order it's filled, and the head shows what
+ * there is to fund beside what's short, so it and the buttons agree. A card whose debt isn't held in the payoff
  * category gets a pointer to where it is instead. People who can't change the budget see the lines
  * without buttons; in a closed month the buttons are disabled and a line says why (its assignments are
  * locked, so the Fund sheet would only refuse). Also drawn in the wide layout's "Ready to pay" widget
@@ -145,12 +147,24 @@ export function PaymentsToFund({ data }) {
   // Fund), "Fund all" across the bottom (the one filled button; with a single fundable card its own Fund is
   // the filled one) and a line saying what funding does.
   const n = P.lines.length, shortAll = P.lines.reduce((t, l) => t + l.short, 0);
+  // Where a Fund amount beyond the card's own share goes, in words (paymentsToFund's first, refill, mins):
+  // the category's own shortfall and money taken back are filled first, then the cards ahead of this one.
+  const firstWords = l => {
+    const back = l.refill.cards + l.refill.other, other = l.first.other - l.refill.other, ahead = l.first.cards - l.refill.cards;
+    const cardsWords = l.mins ? "other cards' minimums" : !byPlan ? 'the cards ahead of it in your card order' : l.planOut && !l.aheadOut ? 'the cards in your debt plan' : 'other cards';
+    return <>
+      {other > 0 && <>{pName} is <span class="money">{fmt(other)}</span> overspent apart from its card debt, and that's filled first</>}
+      {back > 0 && (other > 0 ? <>, as is <span class="money">{fmt(back)}</span> you took back to Ready to assign</> : moneyText(refillWords(back)))}
+      {ahead > 0 && (other > 0 || back > 0 ? <>, then {cardsWords}</> : <>{pName} pays {cardsWords} first</>)}.
+    </>;
+  };
+  const byPlan = data.prefs?.roll_fund_by_plan !== '0';
   const dueWords = l => (l.overdue ? 'Overdue' : l.days === 0 ? 'Due today' : l.days === 1 ? 'Due tomorrow' : `Due in ${l.days} days`);
   return (
     <div class="card ptf" tabIndex={-1} ref={box} role="group" aria-label="Payments to fund">
       <div class="row between ptfhead">
         <b class="ptft">{n === 1 ? 'Payment to fund' : 'Payments to fund'} <Help k="payfund" /></b>
-        <span class="ptftot"><span class="money">{fmt(shortAll)}</span> <small>short</small></span>
+        <span class="ptftot"><span class="money">{fmt(shortAll)}</span> <small>short{can && P.fundAll > 0 && P.fundAll !== shortAll && <> · <span class="money">{fmt(P.fundAll)}</span> to fund</>}</small></span>
       </div>
       <span class="ptfwhy">{n === 1 ? "This card doesn't have its minimum payment set aside yet." : `${n} cards don't have their minimum payment set aside yet.`}</span>
       {P.noPayoff && <span class="head ptfnote">There's no payoff category yet, so there's nowhere to set money aside for card payments. <a class="link" href="#/more/rules">Set one up in Settings › Budget rules<span aria-hidden="true">{'\u00a0'}›</span></a></span>}
@@ -165,9 +179,7 @@ export function PaymentsToFund({ data }) {
               {l.paid > 0 && <> · <span class="money">{fmt(l.paid)}</span> paid this month</>}
             </span>
             <span class="sub"><span class="money">{fmt(l.ready)}</span> ready · <b><span class="money">{fmt(l.short)}</span> short</b></span>
-            {can && l.fund > l.short && <span class="sub">Funding it takes <span class="money">{fmt(l.fund)}</span>: {l.first.other > 0
-              ? <>{pName} is <span class="money">{fmt(l.first.other)}</span> overspent apart from its card debt, and that's filled first{l.first.cards > 0 ? ", then other cards' minimums" : ''}.</>
-              : <>{pName} pays other cards' minimums first.</>}</span>}
+            {can && l.fund > 0 && l.first.cards + l.first.other > 0 && <span class="sub ptffirst">Funding it takes <span class="money">{fmt(l.fund)}</span>: {firstWords(l)}</span>}
             {!l.minSet && <a class="link" href="#/debt">Enter the real minimum<span aria-hidden="true">{'\u00a0'}›</span></a>}
             {l.left > 0 && !P.noPayoff && (l.uncat.n > 0 || l.overspent > 0) && <span class="sub"><span class="money">{fmt(l.left)}</span> of it can't be funded in {pName} yet: that debt isn't there.</span>}
             {l.left > 0 && l.uncat.n > 0 && <a class="link" href={'#/accounts/' + l.id}>{l.uncat.n} uncategorized purchase{l.uncat.n === 1 ? '' : 's'}<span aria-hidden="true">{'\u00a0'}›</span></a>}
@@ -229,10 +241,14 @@ function ReadyToPay({ data, cards }) {
   const reached = items.filter(x => T.reach.has(x.a.id));
   const offered = reached.length > 0, only = reached.length === 1 ? reached[0].a.id : null;
   const words = T.borrowed ? 'Take back…' : 'Take back to Ready to assign…';
+  // Taken back and not refilled, over every card (coverageAll's `back`): said once for the card, since it's
+  // one amount shared out over the cards, not a part of any one card's purchases.
+  const backAll = Object.values(coverageAll(data, month)).reduce((s, c) => s + (c.back || 0), 0);
   return (
     <div class="card rtpcard" style="background:var(--pos-bg)" tabIndex={-1} ref={box}>
       <div class="row between rtphead"><span class="eyebrow" style="color:var(--pos-ink)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
       {closed && offered && <span class="head rtpclosed">🔒 <b>{monthLabel(month)} is closed.</b> Assignments are locked, so money isn't taken back. Reopen under Settings › Budget rules if you need to change it.</span>}
+      {backAll > 0 && <span class="head rtpback"><span class="money">{fmt(backAll)}</span> was taken back to Ready to assign and isn't refilled yet. It's one amount for all your cards, so what's left can show on a different card from the one the purchases were on.</span>}
       {items.map(({ a, c }) => (
         <div class="col" key={a.id} style="gap:4px">
           <div class="row between rtprow">
@@ -587,6 +603,9 @@ function CoverageCard({ acct, data, onPay }) {
  * Where a card's Ready to pay comes from: money assigned to the payoff category (by debt plan order or
  * your own), this month's purchases on the card that their categories covered, and the rest
  * (earlier purchases, already paid for out of their categories).
+ * After a take-back that isn't refilled (the card's coverage has `back`): the take-back is one amount for
+ * all cards, shared out over them by coverageAll, so what's left on this card isn't any one category's
+ * money (it can be what another card's purchase was paid with). It's then one row with no category named.
  */
 function ReadySources({ acct, data, c, payoff }) {
   const month = ym();
@@ -599,18 +618,19 @@ function ReadySources({ acct, data, c, payoff }) {
   const rows = [];
   const add = (label, amt, sub) => { const a = Math.min(left, amt); if (a > 0) { rows.push({ label, amt: a, sub }); left -= a; } };
   if (c.fromPayoff > 0) add(payoff?.name || 'Payoff category', c.fromPayoff, data.prefs?.roll_fund_by_plan === '0' ? 'in your card order' : 'in debt plan order');
+  const tookBack = c.back > 0;
   // Less the part of this month's purchases on this card its category couldn't pay for (its overspending
   // that's on this card and from this month, by the category's ledger: see overspendLedger).
   const short = id => (avail[id] ?? 0) >= 0 ? 0 : overspendLedger(data, month, id, avail[id]).pieces.filter(p => p.card && p.acct === acct.id && p.month === month).reduce((t, p) => t + p.amount, 0);
-  Object.entries(spent).filter(([, a]) => a > 0)
+  if (!tookBack) Object.entries(spent).filter(([, a]) => a > 0)
     .map(([id, a]) => [id, a - Math.min(a, short(id))])
     .sort((x, y) => y[1] - x[1])
     .forEach(([id, a]) => add(names[id] || 'A category', a, `this month's purchases`));
-  if (left > 0) rows.push({ label: 'Earlier purchases', amt: left, sub: 'already paid for out of their categories' });
+  if (left > 0) rows.push(tookBack ? { label: "What's left after the take-back", amt: left } : { label: 'Earlier purchases', amt: left, sub: 'already paid for out of their categories' });
   return (
     <div class="readysrc">
       <span class="eyebrow">Where the <span class="money">{fmt(c.ready)}</span> comes from</span>
-      {rows.map(r => <div class="row between amtrow" key={r.label}><span>{r.label} <span class="head">· {r.sub}</span></span><b class="money rowamt">{fmt(r.amt)}</b></div>)}
+      {rows.map(r => <div class="row between amtrow" key={r.label}><span>{r.label}{r.sub && <> <span class="head">· {r.sub}</span></>}</span><b class="money rowamt">{fmt(r.amt)}</b></div>)}
     </div>
   );
 }

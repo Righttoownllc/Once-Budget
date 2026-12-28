@@ -133,7 +133,7 @@ input.money:not(.num) { font-variant-numeric: inherit; }
 button.rtptake { align-self: flex-start; box-sizing: border-box; min-height: 44px; max-width: 100%; padding: 10px 12px 10px 0; color: var(--credit-ink); font-weight: 700; font-size: 14px; line-height: 1.35; text-align: left; text-decoration: underline; text-underline-offset: 3px; white-space: normal; overflow-wrap: break-word; }
 button.rtptake.rtptakeall { align-self: stretch; margin-top: 2px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--pos-ink) 28%, transparent); border-radius: 0; }
 .rtpcard:focus { outline: none; }   /* focus lands on the card only when the link that opened the sheet has gone */
-.rtpcard .rtpclosed { font-size: 13px; line-height: 1.45; overflow-wrap: break-word; }
+.rtpcard .rtpclosed, .rtpcard .rtpback { font-size: 13px; line-height: 1.45; overflow-wrap: break-word; }
 
 /* ---- FAB & sheet ------------------------------------------------------- */
 .fab { position: fixed; right: 18px; bottom: calc(26px + env(safe-area-inset-bottom)); width: 62px; height: 62px; border-radius: 31px; background: var(--pos); color: var(--on-pos); font-size: 34px; font-weight: 300; padding: 0; box-shadow: 0 8px 20px rgba(47,133,90,.35); z-index: 20; }

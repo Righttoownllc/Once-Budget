@@ -1741,11 +1741,23 @@ const fundMemo = new WeakMap();
  *   first: where the part of `fund` beyond this card's own share goes: { other (to the category's
  *     shortfall that is no card's debt: cash spending filed there, or a negative assignment; it's filled
  *     before any card), cards (to other cards' Ready to pay) };
+ *   refill: the part of `first` that is money taken back to Ready to Assign being put back (the payoff
+ *     category assigned below $0.00: payoffHeld's takenBack; new money refills it before it reaches any
+ *     card's minimum): { cards (of first.cards: other cards' Ready to pay that had come off for it), other
+ *     (of first.other: the part no card showed) };
+ *   mins: whether the rest of first.cards (first.cards - refill.cards) is other cards' minimum payments
+ *     still to pay this month and nothing else (false in your own card order, or for a card left out of
+ *     the debt plan (planOut): other cards' debt comes first there, not only their minimums);
+ *   aheadOut: whether some of that rest reaches a card that isn't in the debt plan (for a planOut card:
+ *     another left-out card is ahead of it, so "the cards in your debt plan" wouldn't be all of it);
  *   left: what stays short however much is funded (its debt isn't held in the payoff category), with
  *     uncat (its uncategorized purchases: { n, amount }) and overspent (cents of it in overspent
  *     categories) saying where that debt is.
  * fundAll: the smallest amount after which every line is as funded as funding gets it. Every line's fund
- * is at most fundAll, and fundAll at most the category's debt.
+ * is at most fundAll, and fundAll at most the category's debt. refill: the part of fundAll that is
+ * taken-back money being put back and reaches none of the fundable lines (cents).
+ * A minimum met by payments this month is in no amount: the share-out (coverageAll) reserves a card's
+ * minimum only as far as it's still to pay.
  * To fund x: assign payoffAssignFor(data, month, x) more to the payoff category (= absorb + x but for a
  * negative assignment in `month`); the Cover sheet's writes do (coverWrite).
  * Cached per data, month and day; treat it as read-only.
@@ -1781,12 +1793,12 @@ function computePaymentsToFund(data, month, t0) {
     lines.push({
       id: a.id, name: a.name, min: d.min, minSet: d.minSet, debt: c.debt, ready: c.ready, paid, target, short: target - c.ready,
       due: next, days, overdue: next !== null && days < 0, soon: next !== null && days >= 0 && days <= 7,
-      fund: 0, first: { other: 0, cards: 0 }, left: target - c.ready, uncat: { n, amount }, overspent: c.overspent || 0,
+      fund: 0, first: { other: 0, cards: 0 }, refill: { cards: 0, other: 0 }, mins: false, aheadOut: false, planOut: !!d.excluded, left: target - c.ready, uncat: { n, amount }, overspent: c.overspent || 0,
     });
   }
   // Overdue first, then by due date (cards with none last), then by name.
   lines.sort((x, y) => (x.due || '9999').localeCompare(y.due || '9999') || x.name.localeCompare(y.name));
-  const out = { payoff, noPayoff: !payoff, absorb: 0, fundAll: 0, lines };
+  const out = { payoff, noPayoff: !payoff, absorb: 0, fundAll: 0, refill: 0, lines };
   const row = payoff ? payoffRowOf(data, month) : null;
   const deficit = row && row.available < 0 ? -row.available : 0;
   if (!lines.length || !deficit) return out;
@@ -1796,7 +1808,7 @@ function computePaymentsToFund(data, month, t0) {
   const sims = new Map();
   const sim = y => {
     let r = sims.get(y);
-    if (!r) { const d = withPayoffDelta(data, month, y); sims.set(y, r = { cov: coverageAll(d, month), counts: payoffRowOf(d, month).available - row.available }); }
+    if (!r) { const d = withPayoffDelta(data, month, y); sims.set(y, r = { cov: coverageAll(d, month), counts: payoffRowOf(d, month).available - row.available, takenBack: payoffHeld(d, month).takenBack }); }
     return r;
   };
   const readyAt = (y, id) => sim(y).cov[id]?.ready || 0;
@@ -1816,15 +1828,36 @@ function computePaymentsToFund(data, month, t0) {
   };
   const can = lines.filter(l => best[l.id] > l.ready);
   const cards = data.accounts.filter(a => a.type === 'credit');
+  // Where the part of an amount beyond the cards it's for (`own`) goes: other cards' Ready to pay, or
+  // (what's left) the category's own shortfall; and how much of each is taken-back money put back (a
+  // card's `back` in coverageAll falling), which comes before any card's minimum.
+  const tb0 = payoffHeld(data, month).takenBack, byPlan = data.prefs?.roll_fund_by_plan !== '0';
+  const paidIn = {};
+  for (const t of data.txs) if (t.transfer_id && t.amount > 0 && !t.deleted && t.date.slice(0, 7) === month) paidIn[t.account_id] = (paidIn[t.account_id] || 0) + t.amount;
+  const where = (y, own, fund) => {
+    const s = sim(y);
+    let mine = 0, mineBack = 0, others = 0, othersBack = 0, mins = byPlan, aheadOut = false;
+    for (const a of cards) {
+      const c0 = cov[a.id], c1 = s.cov[a.id];
+      if (!c0 || !c1) continue;
+      const up = Math.max(0, c1.ready - c0.ready), ref = Math.min(up, Math.max(0, (c0.back || 0) - (c1.back || 0)));
+      if (own.has(a.id)) { mine += c1.ready - c0.ready; mineBack += ref; continue; }
+      others += up; othersBack += ref;
+      // Money of the category's own that reached this card: only its minimum still to pay, or more?
+      const d = plan[a.id];
+      if (up > ref && !(d && !d.excluded)) aheadOut = true;
+      if (up > ref && (c1.fromPayoff || 0) > (d && !d.excluded ? Math.max(0, d.min - (paidIn[a.id] || 0)) : 0)) mins = false;
+    }
+    const other = Math.max(0, fund - mine - others);
+    return { first: { cards: others, other }, refill: { cards: othersBack, other: Math.min(other, Math.max(0, tb0 - s.takenBack - mineBack - othersBack)) }, mins: mins && others > othersBack, aheadOut };
+  };
   for (const l of can) {
     const y = solve([l]);
     l.fund = sim(y).counts;
-    // Where the rest of it goes: other cards' Ready to pay, or (what's left) the category's own shortfall.
-    let others = 0;
-    for (const a of cards) if (a.id !== l.id) others += Math.max(0, readyAt(y, a.id) - (cov[a.id]?.ready || 0));
-    l.first = { cards: others, other: Math.max(0, l.fund - (readyAt(y, l.id) - l.ready) - others) };
+    Object.assign(l, where(y, new Set([l.id]), l.fund));
   }
-  out.fundAll = can.length === 1 ? can[0].fund : can.length ? sim(solve(can)).counts : 0;
+  if (can.length === 1) { out.fundAll = can[0].fund; out.refill = can[0].refill.cards + can[0].refill.other; }
+  else if (can.length) { const y = solve(can), w = where(y, new Set(can.map(l => l.id)), out.fundAll = sim(y).counts); out.refill = w.refill.cards + w.refill.other; }
   return out;
 }
 
@@ -2036,14 +2069,16 @@ export function takeBackWhere(sh, to = 'to') {
 /**
  * What a card's coverage (coverageAll) shows of the payoff category's shortfall, in words, for Accounts'
  * "not covered by the budget" line: [{ amount, text }], the sentence being fmt(amount) + text. Card
- * overspending rolled there is named as rolled; card balance that was set aside and taken back to Ready
- * to Assign (the coverage's `back`, a part of its `rolled`) as taken back; a card with both gets both.
+ * overspending rolled there is named as rolled; the card's share of the money taken back to Ready to
+ * Assign (the coverage's `back`, a part of its `rolled`) as not set aside because of the take-back; a card
+ * with both gets both. The take-back is one amount for all cards, shared out in a fixed order (coverageAll),
+ * so the share can sit on a card no take-back lowered: the words never say it was this card's money.
  */
 export function payoffDebtLines(c, payoffName) {
   const name = payoffName || 'your payoff category', back = Math.max(0, Math.min(c?.back || 0, c?.rolled || 0)), rolled = (c?.rolled || 0) - back;
   const out = [];
   if (rolled > 0) out.push({ amount: rolled, text: ` is card overspending rolled into ${name}: fund it on the Budget tab. ` });
-  if (back > 0) out.push({ amount: back, text: ' was set aside for this card and taken back to Ready to assign: fund it on the Budget tab. ' });
+  if (back > 0) out.push({ amount: back, text: " isn't set aside because money for card payments was taken back to Ready to assign (one amount for all your cards): fund it on the Budget tab. " });
   return out;
 }
 
@@ -2054,10 +2089,52 @@ export function payoffShiftLine(sh) {
   return sh.cards.map((c, i) => (i ? `${c.name}'s to ${fmt(c.after)}` : `${c.name}'s Ready to pay ${word} to ${fmt(c.after)}`)).join('; ') + '.';
 }
 
-/** The Fund sheet's line for funding `amount` toward these cards' minimums: whose minimum it is, and what it does to Ready to pay. */
+/** "$1,050.00 you took back to Ready to assign is refilled first": the words on a Payments to fund row for the part of a Fund amount that puts taken-back money back (paymentsToFund's refill). The Fund sheet says it its own way (refillPartWords). */
+export const refillWords = cents => `${fmt(cents)} you took back to Ready to assign is refilled first`;
+/**
+ * The Fund sheet's words for the taken-back money a Fund amount puts back (`back`), `shown` of it being in the
+ * rises of the `cards` cards whose figures follow in the same line. The amount is part of those figures, not
+ * something before them, and the words say so, in one of three shapes:
+ * all of it in the figures: "$405.28 of the amount puts back money you took back to Ready to assign: it is part of the
+ * cards' figures that follow, not on top of them";
+ * part of it: "$163.49 of the amount puts back money you took back to Ready to assign: $25.22 of it is in the cards'
+ * figures that follow, the rest shows on no card";
+ * none of it (or no card listed): "$50.00 of the amount puts back money you took back to Ready to assign and shows on
+ * no card". With one card listed it's "the card's figure that follows".
+ */
+export function refillPartWords(back, shown, cards) {
+  const lead = `${fmt(back)} of the amount puts back money you took back to Ready to assign`;
+  const inCards = cards > 0 ? Math.max(0, Math.min(shown, back)) : 0;
+  if (!(inCards > 0)) return `${lead} and shows on no card`;
+  const figures = cards === 1 ? "the card's figure that follows" : "the cards' figures that follow";
+  if (inCards === back) return `${lead}: it is part of ${figures}, not on top of ${cards === 1 ? 'it' : 'them'}`;
+  return `${lead}: ${fmt(inCards)} of it is in ${figures}, the rest shows on no card`;
+}
+/** "Card payoff is $50.00 overspent apart from its card debt, and that's filled first": the words for the part of a Fund amount that fills the payoff category's own shortfall (cash spending filed there, or a negative assignment: no card's debt). */
+export const payoffOwnWords = (cents, name) => `${name || 'Your payoff category'} is ${fmt(cents)} overspent apart from its card debt, and that's filled first`;
+/**
+ * The Fund sheet's line for funding `amount` toward these cards' minimums: whose minimum it is, and where
+ * all of the amount goes: the payoff category's own shortfall (no card's debt), filled before any card; all
+ * the taken-back money this amount puts back, with how much of it is in the cards' figures that follow
+ * (refillPartWords: it is part of them, not an amount on top); and each card's Ready to pay after it. Each
+ * sentence only when its amount isn't $0.00. They account for the whole amount: it is the cards' rises, the
+ * own shortfall, and the part of the taken-back money said to show on no card.
+ */
 export function fundNote(data, month, amount, names) {
   const who = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `For ${who}'s minimum payment${names.length === 1 ? '' : 's'}. ${payoffShiftLine(payoffShift(data, month, amount))}`.trim();
+  const after = withPayoffDelta(data, month, payoffAssignFor(data, month, amount));
+  const back = Math.max(0, payoffHeld(data, month).takenBack - payoffHeld(after, month).takenBack);
+  // As paymentsToFund's `where`: what reaches no card is taken-back money no card showed, then the category's own shortfall.
+  const c0 = coverageAll(data, month), c1 = coverageAll(after, month);
+  let rises = 0, shown = 0;
+  for (const id of Object.keys(c1)) { const up = Math.max(0, c1[id].ready - (c0[id]?.ready || 0)); rises += up; shown += Math.min(up, Math.max(0, (c0[id]?.back || 0) - (c1[id].back || 0))); }
+  const none = Math.max(0, amount - rises), own = none - Math.min(none, Math.max(0, back - shown));
+  const s = rollSettings(data), payoff = s.payoff ? data.categories.find(c => c.id === s.payoff && !c.deleted) : null;
+  // The figures that follow are payoffShift's cards: what of the taken-back money put back is in their rises.
+  const sh = payoffShift(data, month, amount);
+  let listed = 0;
+  for (const c of sh.cards) listed += Math.min(Math.max(0, c.after - c.before), Math.max(0, (c0[c.id]?.back || 0) - (c1[c.id]?.back || 0)));
+  return `For ${who}'s minimum payment${names.length === 1 ? '' : 's'}. ${own > 0 ? payoffOwnWords(own, payoff?.name) + '. ' : ''}${back > 0 ? refillPartWords(back, listed, sh.cards.length) + '. ' : ''}${payoffShiftLine(sh)}`.trim();
 }
 
 /**

@@ -294,7 +294,7 @@ test('D3-a. taken back only (the owner\'s example: Groceries $200.00, $100.00 on
   const d = { ...blank([buy('visa', 10000, M + '-05', 'groc')], [{ category_id: 'groc', month: M, assigned: 20000, deleted: 0 }, { category_id: 'pay', month: M, assigned: -5000, deleted: 0 }]), prefs: { payoff_category_id: 'pay', roll_card_overspending: '0' } };
   const c = cov(d, 'visa');
   assert.ok(c.debt === 10000 && c.ready === 5000 && c.uncovered === 5000 && c.rolled === 5000 && c.back === 5000, JSON.stringify(c));
-  assert.ok(says(c) === '$50.00 was set aside for this card and taken back to Ready to assign: fund it on the Budget tab.', says(c));
+  assert.ok(says(c) === "$50.00 isn't set aside because money for card payments was taken back to Ready to assign (one amount for all your cards): fund it on the Budget tab.", says(c));
   assert.ok(cov(d, 'shop').back === undefined);
 });
 
@@ -314,7 +314,7 @@ test('D3-c. both on one card ($100.00 rolled, then $50.00 of a funded purchase\'
   const d = setAsg(base, 'pay', M, F.payoffShift(base, M, -5000, M).assigned);
   const c = cov(d, 'visa');
   assert.ok(rta(d) - rta(base) === 5000 && c.debt === 18000 && c.ready === 3000 && c.uncovered === 15000 && c.rolled === 15000 && c.back === 5000, JSON.stringify(c));
-  assert.ok(says(c) === '$100.00 is card overspending rolled into Card payoff: fund it on the Budget tab. $50.00 was set aside for this card and taken back to Ready to assign: fund it on the Budget tab.', says(c));
+  assert.ok(says(c) === "$100.00 is card overspending rolled into Card payoff: fund it on the Budget tab. $50.00 isn't set aside because money for card payments was taken back to Ready to assign (one amount for all your cards): fund it on the Budget tab.", says(c));
 });
 
 test('D3-d. taken back from two cards with no debt held in Card payoff: each card\'s share is named, the shares add up to what was taken, and no card\'s `back` is more than its `rolled`', () => {

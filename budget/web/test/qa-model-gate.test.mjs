@@ -492,7 +492,7 @@ test('R2-D3. the three sentences, and that the label moves no number (the owner\
   const says = c => F.payoffDebtLines(c, 'Card payoff').map(l => B.fmt(l.amount) + l.text).join('').trim();
   const own = { ...blank(), months: [{ category_id: 'groc', month: M, assigned: 20000, deleted: 0 }, { category_id: 'pay', month: M, assigned: -5000, deleted: 0 }], txs: [...blank().txs, buy('visa', 10000, M + '-05', 'groc')] };
   const c = B.coverageAll(own, M).visa;
-  assert.ok(says(c) === '$50.00 was set aside for this card and taken back to Ready to assign: fund it on the Budget tab.', says(c));
+  assert.ok(says(c) === "$50.00 isn't set aside because money for card payments was taken back to Ready to assign (one amount for all your cards): fund it on the Budget tab.", says(c));
   assert.ok(c.debt === 10000 && c.rolled === 5000 && c.uncovered === 5000 && c.ready === 5000 && c.back === 5000, JSON.stringify(c));
   const d0 = rolledOnce(), r = B.coverageAll(d0, M).visa;
   assert.ok(says(r) === '$100.00 is card overspending rolled into Card payoff: fund it on the Budget tab.' && !r.back, says(r));
@@ -500,7 +500,7 @@ test('R2-D3. the three sentences, and that the label moves no number (the owner\
   let both = { ...d0, months: [...d0.months, { category_id: 'groc', month: M, assigned: 20000, deleted: 0 }], txs: [...d0.txs, buy('visa', 8000, M + '-05', 'groc')] };
   both = setAsg(both, 'pay', M, F.payoffShift(both, M, -5000).assigned);
   const b = B.coverageAll(both, M).visa;
-  assert.ok(says(b) === '$100.00 is card overspending rolled into Card payoff: fund it on the Budget tab. $50.00 was set aside for this card and taken back to Ready to assign: fund it on the Budget tab.', says(b));
+  assert.ok(says(b) === "$100.00 is card overspending rolled into Card payoff: fund it on the Budget tab. $50.00 isn't set aside because money for card payments was taken back to Ready to assign (one amount for all your cards): fund it on the Budget tab.", says(b));
   assert.ok(b.debt === 18000 && b.ready === 3000 && b.rolled === 15000 && b.back === 5000, JSON.stringify(b));
 });
 

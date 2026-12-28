@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.75.11",
+    "date": "2026-12-28",
+    "changes": [
+      "Payments to fund: a card you have already paid at least its minimum this month no longer has that minimum set aside again, so Fund and \"Fund all\" ask for less (for example $1,075.00 where it asked $1,175.00 after Gold Demo had been paid). No total changes; after a payment, Card payoff's money can show on a different card than before",
+      "Payments to fund now says why a Fund amount is larger than the shortfall: the head shows both (\"$49.92 short · $1,075.00 to fund\") and the row says \"$1,050.00 you took back to Ready to assign is refilled first\". \"Other cards' minimums first\" is only said when that is where the money goes",
+      "The Fund sheet accounts for its whole amount: money you took back is described as part of the cards' figures, not on top of them, and a shortfall in Card payoff itself is mentioned",
+      "After a take-back, the Ready to pay card no longer names a category for what is left. It shows \"What's left after the take-back\" and one line explaining that a take-back is one amount for all your cards, so what is left can show on a different card from the one the purchases were on",
+      "A card's own page no longer says money was \"set aside for this card and taken back\" when the take-back was shared: it says the amount isn't set aside because money for card payments was taken back"
+    ]
+  },
+  {
     "version": "1.75.10",
     "date": "2026-12-27",
     "changes": [

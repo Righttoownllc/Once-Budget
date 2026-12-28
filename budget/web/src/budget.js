@@ -847,8 +847,13 @@ function computeCoverage(data, month) {
     const txs = data.txs.filter(t => t.account_id === acct.id);
     const debt = Math.max(0, -txs.reduce((s, t) => s + safeCents(t.amount), 0));
     if (debt === 0) { out[acct.id] = { debt: 0, uncovered: 0, ready: 0, uncategorized: 0, overspent: 0, rolled: 0 }; continue; }
-    let uncategorized = 0;
-    for (const t of txs) if (!t.transfer_id && !t.category_id && t.amount < 0) uncategorized += -t.amount;
+    // paid: payments to the card dated in `month` (paymentsToFund counts the same ones): what they have
+    // met of its minimum isn't reserved again in (c).
+    let uncategorized = 0, paid = 0;
+    for (const t of txs) {
+      if (!t.transfer_id && !t.category_id && t.amount < 0) uncategorized += -t.amount;
+      if (t.transfer_id && t.amount > 0 && !t.deleted && t.date.slice(0, 7) === month) paid += t.amount;
+    }
     // A budget card: only what it still owes of its uncategorized purchases, and of each overspent
     // category's purchases, counts (payments pay a card's purchases oldest first, whether their
     // categories had the money or not: payoffHeld; overspendSplit makes the same cut for the screens). So a
@@ -861,12 +866,15 @@ function computeCoverage(data, month) {
     let overspent = 0;
     for (const s of splits) overspent += w ? Math.min(s.byAcct[acct.id] || 0, w.byCat[s.cid] || 0) : s.byAcct[acct.id] || 0;
     const base = Math.min(debt, uncategorized + overspent);
-    out[acct.id] = { debt, base, uncategorized, overspent, rolled: 0, onBudget: !!acct.on_budget };
+    out[acct.id] = { debt, base, uncategorized, overspent, rolled: 0, onBudget: !!acct.on_budget, paid };
   }
   // (c) The payoff category's debt: card overspending rolled there, plus card purchases categorized to
   // it (starting balances), each counted on the card it was on. Money assigned to the payoff category
   // pays them off in your debt plan's order (minimums first, then snowball or avalanche), or, with
-  // that switched off, in proportion to what came from each card.
+  // that switched off, in proportion to what came from each card. A minimum counts as far as it's still
+  // to pay in `month`: a card paid at least its minimum this month has none reserved, and takes its turn
+  // with the rest (so no other card waits behind a minimum that's been paid). Only which card shows the
+  // money changes with that, never how much is set aside in all.
   const deficit = payoff && (availByCat[payoff] ?? 0) < 0 ? -availByCat[payoff] : 0;
   const cards = Object.entries(out).filter(([, c]) => c.onBudget && c.debt > c.base);
   // The category shows what's still held (payments already taken off), so what's assigned to it,
@@ -882,7 +890,7 @@ function computeCoverage(data, month) {
       const strategy = data.prefs?.['debt:strategy'] || 'snowball';
       const list = cards.map(([id, c]) => ({ id, c, d: plan[id] || { balance: c.debt, apr: 0, min: 0, excluded: false } }));
       list.sort((a, b) => (a.d.excluded - b.d.excluded) || (strategy === 'avalanche' ? b.d.apr - a.d.apr || a.d.balance - b.d.balance : a.d.balance - b.d.balance || b.d.apr - a.d.apr));
-      for (const x of list) { const p = Math.min(funded, x.d.excluded ? 0 : x.d.min, x.c.owed); fund[x.id] = p; funded -= p; }
+      for (const x of list) { const p = Math.min(funded, x.d.excluded ? 0 : Math.max(0, x.d.min - x.c.paid), x.c.owed); fund[x.id] = p; funded -= p; }
       for (const x of list) { const p = Math.min(funded, x.c.owed - fund[x.id]); fund[x.id] += p; funded -= p; }
       order = list.map(x => x.id);
     } else {
@@ -929,7 +937,7 @@ function computeCoverage(data, month) {
     if (c.base === undefined) continue;
     c.uncovered = Math.min(c.debt, c.base + c.rolled);
     c.ready = c.debt - c.uncovered;
-    delete c.base; delete c.onBudget; delete c.owed;
+    delete c.base; delete c.onBudget; delete c.owed; delete c.paid;
   }
   return out;
 }
