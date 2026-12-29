@@ -388,6 +388,11 @@ html.modal-open, body.modal-open { overflow: hidden; }
 .capbar button.ghost { color: inherit; min-height: 32px; padding: 4px 10px; }
 .banner.warn { background: #fef3c7; color: #92400e; }
 :root[data-theme=dark] .banner.warn { background: #3d2e0b; color: #fcd34d; }
+/* A sign-in is out (signin.jsx): a spinner beside the words, nothing to tap. */
+.banner.waiting { flex-direction: row; align-items: center; gap: 10px; cursor: default; }
+.banner.waiting .waittext { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.banner .spin { width: 18px; height: 18px; flex: 0 0 18px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; display: inline-block; animation: obspin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .banner .spin { animation-duration: 2.4s; } }
 /* Printable monthly report (#/report) */
 .report { min-height: 100vh; background: var(--bg); }
 .report-bar button, .nowrap { white-space: nowrap; }

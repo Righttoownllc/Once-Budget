@@ -11,7 +11,7 @@ import { setPref } from '../store.js';
 import { ym, addMonths, monthLabel, fmt } from '../budget.js';
 import { CatInput } from './CatInput.jsx';
 import { reminderSettings, saveReminderSettings, testReminder } from '../reminders.js';
-import { serverSettings, saveServerSettings, testServer, useServer, merge, disconnect, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT, signInWith, reachable, statusText, statusDot, validPair, pairWithCode, pairAttempt, loadServerBudgets, asksForBudget, connectData } from '../connect.js';
+import { serverSettings, saveServerSettings, testServer, useServer, merge, disconnect, forgetOldPin, canRelink, relinkSteps, relinkBudget, DISCONNECT_TEXT, signInWith, signInPending, reachable, statusText, statusDot, validPair, pairWithCode, pairAttempt, loadServerBudgets, asksForBudget, connectData } from '../connect.js';
 import { autoBackupOn, setAutoBackupOn } from '../autobackup.js';
 import { importBackupFile } from '../importjson.js';
 import { replayTour, appPairs } from '../onboarding.js';
@@ -20,6 +20,7 @@ import { tapHaptics, setTapHaptics, hasAppLock, lockSettings, setLock, moneyHidd
 import { hasServerBudgets, createServerBudget, hasBudgets, takePendingAction, hasPairing, hasSignedScreens, screensKeyInfo, canTrustNewKey, trustNewKeyFlow, keyFingerprint, mismatchNoteText, pairHomeServer, movePairWarning, otherServersNotice, hideUpdateBanner, serverAuthMode, offersPairing, BRIDGE_VERSION } from '../platform.js';
 import { apiFetch, fetchMe, meLabel, meStateLabel, isLocal, isNative, saveFile, captureAccess, captureLog, openCaptureSettings, requestNotifications, openAppDetails, captureBudget, setCaptureBudget, hasCaptureBudget, listBudgets } from '../platform.js';
 import { Help } from './Info.jsx';
+import { SignInButtons } from '../signin.jsx';
 import { HiddenTip } from './HiddenTip.jsx';
 import { SharingCard, ServerPasswordCard, HomeCodeCard } from './Sharing.jsx';
 import { Select } from './Pick.jsx';
@@ -509,6 +510,7 @@ function ServerCard({ data }) {
     refreshCfg();   // header and screens key show what was just saved and tested
   };
   const doSignIn = async how => {
+    if (signInPending()) return;   // one sign-in at a time, the banner's too (connect.js): a second tap starts nothing
     if (how === 'browser') setBusy('Finish signing in in your browser, then come back here…');
     const r = await signInWith(how);
     setBusy('');
@@ -516,12 +518,6 @@ function ServerCard({ data }) {
     else if (r.ok && r.email) ui.toast('Signed in as ' + r.email);
     runTest();
   };
-  const SignInButtons = ({ again }) => (
-    <>
-      <button onClick={() => doSignIn('browser')}>{again ? 'Sign in again' : 'Sign in'} with browser</button>
-      <button class="ghost" onClick={() => doSignIn('app')}>{again ? 'Sign in again' : 'Sign in'} here</button>
-    </>
-  );
   const finish = async msg => { await tell(msg, { title: 'Connected' }); reloadApp(); };
   /** pick: the id of the server budget to sync with (your main one too, by its id); asked when the server has several. */
   const connect = async (pick, opts = {}) => {
@@ -654,7 +650,7 @@ function ServerCard({ data }) {
           {fields}
           <div class="row" style="flex-wrap:wrap">
             <button onClick={runTest} disabled={!!busy || (!form.home && !form.away)}>Test</button>
-            {needsLogin && <SignInButtons />}
+            {needsLogin && <SignInButtons onSignIn={doSignIn} />}
             <button class="primary" onClick={() => connect()} disabled={!!busy || (!form.home && !form.away)}>Connect</button>
           </div>
           {busy && <span class="head">{busy}</span>}
@@ -682,7 +678,7 @@ function ServerCard({ data }) {
           {fields}
           <div class="row" style="flex-wrap:wrap">
             <button onClick={runTest} disabled={!!busy}>Save &amp; test</button>
-            {(needsLogin || cfg.away) && <SignInButtons again />}
+            {(needsLogin || cfg.away) && <SignInButtons again onSignIn={doSignIn} />}
           </div>
           {busy && <span class="head">{busy}</span>}
         </>

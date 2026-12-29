@@ -10,7 +10,7 @@ import { personFor, userById, adminUser, makeAdmin, ROLES, setRole, canChangeAll
 import { epochOf, newEpoch } from './db.js';
 import { db, SYNC_TABLES, checkRow, upsert, softDelete, writeTime, list, changesSince, transaction, backupNow, now, listBackups, restoreFrom, integrityCheck, lastIntegrity, hasDailyBackup } from './db.js';
 import { auth, authMode, ownerOnly, adminOnly, cfEmail, cfVerified, HYBRID } from './auth.js';
-import { keyFingerprint, hasPassword, setPassword, createPassword, tryPassword, newDevice, deviceFor, removeDevice, removeOtherDevices, newPairCode, takePairCode, awayAddress, setAwayAddress, homeAddress, setHomeAddress, isPrivate, pairOpenPage, allowed, failed, cookieFrom, sessionCookie, setupPage, loginPage, pairPage, logoutPage, PAGE_SCRIPT, serverKeyId, serverPublicKey, signBytes } from './pairing.js';
+import { keyFingerprint, hasPassword, setPassword, createPassword, tryPassword, newDevice, deviceFor, removeDevice, removeOtherDevices, newPairCode, takePairCode, awayAddress, setAwayAddress, homeAddress, setHomeAddress, isPrivate, pairOpenPage, allowed, failed, cookieFrom, sessionCookie, setupPage, loginPage, pairPage, logoutPage, signedInPage, PAGE_SCRIPT, serverKeyId, serverPublicKey, signBytes } from './pairing.js';
 import { clientIp, fromHomeNetwork, requestOrigin, csrfGuard, hostGuard, securityHeaders, PAGE_CSP, trustProxySetting, trustProxyHeader } from './security.js';
 import { publicKey, subscribe as pushSubscribe, unsubscribe as pushUnsubscribe, subCount, remindDue, sendToHousehold } from './push.js';
 import { accountBalances, monthView, spendingReport } from './budget.js';
@@ -37,6 +37,19 @@ app.get('/healthz', c => c.json({ ok: true, auth: authMode, version: VERSION }))
 app.get('/api/version', c => c.json({ version: VERSION, changelog: CHANGELOG, keyId: serverKeyId }));
 // The server pages' one script (they allow no inline code): confirm before removing someone, etc.
 app.get('/server-page.js', c => { c.header('Content-Type', 'text/javascript; charset=utf-8'); c.header('Cache-Control', 'no-cache'); return c.body(PAGE_SCRIPT); });
+
+// Where the phone's browser lands after a Cloudflare sign-in the Android app started. Under /api/
+// so the web app's service worker never answers it from its cache (sw.js passes /api/ to the
+// network). Public on purpose, in every AUTH_MODE: it is registered before the page guard and the
+// /api sign-in check below, for exactly this path and GET (HEAD) only. The same fixed words for
+// everyone: nothing from the request (Cloudflare's ?token=, cookies) is read or shown, and it
+// reads and changes no data. Any other method falls through to /api like any unknown path.
+const SIGNED_IN_PAGE = signedInPage();
+app.get('/api/app/signed-in', c => {
+  c.header('Content-Security-Policy', PAGE_CSP);
+  c.header('Cache-Control', 'no-store');
+  return c.html(SIGNED_IN_PAGE);
+});
 
 // ---- AUTH_MODE=password: first-run password, browser sign-in, phone pairing (pairing.js) ----
 if (authMode === 'password') {

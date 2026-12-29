@@ -6,9 +6,9 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
 import './app.css';
-import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair, runScreensUpdate, screensKeyState, blocksUpdate, hideUpdateBanner, updateBannerHidden, takeSeenVersion, serverAuthMode, signInFix, cmpVer, webServerBudget } from './platform.js';
+import { isNative, isLocal, onNative, takeLaunchCapture, exitApp, callNative, hasBudgets, budgetId, listBudgets, peekPendingAction, moneyHidden, setMoneyHidden, takeLaunchPair, runScreensUpdate, screensKeyState, blocksUpdate, hideUpdateBanner, updateBannerHidden, takeSeenVersion, cmpVer, webServerBudget } from './platform.js';
 import { captures, onCaptures, refreshCaptures, captureDraft, captureSummary, sendCaptureHints, logConfirmed, setCaptureData, canLogCapture } from './captures.js';
-import { reSignIn, serverSettings } from './connect.js';
+import { SignInBanner } from './signin.jsx';
 import { ask, tell, setDialogHost } from './dialog.js';
 import { DialogCard } from './DialogCard.jsx';
 import { moneyText } from './money.jsx';
@@ -489,7 +489,7 @@ export function Shell({ route, top, children }) {
           <b>Update ready: v{syncState.serverVersion}</b><span class="head">You're on v{APP_VERSION}. Tap to reload.</span>
         </div>
       )}
-      {syncState.needsLogin && <SignInBanner />}
+      {syncState.needsLogin && <AppSignInBanner />}
       <CaptureBanner />
       <main class="body">{children}</main>
     </div>
@@ -666,36 +666,10 @@ export async function applyUpdate() {
   reloadApp();
 }
 
-/**
- * The server turned this phone away. With an away address that's usually an expired Cloudflare sign-in:
- * sign in again. Without one, a code-paired phone's key isn't accepted any more (the server was reset,
- * or the phone removed from it): signing in can't help (it needs the away address), so it pairs again.
- */
-function SignInBanner() {
-  const [fix, setFix] = useState(null);
-  const how = () => serverSettings().then(async c => signInFix(c, c?.away ? null : await serverAuthMode())).catch(() => 'signin');
-  useEffect(() => { if (!isNative) return; let alive = true; how().then(f => alive && setFix(f)); return () => { alive = false; }; }, []);
-  const tap = async () => {
-    if (!isNative) return reloadApp();   // in a browser, reloading the page takes it through the Cloudflare Access login again
-    const f = fix || await how();
-    if (f === 'signin') return reSignIn().then(ok => ok && sync());
-    if (f === 'pair') window.__pendingPairAgain = true;
-    goRoute('#/more/sync');
-    if (f === 'pair') setTimeout(() => dispatchEvent(new Event('budget:pairagain')), 300);
-  };
-  return fix === 'pair' ? (
-    <div class="banner warn" onClick={tap}>
-      <b>Pair this phone again to sync</b><span class="head">Your server doesn't accept this phone's key any more (was it reset?). Your changes are safe on this phone until then. Tap to pair again with a code.</span>
-    </div>
-  ) : fix === 'settings' ? (
-    <div class="banner warn" onClick={tap}>
-      <b>Your server turned this phone away</b><span class="head">Your changes are safe on this phone until then. Tap to check Sync &amp; server.</span>
-    </div>
-  ) : (
-    <div class="banner warn" onClick={tap}>
-      <b>Sign in again to sync</b><span class="head">Your server's sign-in has expired. Your changes are safe on this phone until then. Tap to sign in.</span>
-    </div>
-  );
+/** The "sign in again" banner (signin.jsx) with this app's toast and navigation. */
+function AppSignInBanner() {
+  const ui = useUI();
+  return <SignInBanner toast={ui.toast} go={goRoute} />;
 }
 
 /** Draws ask()/tell() dialogs (dialog.js) as app-styled cards; Back or a tap outside cancels. */

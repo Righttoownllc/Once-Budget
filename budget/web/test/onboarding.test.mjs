@@ -184,7 +184,7 @@ test('Cloudflare screens: the three answers, and every sign-in uses the existing
   assert.match(s, /Settings<\/span><b aria-hidden="true">›<\/b><span>Sync &amp; server<\/span><b aria-hidden="true">›<\/b><span>Away address/);
   // signInWith is ServerCard's: browser → server.browserLogin, here → server.login.
   const c = src('connect.js');
-  assert.match(c, /export const signInWith = how => \(how === 'browser' \? browserSignIn\(\) : signIn\(\)\)\.catch/);
+  assert.match(c, /try \{ p = Promise\.resolve\(how === 'browser' \? browserSignIn\(\) : signIn\(\)\); \} catch/);   // one at a time: signin-single-flight.test.mjs
   assert.match(c, /export const browserSignIn = \(\) => callNative\('server\.browserLogin'\);/);
 });
 

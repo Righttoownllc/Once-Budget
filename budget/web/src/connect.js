@@ -26,8 +26,40 @@ export const signIn = () => callNative('server.login');
 export const browserSignIn = () => callNative('server.browserLogin');
 
 // ---- shared by Settings › Sync & server (ServerCard) and the first-run screens (Onboarding.jsx) ----
-/** Cloudflare sign-in, 'browser' (the phone's browser, works with Google) or 'app' (in-app page): never rejects, {ok, email?, message?}. */
-export const signInWith = how => (how === 'browser' ? browserSignIn() : signIn()).catch(e => ({ ok: false, message: e.message }));
+/**
+ * One Cloudflare sign-in at a time, for the whole app: the "sign in again" banner (reSignIn), Settings ›
+ * Sync & server and the first run (signInWith) share it. The browser one can stay out for minutes (the
+ * shell waits for the phone's browser, up to 10); a second one would open a second tab and make a second
+ * key. It lives here, not in a screen, so a screen that is drawn again still knows one is out; it is
+ * always cleared when the call settles (or throws).
+ *   how: 'browser' | 'app' | null (not known yet);  phase: 'waiting' (the sign-in itself) | 'checking'
+ *   (signed in; the banner's check and sync).
+ */
+let flight = null;
+const flightSubs = new Set();
+const flightChanged = () => flightSubs.forEach(fn => { try { fn(); } catch {} });
+const land = f => { if (flight === f) { flight = null; flightChanged(); } };
+/** The sign-in that is out now: { how, phase }, or null. */
+export const signInPending = () => (flight ? { how: flight.how, phase: flight.phase } : null);
+/** Told whenever signInPending() changes. Returns the unsubscribe. */
+export const onSignInPending = fn => { flightSubs.add(fn); return () => flightSubs.delete(fn); };
+/** The shell's sign-in for flight f: never rejects, {ok, email?, message?}. */
+function nativeSignIn(f, how) {
+  f.how = how; flightChanged();
+  let p;
+  try { p = Promise.resolve(how === 'browser' ? browserSignIn() : signIn()); } catch (e) { p = Promise.reject(e); }
+  return (f.native = p.catch(e => ({ ok: false, message: e?.message })));
+}
+/**
+ * Cloudflare sign-in, 'browser' (the phone's browser, works with Google) or 'app' (in-app page): never rejects, {ok, email?, message?}.
+ * While one is out no second one starts: the caller gets the answer of the one that is out (screens
+ * check signInPending() first and ignore the tap).
+ */
+export const signInWith = how => {
+  if (flight) return flight.native || Promise.resolve({ ok: false });
+  const f = flight = { how, phase: 'waiting', native: null };
+  return nativeSignIn(f, how).finally(() => land(f));
+};
 /** server.test's answer: at least one address let this phone in. */
 export const reachable = t => !!t && ['home', 'away'].some(k => t[k]?.status === 200);
 /** One address of server.test's answer, as Settings shows it ("OK · v1.73.6", "Needs sign-in", "Refused", …). */
@@ -94,22 +126,44 @@ export async function takeServerBudget(id) {
   return { bound };
 }
 
-/** Sign in again the way the user did last time (banner when the session expired). */
-export async function reSignIn() {
-  const s = await serverSettings();
-  const r = await signInWith(s.loginMethod === 'browser' ? 'browser' : 'app');
-  if (!r.ok && r.message) await tell(r.message, { title: 'Sign in' });
-  if (!r.ok) return false;
-  // Signed in, but is the server actually letting us in now? If it still refuses, say why instead of
-  // bouncing back to the same banner.
-  const t = await testServer().catch(() => null);
-  const ok = reachable(t);
-  if (!ok) {
-    await tell(t?.away?.needsLogin ? 'Cloudflare still asks for a sign-in. Try "Sign in with browser" under Settings › Sync & server.'
-      : 'Signed in, but your server still refuses the connection. Open Settings › Sync & server and tap Save & test for details.');
+/**
+ * Sign in again the way the user did last time (banner when the session expired). Resolves true when
+ * signed in and the server lets this phone in. One at a time (see flight above): while a sign-in is out
+ * it starts nothing and resolves false. Pending from the tap until `after` (the sync that makes the
+ * banner go) has ended; a failure clears it before its message is shown.
+ *   onSignedIn(email): signed in and the server answers ('' when the shell gave no email).
+ */
+export async function reSignIn({ onSignedIn, after = sync } = {}) {
+  if (flight) return false;
+  const f = flight = { how: null, phase: 'waiting', native: null };
+  flightChanged();
+  try {
+    const s = await serverSettings();
+    const r = await nativeSignIn(f, s.loginMethod === 'browser' ? 'browser' : 'app');
+    if (!r.ok) {
+      land(f);
+      if (r.message) await tell(r.message, { title: 'Sign in' });
+      return false;
+    }
+    f.phase = 'checking'; flightChanged();
+    // Signed in, but is the server actually letting us in now? If it still refuses, say why instead of
+    // bouncing back to the same banner.
+    const t = await testServer().catch(() => null);
+    const ok = reachable(t);
+    if (!ok) {
+      land(f);
+      await tell(t?.away?.needsLogin ? 'Cloudflare still asks for a sign-in. Try "Sign in with browser" under Settings › Sync & server.'
+        : 'Signed in, but your server still refuses the connection. Open Settings › Sync & server and tap Save & test for details.');
+      return false;
+    }
+    try { onSignedIn?.(r.email || ''); } catch {}
+    try { await after(); } catch {}   // a sync that fails says so itself (the status dot, Settings); this was the sign-in
+    return true;
+  } catch (e) {
+    land(f);
+    if (e?.message) await tell(e.message, { title: 'Sign in' });
     return false;
-  }
-  return true;
+  } finally { land(f); }
 }
 const setMode = mode => callNative('mode.set', { mode });
 

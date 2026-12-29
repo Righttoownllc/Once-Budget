@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.75.15",
+    "date": "2026-12-29",
+    "changes": [
+      "Signing in to your server through the phone's browser: after the sign-in the browser now lands on a small page from your server that says to go back to Once Budget, with an Open Once Budget button. It used to land on the web version of the budget, which the browser could show from an old saved copy, so it looked as if the sign-in had not happened. Needs this server version and the new Android app",
+      "The Sign in again banner now shows that it is waiting for the sign-in in your browser, ignores further taps while it waits, and confirms with Signed in as and your address when it is done",
+      "Settings, Sync & server: the sign-in buttons are disabled while a sign-in is already waiting, so two can no longer run at once"
+    ]
+  },
+  {
     "version": "1.75.14",
     "date": "2026-12-29",
     "changes": [

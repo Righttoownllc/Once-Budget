@@ -322,6 +322,19 @@ export function pairOpenPage(u, a, code) {
 <p class="muted" style="margin:0;text-align:center">Works once, for 10 minutes.</p></div>`);
 }
 
+/**
+ * Where the phone's browser lands after a Cloudflare sign-in the Android app started
+ * (GET /api/app/signed-in): the same words for everyone, nothing from the request. The link hands
+ * back to the app; the page works without any script.
+ */
+export function signedInPage() {
+  return page('Back to the app', `<div class="card">
+<h1 style="margin:0;font-size:20px">Go back to Once Budget</h1>
+<p style="margin:0">If you just signed in from the Once Budget app, go back to it to finish.</p>
+<a class="btn" href="budget://signed-in">Open Once Budget</a>
+<p class="muted" style="margin:0">If nothing happens, switch back to the app yourself. You can close this tab.</p></div>`);
+}
+
 /** Signing out from a link another website could have sent: ask first (the button posts). */
 export function logoutPage() {
   return page('Sign out', `<form class="card" method="post" action="/logout">
