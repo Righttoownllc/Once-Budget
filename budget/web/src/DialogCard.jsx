@@ -14,8 +14,10 @@ export function DialogCard({ d, done }) {
     <div class="scrim center">
       <div class="dialog" role="alertdialog" aria-modal="true" aria-label={d.title || 'Once Budget'}>
         {d.title && <b class="dtitle">{moneyText(d.title)}</b>}
-        <div class="dmsg">{moneyText(d.message)}</div>
-        <div class="row dbtns">
+        <div class="dmsg">{moneyText(d.message)}{d.note && <span class="sm">{moneyText(d.note)}</span>}</div>
+        <div class={'row dbtns' + (d.alt ? ' stack' : '')}>
+          {/* alt: a third answer (ask() resolves 'alt'), a quiet link before Cancel */}
+          {d.alt && <button class="link dalt" onClick={() => done('alt')}>{moneyText(d.alt)}</button>}
           {/* safe: Cancel is the default (focused) answer, for confirmations that mustn't be waved through */}
           {d.cancel && <button class="ghost" ref={cancelRef} onClick={() => done(false)}>{d.cancel}</button>}
           <button class={'primary' + (d.danger ? ' danger' : '')} ref={okRef} onClick={() => done(true)}>{d.ok}</button>

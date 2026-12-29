@@ -1,8 +1,9 @@
 import { useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { useModal, useUI } from '../main.jsx';
-import { today, addDays } from '../budget.js';
-import { uuid } from '../store.js';
+import { today, addDays, fmt, monthLabel } from '../budget.js';
+import { uuid, setPref } from '../store.js';
+import { payFunding, payDatesText, shareWord, SPLIT_KEY, AHEAD_KEY } from '../payfund.js';
 import { FREQS, WEEKEND, paySchedules, savePaySchedules, payDates, describe, payShort } from '../paydays.js';
 import { Help } from './Info.jsx';
 import { Select } from './Pick.jsx';
@@ -30,12 +31,39 @@ export function PayCard({ data }) {
           </button>
         );
       })}
+      {list.length > 0 && <SplitSwitch data={data} t0={t0} />}
       {editing && <PaySheet data={data} s={editing} many={list.length > (editing.id ? 1 : 0)} onClose={() => setEditing(null)} />}
     </div>
   );
 }
 
-function PaySheet({ data, s, many, onClose }) {
+/**
+ * "A share each paycheck" (payfund.js): the switch, and under it what it does this month, with the month's
+ * paydays counted out. Off is the default; turning it on or off changes no money, only what targets ask for.
+ */
+function SplitSwitch({ data, t0 }) {
+  const ui = useUI();
+  const month = t0.slice(0, 7), mon = monthLabel(month).split(' ')[0];
+  const p = payFunding(data, month, t0);
+  const set = async on => {
+    await setPref(SPLIT_KEY, on ? '1' : '0');
+    if (on && data.prefs?.[AHEAD_KEY] === '1') await setPref(AHEAD_KEY, '0');
+    ui.toast(on ? 'Monthly targets now ask for a share each paycheck' : 'Targets now ask for the whole month at once');
+  };
+  const days = payDatesText(p.paydays);
+  return (
+    <>
+      <label class="toggle paysplit"><input type="checkbox" checked={p.switchOn} onChange={e => set(e.target.checked)} /><span><b>Spread monthly targets across my paychecks</b></span></label>
+      <span class="head paysplitnote">{!p.switchOn
+        ? <>Off: every target asks for its whole month at once. The Budget tab shows one "Below target" list (<span class="money">{fmt(p.monthNeed)}</span> needed).</>
+        : p.n >= 2 ? <>{mon} has {p.n} paydays ({days}), so each monthly target is asked for in {p.n} equal shares ({shareWord(p.n)} each), one for each payday.{p.early && ' The first share is asked for now, ahead of the first payday, so the month starts funded.'} Categories with a scheduled bill are not spread: they ask for the bill in full by its date. Save-by-date goals are not spread either.{p.schedules > 1 && ' Every payday counts the same, whichever paycheck it is, because Once Budget knows payday dates but not amounts. Two paychecks on one day count as one payday.'}</>
+        : p.n === 1 ? <>{mon} has 1 payday ({days}), so this month every target asks for its whole month at once.</>
+        : <>{mon} has no payday, so this month every target asks for its whole month at once.</>}</span>
+    </>
+  );
+}
+
+export function PaySheet({ data, s, many, onClose }) {
   useModal(onClose);
   const ui = useUI();
   const t0 = today();

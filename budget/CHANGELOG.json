@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.75.14",
+    "date": "2026-12-29",
+    "changes": [
+      "Budget tab: a fourth tile, Before payday, shows how much your scheduled bills still need before your next payday. Tap it for the list, with a Fund button on each row and Fund all. Example: Electric $95.00 due Jan 12 with $50.00 set aside and payday on Jan 15 shows $45.00. It needs a pay schedule (the Payday card on Forecast) and only checks scheduled bills that are in a budget category; bills that aren't are named under the list",
+      "New switch on the Payday card, off by default: Spread monthly targets across my paychecks. With it on, a monthly target with no scheduled bill asks for an equal share each payday instead of the whole month at once. Example: Groceries $600.00 with two paydays in the month asks for $300.00 from each. Categories with a scheduled bill are not split: their bills are asked for in full before they are due",
+      "With the switch on, the Needs view splits into what this paycheck has to cover and what can wait for later paychecks, with a line showing how the two add up to Below target, and Fill this check assigns only this paycheck's part (the whole month stays one tap away)",
+      "Once every target for the month is funded before the next paycheck arrives, a You're ahead card offers to go back to funding whole months at a time",
+      "Tapping a Fund, Fill or + button twice in a row can no longer assign the money twice",
+      "With the switch off, the Budget tab works as before apart from the new tile"
+    ]
+  },
+  {
     "version": "1.75.13",
     "date": "2026-12-29",
     "changes": [

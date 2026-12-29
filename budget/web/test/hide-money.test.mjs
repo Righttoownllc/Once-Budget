@@ -27,7 +27,7 @@ const SKIP = new Set(['onboarding.js', 'views/Onboarding.jsx']);
 const FORMATTERS = { 'views/Grid.jsx': ['whole'], 'store.js': ['money'] };
 // Calls whose text is drawn by a host that runs it through moneyText(): toasts (main.jsx), ask()/tell()
 // (DialogCard.jsx), and undo-history labels (beginBatch; shown in the menu, the bottom bar, History).
-const HOSTED = new Set(['toast', 'showToast', 'ask', 'tell', 'beginBatch', 'confirmUndo', 'undoToast', 'coverFrom', 'coverFromMany', 'takeMany', 'coverToast']);
+const HOSTED = new Set(['toast', 'showToast', 'ask', 'tell', 'beginBatch', 'confirmUndo', 'undoToast', 'coverFrom', 'coverFromMany', 'takeMany', 'coverToast', 'fundPayday', 'fundRun']);
 // Local functions and components that draw what they're given in .money or through moneyText().
 const LOCAL = { 'views/Cover.jsx': ['head'] };   // head(title): <b class="ttl">{moneyText(title)}</b>
 const PROPS = {
@@ -41,6 +41,7 @@ const ALLOW = {
   'main.jsx': { CatPill: 'its odometer digits (a, b) are drawn in <span class="roll money">' },
   'captures.js': { captureSummary: 'the tap-to-pay banner: main.jsx draws it through moneyText()' },
   'features.js': { refillWords: "taken-back money a Fund amount refills first: Accounts' Payments to fund line draws it through moneyText()", refillPartWords: "taken-back money a Fund amount puts back, and how much of it is in the cards' figures: the Fund sheet's note (fundNote) draws it through moneyText()", payoffOwnWords: "the payoff category's own shortfall a Fund amount fills first: the Fund sheet's note (fundNote) draws it through moneyText()", payoffRepayLine: 'what a take-back repays of a borrow from a later month: the Take back and Move sheets draw it through moneyText()', takeBackWhere: 'where a take-back went: part of a toast (Take back, Move…) and of the take-back\'s undo-history label (beginBatch)', payoffShiftLine: "what funding or taking back does to each card's Ready to pay: the Fund sheet (note) and the Take back sheet draw it through moneyText()", rollLabel: 'the month-end roll\'s undo-history label (beginBatch; Review draws it through moneyText())', rollWhenPhrase: 'when card debt moves to the payoff category: the Cover sheet and Money check draw it through moneyText()', rollLeftover: "the category sheet's left-over note: LeftoverNote draws lead, when and tail through moneyText()" },
+  'payfund.js': { listed: 'the names and amounts in payFundLists (below)', payFundLists: "what Fund all funds and leaves: part of payFundToast and payFundNote", payFundToast: 'a toast', payFundNote: "the Before payday list's line when Ready to assign is short: drawn through moneyText()", payWaitsText: "the Before payday list's \"Not listed\" note: drawn through moneyText()" },
   'fun.js': { msg: 'celebration messages: watchMilestones() shows them as toasts' },
   'store.js': { labelFor: 'undo-history labels (see HOSTED)' },
   'views/Accounts.jsx': { msg: "NewAccount's onDone(msg): a toast" },
@@ -50,6 +51,9 @@ const ALLOW = {
     short: 'part of an ask() message',
     extra: 'category row details: drawn through moneyText(extra)',
     what: 'a Row sub (see PROPS)',
+    why: 'part of an ask() message (Fill this check)',
+    neg: 'part of an ask() message (Fill this check): what a negative Assigned adds to a row',
+    note: "ask()'s smaller line: DialogCard draws it through moneyText()",
   },
   'views/Cover.jsx': { doneToast: 'a toast ("Funded $35.00 into Card payoff from …")', eff: 'drawn through moneyText(eff)', itemSub: 'a CoverRow sub (see PROPS)', stay: 'the one-part line: drawn through moneyText(onlyLine())', rollsOutLine: 'the left-out card debt line: drawn through moneyText(rollsOutLine())' },
   'views/Fun.jsx': { goalMsg: 'a toast, and the chip title through moneyMask()' },

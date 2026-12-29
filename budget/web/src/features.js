@@ -605,6 +605,7 @@ export const PREF_IDS = [
   { id: 'debt:extra' }, { id: 'debt:strategy' }, { id: 'debt:rollover' },
   { id: 'setup:done' }, { id: 'closed_through' }, { id: 'rolled_through' }, { id: 'roll_card_overspending' },
   { id: 'roll_fund_by_plan' }, { id: 'pay:schedule' }, { id: 'badges:init' },
+  { id: 'pay:split' }, { id: 'pay:ahead' },   // a share each paycheck (payfund.js): the switch, and its "You're ahead" offer answered
   { id: 'cards:seeded' },   // learned cards: the first-run pass from account names is done (captures.js)
   // Prefixes (after the fixed keys: 'debt:extra' and the like are matched above).
   { prefix: 'debt:', key: 'id' },               // a card or loan's rate and minimum

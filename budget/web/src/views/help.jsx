@@ -28,6 +28,24 @@ export const HELP = {
     <p>Money you funded and then spent still counts as funded, so a category isn't listed again just because you used it. Your card payoff category is never listed: it's paid down, not filled.</p>
   </> },
 
+  beforepayday: { title: 'Before payday', body: <>
+    <p>Scheduled bills that are due <b>from today through your next payday</b> and whose category does not hold enough for them yet. A bill due on payday itself counts, because the pay may arrive after the bill goes out. On a payday, that day's paycheck counts as arrived, so the list runs through the payday after it.</p>
+    <p>Each line shows the bills, what the category has set aside, and what is missing. If a category has two bills before payday, they are added up.</p>
+    <p><b>A bill you already paid</b> stops being counted when its scheduled entry moves on: when the entry is posted, when you enter the payment and confirm it is that bill, or when you skip the entry. If you entered the payment yourself and the bill still shows here, skip its scheduled entry or move its next date (Scheduled). Posting it instead would enter the payment a second time.</p>
+    <p><b>Fund</b> moves the missing amount from Ready to assign. <b>Fund all</b> does every line at once, earliest bill first, and never takes Ready to assign below $0: if there is not enough, it says exactly what it funds and what it leaves. One Undo takes it all back.</p>
+    <p>Only scheduled bills in a budget category are checked, and a scheduled loan payment paid from a category is one of them. A bill that isn't in a budget category is not checked (the list says so when one is due; Forecast shows whether its account can pay it). Card payments and other scheduled transfers without a category are not listed (see Payments to fund on the Accounts tab), your card payoff category is never listed, and income is ignored. With <b>Spread monthly targets across my paychecks</b> on, what your targets ask for from this paycheck is listed here too.</p>
+    <p>It needs your pay schedule (Forecast › Payday) and shows on this month's page only.</p>
+  </> },
+
+  paysplit: { title: 'A share each paycheck', body: <>
+    <p>With <b>Spread monthly targets across my paychecks</b> on (Forecast › Payday), a monthly target asks for one share per payday instead of the whole month at once.</p>
+    <p><b>How the month is divided:</b> into one share for each payday that falls in it, counting every paycheck you entered. Two paydays: share 1 of 2 and share 2 of 2, half each. Three: a third each. Cents that do not divide go on the earliest shares ($400.00 over three paydays is $133.34, $133.33, $133.33). Every payday counts the same, because Once Budget knows payday dates but not amounts. A month with one payday, or none, asks for the whole month.</p>
+    <p><b>Which share is asked for:</b> from a payday on, the shares of every payday of the month so far. Before the month's first payday, share 1 is already asked for, ahead of that payday, so the month starts funded; on that payday nothing new is asked.</p>
+    <p><b>Bills are not split.</b> A category with a scheduled bill needs the bill in full by its date: it is listed under this paycheck when the bill is due on or before your next payday, and can wait otherwise. Save-by-date goals are not split either (they are already spread by month), and neither is your card payoff category.</p>
+    <p><b>From this paycheck</b> is what to fund now. What can wait is listed under it. Each amount in the first list is exactly what its button assigns, the row is then done, and the second list stays as it is. The two lists add up to the whole month's Below target total, plus whatever that total does not count: a bill that needs more than its category's target still asks for (or that has no target), and the extra a category needs while its Assigned is below $0.00. The last line under the lists shows that sum with the names. <b>Fill this check</b> funds only the first list; <b>Whole month instead</b> is inside its dialog.</p>
+    <p>Nothing in your budget changes when you turn this on or off: only what the targets ask for. It applies to this month's page; other months show whole-month needs.</p>
+  </> },
+
   overplan: { title: 'Over plan', body: <>
     <p>Categories where you've <b>spent more than the monthly target</b> this month, even if you've already covered it.</p>
     <p>It's a nudge to check whether the plan is right: a subscription that went up, or groceries that cost more than they used to. Categories without a target aren't checked.</p>
@@ -94,6 +112,7 @@ export const HELP = {
   payday: { title: 'Payday', body: <>
     <p>Tell Once Budget <b>when</b> you get paid: weekly, every 2 weeks, twice a month or monthly, and one payday to count from. No amount is needed, because paychecks change.</p>
     <p>The forecast then checks that each account lasts <b>until your next payday</b>, and marks paydays on the list and the calendar.</p>
+    <p>The Budget tab's <b>Before payday</b> tile uses it to list scheduled bills in a budget category that still need money before your next payday. <b>Spread monthly targets across my paychecks</b> makes each monthly target ask for one share per payday instead of the whole month at once; categories with a scheduled bill are never split. It is off until you turn it on.</p>
     <p>A payday on a weekend usually arrives the <b>Friday before</b>; pick what your bank does. Holidays aren't moved, so allow a day around them.</p>
     <p>Two people paid on different schedules? Add another paycheck. A scheduled paycheck with an amount still counts in the balances.</p>
   </> },
