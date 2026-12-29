@@ -12,6 +12,8 @@ const { Accounts, AccountDetail } = Views;
 const card = cls => maybe(n => n.localName === 'div' && hasCls(n, cls));
 const CATS = /Groceries|Fuel|Misc|Earlier purchases|this month's purchases|already paid for/;
 const NEUTRAL = "What's left after the take-back";
+// The Ready to pay card's line after a take-back (take-back by purchase date), after its amount.
+export const BACKSAYS = " was taken back to Ready to assign and isn't refilled yet. It's one amount for all your cards: it comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money.";
 const SENT = /^Funding it takes (\$[\d,.]+\d): (?:Card payoff is (\$[\d,.]+\d) overspent apart from its card debt, and that's filled first)?(?:(?:, as is )?(\$[\d,.]+\d) you took back to Ready to assign(?: is refilled first)?)?(?:(?:, then |Card payoff pays )(other cards' minimums|the cards ahead of it in your card order|the cards in your debt plan|other cards)(?: first)?)?\.$/;
 const AMT = /\$\s?\d|\d[.,]\d\d/;
 const FNOTE = /^For (.+?)'s minimum payments?\.(?: (.+?) is (\$[\d,]+\.\d\d) overspent apart from its card debt, and that's filled first\.)?(?: (\$[\d,]+\.\d\d) of the amount puts back money you took back to Ready to assign(?:: it is part of the cards?'s? figures? that follows?, not on top of (?:it|them)|: \$[\d,]+\.\d\d of it is in the cards?'s? figures? that follows?, the rest shows on no card| and shows on no card)\.)?(?: (.*))?$/;
@@ -223,12 +225,14 @@ export async function checkBudget(d, info, say) {
     if (noteEl) {
       inc('D: Ready to pay cards with the take-back line');
       const v = cents(text(noteEl).split(' was taken back')[0]);
+      if (text(noteEl) !== B.fmt(backAll) + BACKSAYS) say('D: BAD the take-back line does not read as expected', text(noteEl).slice(0, 200));
       if (v !== backAll) say('D: BAD the line\'s amount is not the cards\' taken-back total', `${v} vs ${backAll}`);
       if (v !== tb0) note('D: the line\'s amount differs from all that is taken back and not refilled (payoffHeld)', `seed ${info.seed}: line ${v}, taken back ${tb0}`);
       if (maxSaid > v) note('D: a row says more taken-back money is refilled than the Ready to pay line says was taken back', `seed ${info.seed}: row ${maxSaid}, line ${v}`);
       if ((text(rtp).match(/was taken back to Ready to assign and isn't refilled yet/g) || []).length !== 1) say('D: BAD the line is not there exactly once', '');
     } else if (tb0 > 0) note('D: money is taken back (payoffHeld) and Ready to pay shows no line (no card carries it)', `seed ${info.seed}: ${tb0}`);
     let hidden = shownHidden(rtp);
+    const kept = {};   // cards that gave up none of the take-back while another did: their rows (categories named)
     const n = all(rtp).filter(x => hasCls(x, 'rtprow')).length;
     for (let i = 0; i < n; i++) {
       const row = () => all(card('rtpcard')).filter(x => hasCls(x, 'rtprow'))[i];
@@ -247,7 +251,30 @@ export async function checkBudget(d, info, say) {
         inc('D: cards with taken-back money on them, opened');
         if (neutral !== 1) say('D: BAD no single neutral row on a card with taken-back money', `${name}: ${list.join(' | ')}`);
         if (CATS.test(list.join(' | '))) say('D: BAD a category is named on a card with taken-back money', `${name}: ${list.join(' | ')}`);
-      } else { if (neutral) say('D: BAD neutral row on a card with nothing taken back', `${name}: ${list.join(' | ')}`); if (backAll > 0) inc('D: cards with none of it beside a card that has (categories named as before)'); }
+      } else { if (neutral) say('D: BAD neutral row on a card with nothing taken back', `${name}: ${list.join(' | ')}`); if (backAll > 0) { inc('D: cards with none of it beside a card that has (categories named as before)'); kept[acct.id] = list.join(' | '); } }
+    }
+    // A card that gave up none of the take-back names its categories: true when all its money is there, that is, when
+    // its Ready to pay and its rows are what they are with every taken-back dollar put back.
+    if (Object.keys(kept).length) {
+      const dr = fundWith(F, d, tb0), cr = B.coverageAll(dr, M);
+      if (B.payoffHeld(dr, M).takenBack > 0) inc('D: (info) funding the taken-back amount does not refill all of it: category rows not compared');
+      else {
+        await show(Accounts, dr);
+        const m2 = all(card('rtpcard') || root).filter(x => hasCls(x, 'rtprow')).length, rowsNow = {};
+        for (let i = 0; i < m2; i++) {
+          const row = () => all(card('rtpcard')).filter(x => hasCls(x, 'rtprow'))[i];
+          const b = () => all(row()).find(x => x.localName === 'button' && hasCls(x, 'linkish'));
+          if (b().attributes['aria-expanded'] !== 'true') await tap(b());
+          const name = text(b()).replace(/ [▴▾].*$/, ''), acct = d.accounts.find(a => a.name === name), src = all(row().parentNode).find(x => hasCls(x, 'readysrc'));
+          if (src) rowsNow[acct.id] = all(src).filter(x => hasCls(x, 'amtrow')).map(r => r.childNodes.map(text).join(' ')).join(' | ');
+        }
+        for (const id of Object.keys(kept)) {
+          if (cr[id].ready !== c0[id].ready) say('D: BAD a card that gave up none of the take-back shows another amount once it is all put back', `${id}: ${c0[id].ready} -> ${cr[id].ready}`);
+          else if (rowsNow[id] !== kept[id]) say('D: BAD a card that gave up none of the take-back names other category rows than with all of it put back', `${id}: "${kept[id]}" | refilled "${rowsNow[id]}"`);
+          else inc('D: cards that gave up none: amount and category rows are those with all the taken-back money put back');
+        }
+        await show(Accounts, d);
+      }
     }
     if (AMT.test(hidden)) say('D: BAD an amount of Ready to pay is outside a .money element (Hide balances)', hidden.match(/.{0,30}\$\s?\d.{0,20}/)?.[0] || '');
   } else if (anyReady) say('D: BAD no Ready to pay card although a card has money ready', '');

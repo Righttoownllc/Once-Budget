@@ -5,12 +5,12 @@ import { put, remove, restore, haptic, beginBatch, endBatch, canChangeAll } from
 import { tell, ask } from '../dialog.js';
 import { Roll } from './Roll.jsx';
 import { Empty } from './Empty.jsx';
-import { pop } from '../fun.js';
 import { reconcileAge, getDefaultAccount, setDefaultAccount, LOAN_KINDS, loanKind, inNetWorth, reconcileAdjustment, paymentsToFund, fundNote, refillWords, goTile, isClosedMonth, payoffDebtLines, payoffTakeable, payoffShift, payoffBorrowed } from '../features.js';
 import { TakeBackSheet } from './TakeBack.jsx';
 import { CoverSheet } from './Cover.jsx';
 import { catIcon } from '../icons.jsx';
 import { SearchResults } from './Search.jsx';
+import { ClearBubble } from './ClearBubble.jsx';
 import { CsvImport } from './CsvImport.jsx';
 import { Help } from './Info.jsx';
 import { useAuthors } from '../authors.js';
@@ -242,13 +242,15 @@ function ReadyToPay({ data, cards }) {
   const offered = reached.length > 0, only = reached.length === 1 ? reached[0].a.id : null;
   const words = T.borrowed ? 'Take back…' : 'Take back to Ready to assign…';
   // Taken back and not refilled, over every card (coverageAll's `back`): said once for the card, since it's
-  // one amount shared out over the cards, not a part of any one card's purchases.
+  // one amount for all the cards. It comes off by purchase date (coverageAll: the oldest purchases that still
+  // have money set aside give it up first, over all cards, and a card's payments count against its newest
+  // ones for this), which is what the line says.
   const backAll = Object.values(coverageAll(data, month)).reduce((s, c) => s + (c.back || 0), 0);
   return (
     <div class="card rtpcard" style="background:var(--pos-bg)" tabIndex={-1} ref={box}>
       <div class="row between rtphead"><span class="eyebrow" style="color:var(--pos-ink)">Ready to pay <Help k="readytopay" /></span><b class="money pos">{fmt(total)}</b></div>
       {closed && offered && <span class="head rtpclosed">🔒 <b>{monthLabel(month)} is closed.</b> Assignments are locked, so money isn't taken back. Reopen under Settings › Budget rules if you need to change it.</span>}
-      {backAll > 0 && <span class="head rtpback"><span class="money">{fmt(backAll)}</span> was taken back to Ready to assign and isn't refilled yet. It's one amount for all your cards, so what's left can show on a different card from the one the purchases were on.</span>}
+      {backAll > 0 && <span class="head rtpback"><span class="money">{fmt(backAll)}</span> was taken back to Ready to assign and isn't refilled yet. It's one amount for all your cards: it comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money.</span>}
       {items.map(({ a, c }) => (
         <div class="col" key={a.id} style="gap:4px">
           <div class="row between rtprow">
@@ -461,9 +463,7 @@ export function AccountDetail({ data, id }) {
               <div class={'txrow ' + (t.cleared === 2 ? 'rec ' : '') + (sel && sel.has(t.id) ? 'sel' : '')}>
                 {sel
                   ? <input type="checkbox" class="selbox" checked={sel.has(t.id)} onChange={() => toggleSel(t.id)} aria-label="Select" />
-                  : t.cleared === 2
-                    ? <span class="clr c2" title="Reconciled">R</span>
-                    : <button class={'clr ' + (t.cleared === 1 ? 'c1' : '')} aria-label={t.cleared ? 'Cleared, tap to unclear' : 'Tap to mark cleared'} onClick={e => { if (!t.cleared && tipWaiting(t)) return setTipAsk(t); if (!t.cleared) pop(e.currentTarget); put('transactions', { ...t, cleared: t.cleared ? 0 : 1 }); }}>{t.cleared ? '✓' : ''}</button>}
+                  : <ClearBubble t={t} onTip={setTipAsk} />}
                 <div class="main" onClick={() => sel ? toggleSel(t.id) : ui.open({ tx: t })}>
                   <div class="p">{other ? `${t.amount < 0 ? (liability ? 'Payment to' : 'Transfer to') : 'Payment from'} ${acctName[other.account_id] || '?'}` : t.payee || '(no payee)'}{t.split_id ? <span class="pill" style="margin-left:6px">split</span> : null}</div>
                   <div class="s">{sort !== 'date' ? `${dayLabel(t.date)} · ` : ''}{other ? (t.category_id ? `${catName[t.category_id]} · loan payment` : other.category_id ? `Loan payment · from ${catName[other.category_id]}` : 'Transfer · no budget effect') : t.category_id ? catName[t.category_id] || 'Uncategorized' : t.amount > 0 ? 'Ready to assign' : 'Uncategorized'}{t.memo ? ` · ${t.memo}` : ''}</div>
@@ -603,9 +603,11 @@ function CoverageCard({ acct, data, onPay }) {
  * Where a card's Ready to pay comes from: money assigned to the payoff category (by debt plan order or
  * your own), this month's purchases on the card that their categories covered, and the rest
  * (earlier purchases, already paid for out of their categories).
- * After a take-back that isn't refilled (the card's coverage has `back`): the take-back is one amount for
- * all cards, shared out over them by coverageAll, so what's left on this card isn't any one category's
- * money (it can be what another card's purchase was paid with). It's then one row with no category named.
+ * After a take-back that isn't refilled, on a card that gave some of it up (the card's coverage has
+ * `back`): the take-back is one amount for all cards, and coverageAll takes it off the oldest purchases
+ * that still have money set aside, so what's left on this card is the money of its newest purchases, whenever they were
+ * made and whatever their categories (the rows below go by this month's spending, which isn't that). It's
+ * then one row with no category named. A card that gave none up keeps its rows: all its money is there.
  */
 function ReadySources({ acct, data, c, payoff }) {
   const month = ym();

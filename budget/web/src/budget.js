@@ -175,6 +175,9 @@ function computeMonthView({ accounts, groups, categories, months, txs, prefs }, 
 
 // --- card debt held in the payoff category -------------------------------------
 const heldMemo = new WeakMap(), walkMemo = new WeakMap();
+// Per payoffHeld result with something taken back: the data and month it is of (takenBackByDate walks
+// them once more, its own way).
+const openMemo = new WeakMap();
 /**
  * Per on-budget credit card, through `month`: what went into the payoff category from it (purchases
  * categorized there, such as starting balances, plus its share of overspending rolled there) and how
@@ -211,6 +214,18 @@ const heldMemo = new WeakMap(), walkMemo = new WeakMap();
  * feeds any number here). Cached per data and month; read-only.
  * Without a payoff category there's no held debt and nothing set aside: the walk still says what each
  * card owes in category purchases.
+ * `sh` (takenBackByDate only, so only while something is taken back and only when coverageAll asks): the
+ * same walk once more, keeping a second count beside it that changes nothing above, and returning that
+ * instead: per card, which of its purchases still have money set aside FOR PLACING THE TAKE-BACK, and how
+ * much. The second count holds only money a category paid for (never a purchase with no category, nor
+ * the part of an overspent category's purchases that `sh.over` says went unpaid on the card), and there a
+ * payment counts against the card's NEWEST purchases first, among those dated on or before it, where the
+ * walk pays the oldest. Each step takes off it exactly what that step took off the card's paid-for unpaid
+ * purchases in all (what the walk paid of purchases with a category or a transfer, less what of that was
+ * an overspent category's unpaid part: a payment of those leaves the card's paid-for money alone, as it
+ * does in coverageAll). So a card's total is the same as coverageAll's and only its dates differ. It goes
+ * on through the card's transactions dated after `month` (purchases are added, payments come off the
+ * newest dated on or before them), so every month's page places the take-back alike.
  */
 export function payoffHeld(data, month) {
   const memo = dataMemo(heldMemo, [data.txs, data.months || NONE, data.accounts, data.prefs]);
@@ -218,22 +233,28 @@ export function payoffHeld(data, month) {
   if (!h) memo.set(month, h = computePayoffHeld(data, month));
   return h;
 }
-function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month) {
+function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month, sh = null) {
   const payoff = prefs?.payoff_category_id || null;
   const out = { byCard: {}, paidDown: 0, takenBack: 0 };
   // Per card: P, its purchases as pieces [{ cat, u (no category), left (category debt unpaid), h (held
   // debt unpaid), cap (what no roll has taken yet) }]; l, k: the first piece with left / h; credit (paid
   // beyond $0); put; held, owing, uncat: sums of h, left, and left of pieces with no category.
+  // With `sh`, each piece also has s (money set aside for it and not used, when payments count against the
+  // newest first) and o (the part its overspent category did not pay for, as far as still unpaid); the card
+  // has S, the pieces that may still have s, oldest first, and oc, per overspent category on it { o: the
+  // sum of its pieces' o, by: its pieces' left (as byCat below), rel: what of the unpaid part a payment has
+  // paid (the category's next purchases on the card take it up, as coverageAll counts the smaller of the
+  // unpaid part and what is left unpaid), q, qi: its pieces with o, oldest first }.
   const cards = new Map();
-  for (const a of accounts) if (a.type === 'credit' && a.on_budget) cards.set(a.id, { P: [], l: 0, k: 0, credit: 0, put: 0, held: 0, owing: 0, uncat: 0, later: 0, laterUncat: 0 });
-  if (!cards.size) return out;
+  for (const a of accounts) if (a.type === 'credit' && a.on_budget) cards.set(a.id, { P: [], l: 0, k: 0, credit: 0, put: 0, held: 0, owing: 0, uncat: 0, later: 0, laterUncat: 0, S: sh ? [] : NONE, oc: null });
+  if (!cards.size) return sh ? new Map() : out;
   // Rolled overspending lands on each card at the end of its month: each card's share as the roll
   // recorded it ('rolledby:M'), or worked out from history for a roll with no record (rollSplits).
-  const rollsIn = {}, fundIn = {};
+  const rollsIn = {}, fundIn = {}, shKey = [];
   if (payoff) {
     const backOn = {};   // negative rolled amounts: the part on budget cards, per month
     for (const [m, byCat] of Object.entries(rollSplits({ accounts, txs, prefs, months }, month))) for (const [cat, split] of Object.entries(byCat)) {
-      for (const [id, x] of Object.entries(split)) if (cards.has(id) && Number.isFinite(x) && x) { (rollsIn[m] ||= []).push([cards.get(id), cat, x]); if (x < 0) backOn[m] = (backOn[m] || 0) + x; }
+      for (const [id, x] of Object.entries(split)) if (cards.has(id) && Number.isFinite(x) && x) { (rollsIn[m] ||= []).push([cards.get(id), cat, x]); if (sh) shKey.push(m, id, cat, x); if (x < 0) backOn[m] = (backOn[m] || 0) + x; }
     }
     // Assigned in the payoff category = what you put in plus what was rolled there (a roll is recorded
     // as a negative assignment, so it's added back). A negative rolled amount (a merge or an old version
@@ -253,42 +274,111 @@ function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month) {
   const wm = dataMemo(walkMemo, [txs, accounts, prefs]);
   let w = wm.get(month);
   if (!w) {
-    w = { list: [], later: new Map() };
+    w = { list: [], later: new Map(), laterTx: new Map() };
     for (const t of txs) {
       if (!cards.has(t.account_id)) continue;
       if (t.date.slice(0, 7) <= month) w.list.push(t);
-      else if (t.amount < 0 && !(payoff && t.category_id === payoff && !t.transfer_id)) {
-        let l = w.later.get(t.account_id); if (!l) w.later.set(t.account_id, l = [0, 0]);
-        l[0] -= t.amount; if (!t.transfer_id && !t.category_id) l[1] -= t.amount;
+      else if (t.amount < 0) {
+        const filed = payoff && t.category_id === payoff && !t.transfer_id;   // not owing, not held yet: no sum here
+        if (!filed) { let l = w.later.get(t.account_id); if (!l) w.later.set(t.account_id, l = [0, 0]); l[0] -= t.amount; if (!t.transfer_id && !t.category_id) l[1] -= t.amount; }
       }
+      // laterTx: each card's transactions dated after `month`, by date (the `sh` walk goes on through them).
+      if (t.date.slice(0, 7) > month && t.amount) { let lt = w.laterTx.get(t.account_id); if (!lt) w.laterTx.set(t.account_id, lt = []); lt.push(t); }
     }
-    w.list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.created_at || 0) - (b.created_at || 0)));
+    const walkOrder = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.created_at || 0) - (b.created_at || 0));
+    w.list.sort(walkOrder);
+    for (const lt of w.laterTx.values()) lt.sort(walkOrder);
     wm.set(month, w);
   }
   const list = w.list;
+  // `sh`: un, what of each purchase its overspent category did not pay for. Per card and category, the amount
+  // the category's ledger leaves unpaid on the card (sh.over: { cid, amount, lp: the ledger's pieces on it }),
+  // counted on that month's purchases there, newest first; what's beyond them, on its newest ones.
+  // The second count depends on the cards' transactions, the rolls and sh.over, not on what is assigned to
+  // the payoff category: the last one is kept with the walk's list (w.sh), so a simulation on a changed
+  // assignment (Take back, as you type) doesn't walk again for it.
+  const un = new Map();
+  if (sh) {
+    for (const [id, arr] of sh.over) for (const x of arr) { shKey.push(id, x.cid, x.amount); for (const q of x.lp) shKey.push(q.month, q.amount); }
+    sh.key = shKey.join('|');
+    if (w.sh && w.sh.key === sh.key) return w.sh.open;
+    for (const [id, arr] of sh.over) { const c = cards.get(id); if (c) { c.oc = new Map(); for (const x of arr) c.oc.set(x.cid, { o: 0, by: 0, rel: 0, q: [], qi: 0, buys: [], amount: x.amount, lp: x.lp }); } }
+    for (const t of list) { if (t.amount >= 0 || t.transfer_id || !t.category_id) continue; const rec = cards.get(t.account_id).oc?.get(t.category_id); if (rec) rec.buys.push(t); }
+    for (const c of cards.values()) if (c.oc) for (const rec of c.oc.values()) {
+      const buys = rec.buys, lp = rec.lp;
+      buys.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : ((a.created_at || 0) - (b.created_at || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+      let over = rec.amount;
+      const take = (t, lim) => { const had = un.get(t) || 0, u = Math.min(over, lim, -safeCents(t.amount) - had); if (u > 0) { un.set(t, had + u); over -= u; return u; } return 0; };
+      for (let k = lp.length - 1; k >= 0 && over > 0; k--) for (let i = buys.length - 1, m = lp[k].amount; i >= 0 && m > 0 && over > 0; i--) if (buys[i].date.slice(0, 7) === lp[k].month) m -= take(buys[i], m);
+      for (let i = buys.length - 1; i >= 0 && over > 0; i--) take(buys[i], over);
+      rec.buys = rec.lp = null;
+    }
+  }
   for (const [id, l] of w.later) { const c = cards.get(id); c.later = l[0]; c.laterUncat = l[1]; }
   // bank: money set aside in the payoff category and not used yet; below 0, card balance taken back.
   // owing: category purchases unpaid, all cards.
   let bank = 0, owing = 0, paidDown = 0;
   // Held debt paid: from the money set aside, then out of Ready to Assign.
   const paid = x => { if (x > 0) { const used = Math.min(x, Math.max(0, bank)); bank -= used; paidDown += x - used; } };
-  const less = (c, p, u) => { p.left -= u; c.owing -= u; owing -= u; if (p.u) c.uncat -= u; };
+  const less = (c, p, u) => { p.left -= u; c.owing -= u; owing -= u; if (p.u) c.uncat -= u; if (c.oc) { const rec = c.oc.get(p.cat); if (rec) rec.by -= u; } };
   const buy = (c, t, x) => {
     const cr = Math.min(c.credit, x);   // a card in credit: the purchase is paid already as far as that goes
     c.credit -= cr;
     if (payoff && t.category_id === payoff && !t.transfer_id) {
       c.put += x; paid(cr);
-      if (x > cr) { c.P.push({ cat: payoff, u: false, left: 0, h: x - cr, cap: 0 }); c.held += x - cr; }
+      if (x > cr) { c.P.push({ cat: payoff, u: false, left: 0, h: x - cr, cap: 0, t: null, s: 0, o: 0 }); c.held += x - cr; }
     } else {
       const u = !t.transfer_id && !t.category_id, left = x - cr;
-      c.P.push({ cat: t.transfer_id ? null : t.category_id || null, u, left, h: 0, cap: x });
+      c.P.push({ cat: t.transfer_id ? null : t.category_id || null, u, left, h: 0, cap: x, t, s: 0, o: 0 });
+      if (sh && !u && left) shPut(c, t, left);
       c.owing += left; owing += left; if (u) c.uncat += left;
     }
+  };
+  // `sh` only. shPut: the piece just added, with x unpaid, joins the second count, less what its category did
+  // not pay for (its own part, and what `rel` has waiting). shOff: the card's purchases with a category or
+  // a transfer are d less unpaid than before this step; what of that was an overspent category's unpaid part (its pieces' `o` now more than is left unpaid
+  // in the category: off its oldest) is no paid-for money gone, and the rest is returned. shPop takes that
+  // off the second count (s): a refund's or a roll's category first, newest first, as the walk does; then
+  // the card's newest pieces, where the walk takes its oldest. Where rows have the same date and entry
+  // time (the walk then takes them in the order they arrive in), a payment or refund waits for the
+  // purchases among them (shFlush) and ids decide the rest (shPush, shFlush, the sort of `buys` above), so
+  // the order the rows arrive in decides nothing here.
+  const shPush = (c, i) => {
+    const S = c.S, P = c.P, t = P[i].t;
+    let j = S.length;
+    S.push(i);
+    for (; j > 0; j--) { const q = P[S[j - 1]].t; if (q.date === t.date && (q.created_at || 0) === (t.created_at || 0) && q.id > t.id) { S[j] = S[j - 1]; S[j - 1] = i; } else break; }
+  };
+  const shPut = (c, t, x) => {
+    const i = c.P.length - 1, p = c.P[i], rec = c.oc && c.oc.get(p.cat);
+    let o = 0;
+    if (rec) { const want = (un.get(t) || 0) + rec.rel; rec.by += x; o = Math.min(x, want); rec.rel = want - o; if (o) { p.o = o; rec.o += o; rec.q.push(i); } }
+    p.s = x - o; if (p.s) shPush(c, i);
+  };
+  const shOff = (c, d) => {
+    if (c.oc) for (const rec of c.oc.values()) if (rec.o > rec.by) {
+      let e = rec.o - rec.by;
+      rec.o -= e; rec.rel += e; d -= e;
+      while (e > 0) { const p = c.P[rec.q[rec.qi]], u = Math.min(e, p.o); p.o -= u; e -= u; if (!p.o) rec.qi++; }
+    }
+    return d;
+  };
+  const shPop = (c, cat, d) => {
+    const P = c.P, S = c.S;
+    if (cat) for (let j = S.length - 1; j >= 0 && d > 0; j--) { const p = P[S[j]]; if (p.cat !== cat || !p.s) continue; const u = Math.min(d, p.s); p.s -= u; d -= u; }
+    while (d > 0 && S.length) { const p = P[S[S.length - 1]], u = Math.min(d, p.s); p.s -= u; d -= u; if (!p.s) S.pop(); }
+  };
+  let day = '', dayAt = 0, waiting = [];
+  const shFlush = () => {
+    if (!waiting.length) return;
+    if (waiting.length > 1) waiting.sort((a, b) => ((a.t.created_at || 0) - (b.t.created_at || 0)) || (a.t.id < b.t.id ? -1 : a.t.id > b.t.id ? 1 : 0));
+    for (const x of waiting) shPop(x.c, x.cat, x.d);
+    waiting = [];
   };
   const inflow = (c, t, x) => {
     const P = c.P, cat = t.transfer_id ? null : t.category_id || null;
     let rest = x, hp = 0;
-    const before = owing;
+    const before = owing, own = c.owing - c.uncat;
     if (cat && cat === payoff) {
       bank += x;
       for (let i = P.length - 1; i >= c.k && rest > 0; i--) { const u = Math.min(rest, P[i].h); if (u) { P[i].h -= u; rest -= u; hp += u; } }
@@ -298,12 +388,14 @@ function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month) {
     while (rest > 0 && c.l < P.length) { const p = P[c.l], u = Math.min(rest, p.left); if (u) { less(c, p, u); rest -= u; } if (!p.left) c.l++; }
     while (rest > 0 && c.k < P.length) { const p = P[c.k], u = Math.min(rest, p.h); p.h -= u; rest -= u; hp += u; if (!p.h) c.k++; }
     c.held -= hp; c.credit += rest;
+    if (sh) { const d = shOff(c, own - (c.owing - c.uncat)); if (d > 0) waiting.push({ c, cat: cat === payoff ? null : cat, d, t }); }
     paid(hp);
     // Card balance taken back (bank below 0) that the cards no longer owe in category purchases: paid.
     if (before > owing && bank < 0) { const gone = Math.min(before - owing, -bank - owing); if (gone > 0) { bank += gone; paidDown += gone; } }
   };
+  let rollEnd = '';   // the month end of the roll being counted, as a date after every day of its month
   const roll = (c, cat, a) => {
-    const P = c.P;
+    const P = c.P, own = c.owing - c.uncat;
     c.put += a;
     if (a > 0) {
       let rest = a, gone = 0;
@@ -316,12 +408,13 @@ function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month) {
       // whatever else the card still owes in category purchases, newest first; the rest isn't owed.
       for (let i = P.length - 1; i >= c.l && rest > 0; i--) if (P[i].left) hold(i, Math.min(rest, P[i].left));
       paid(gone + rest);
+      if (sh) shPop(c, cat, shOff(c, own - (c.owing - c.uncat)));
     } else {
       // A negative rolled amount (a merge or an old version could leave one): held debt back to its category.
       let rest = -a;
       for (let i = P.length - 1; i >= c.k && rest > 0; i--) { const u = Math.min(rest, P[i].h); if (u) { P[i].h -= u; rest -= u; } }
       const back = -a - rest;
-      if (back > 0) { c.held -= back; c.owing += back; owing += back; P.push({ cat, u: false, left: back, h: 0, cap: back }); }
+      if (back > 0) { c.held -= back; c.owing += back; owing += back; P.push({ cat, u: false, left: back, h: 0, cap: back, t: { date: rollEnd, created_at: 0 }, s: 0, o: 0 }); if (sh) shPut(c, null, back); }
       bank += rest;   // no held debt to take back: that part is money in the category after all
     }
   };
@@ -332,9 +425,38 @@ function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month) {
     bank += fundIn[m] || 0;
     for (; i < list.length && list[i].date.slice(0, 7) === m; i++) {
       const t = list[i], amt = safeCents(t.amount), c = cards.get(t.account_id);
+      if (sh && (t.date !== day || (t.created_at || 0) !== dayAt)) { shFlush(); day = t.date; dayAt = t.created_at || 0; }
       if (amt < 0) buy(c, t, -amt); else if (amt > 0) inflow(c, t, amt);
     }
-    for (const [c, cat, a] of rollsIn[m] || []) roll(c, cat, a);
+    if (sh) shFlush();
+    if (rollsIn[m]) { rollEnd = m + '-99'; for (const [c, cat, a] of rollsIn[m]) roll(c, cat, a); }
+  }
+  if (sh) {
+    // Per card { ts, left, sum }: the purchases that still have money set aside for placing a take-back,
+    // oldest first (the transactions, and how much each has). The card's
+    // transactions dated after `month` come in here: a purchase (less what a card in credit has paid of it
+    // already; one with no category only uses that credit up) is one more piece, and a payment or refund
+    // comes off the newest pieces as above (what is beyond them isn't followed further).
+    const open = new Map();
+    for (const [id, c] of cards) {
+      const P = c.P;
+      let credit = c.credit;
+      day = '';
+      for (const t of w.laterTx.get(id) || NONE) {
+        const amt = safeCents(t.amount);
+        if (t.date !== day || (t.created_at || 0) !== dayAt) { shFlush(); day = t.date; dayAt = t.created_at || 0; }
+        if (amt > 0) { waiting.push({ c, cat: t.transfer_id || t.category_id === payoff ? null : t.category_id || null, d: amt, t }); continue; }
+        const cr = Math.min(credit, -amt); credit -= cr;
+        if (-amt > cr && (t.transfer_id || t.category_id)) { P.push({ cat: t.transfer_id ? null : t.category_id, s: -amt - cr, o: 0, t }); shPush(c, P.length - 1); }
+      }
+      shFlush();
+      const ts = [], left = [];
+      let sum = 0;
+      for (let j = 0; j < P.length; j++) { const p = P[j]; if (p.s) { ts.push(p.t); left.push(p.s); sum += p.s; } }
+      if (ts.length) open.set(id, { ts, left, sum });
+    }
+    w.sh = { key: sh.key, open };
+    return open;
   }
   // owing, uncat: with purchases dated after `month` too, as a card's debt counts them (coverageAll).
   for (const [id, c] of cards) {
@@ -347,6 +469,7 @@ function computePayoffHeld({ accounts, txs, prefs, months = NONE }, month) {
     }
     out.byCard[id] = { putIn: c.put, held: Math.max(0, c.held), owing: c.owing + c.later, uncat: c.uncat + c.laterUncat, byCat, paidByCat };
   }
+  if (bank < 0) openMemo.set(out, { data: { accounts, txs, prefs, months }, month });
   out.paidDown = paidDown;
   out.takenBack = Math.max(0, -bank);
   return out;
@@ -820,8 +943,9 @@ const coverMemo = new WeakMap();
  * shortfall: card overspending rolled there at month end (and starting balances put there), counted
  * on the card it came from and paid off in debt plan order (see below). Each card: { debt, uncovered,
  * ready, uncategorized, overspent, rolled, fromPayoff, back? }; back, when there is some, is the part of
- * `rolled` that isn't rolled debt but card balance that was set aside and taken back to Ready to Assign
- * (wording only: it's inside `rolled`, and no number depends on it). Cached per data and month
+ * `rolled` that isn't rolled debt but card balance that was set aside and taken back to Ready to Assign:
+ * one amount for all cards, counted on the cards whose purchases with money set aside are the oldest (takenBackByDate;
+ * only the split between cards depends on that, no total). Cached per data and month
  * like monthView (Accounts asks once per card); treat it as read-only.
  */
 export function coverageAll(data, month) {
@@ -840,6 +964,8 @@ function computeCoverage(data, month) {
   // counted in (c), not again in (b).
   const splits = [];
   for (const [cid, avail] of Object.entries(availByCat)) if (avail < 0 && cid !== payoff) splits.push({ cid, ...overspendByAccount(data, month, cid, avail) });
+  // Each overspent category's ledger pieces (which month's purchases, on which account), for takenBackByDate.
+  const ledger = cid => overspendLedger(data, month, cid, availByCat[cid]).pieces;
   // What each card still owes in category purchases and in the payoff category, counted in date order.
   const ph = payoffHeld(data, month), held = ph.byCard;
   const out = {};
@@ -884,7 +1010,6 @@ function computeCoverage(data, month) {
   if (totalOwed > 0) {
     let funded = Math.max(0, totalOwed - deficit);
     const fund = {};
-    let order = [];
     if (data.prefs?.roll_fund_by_plan !== '0') {
       const plan = Object.fromEntries(debtList(data).map(d => [d.id, d]));
       const strategy = data.prefs?.['debt:strategy'] || 'snowball';
@@ -892,7 +1017,6 @@ function computeCoverage(data, month) {
       list.sort((a, b) => (a.d.excluded - b.d.excluded) || (strategy === 'avalanche' ? b.d.apr - a.d.apr || a.d.balance - b.d.balance : a.d.balance - b.d.balance || b.d.apr - a.d.apr));
       for (const x of list) { const p = Math.min(funded, x.d.excluded ? 0 : Math.max(0, x.d.min - x.c.paid), x.c.owed); fund[x.id] = p; funded -= p; }
       for (const x of list) { const p = Math.min(funded, x.c.owed - fund[x.id]); fund[x.id] += p; funded -= p; }
-      order = list.map(x => x.id);
     } else {
       // Your own order (Budget rules › Credit card overspending): the first card gets it all until it's
       // covered, then the next. Cards you haven't placed come after, biggest debt first.
@@ -900,17 +1024,19 @@ function computeCoverage(data, month) {
       const rank = id => { const i = pick.indexOf(id); return i < 0 ? 1e9 : i; };
       const list = [...cards].sort(([a, x], [b, y]) => rank(a) - rank(b) || y.owed - x.owed);
       for (const [id, c] of list) { const p = Math.min(funded, c.owed); fund[id] = p; funded -= p; }
-      order = list.map(([id]) => id);
     }
     for (const [id, c] of cards) { c.rolled = c.owed - (fund[id] || 0); c.fromPayoff = fund[id] || 0; }
     // Card balance taken back (payoffHeld's takenBack: the payoff category assigned below what was put
     // in, beyond the debt held there): no longer set aside, so it comes off the cards' Ready to pay, as
-    // far as they have any beyond the held debt. The card funded last gives it up first. `back` names
-    // that part of `rolled` (Accounts says "taken back" for it, "rolled" for the rest).
-    let back = Math.min(ph.takenBack, Math.max(0, deficit - totalOwed));
-    for (let i = order.length - 1; i >= 0 && back > 0; i--) {
-      const c = out[order[i]], x = Math.min(back, c.debt - c.base - c.owed);
-      if (x > 0) { c.rolled += x; c.back = x; back -= x; }
+    // far as they have any beyond the held debt. By purchase date, over all the cards at once: the
+    // oldest purchases that still have money set aside give it up first, the newest keep theirs, and a
+    // card's payments count against its newest (takenBackByDate). `back` names that part of `rolled`
+    // (Accounts says "taken back" for it, "rolled"
+    // for the rest).
+    const back = Math.min(ph.takenBack, Math.max(0, deficit - totalOwed));
+    if (back > 0) {
+      const gave = takenBackByDate(ph, cards, splits, ledger, back, c => c.debt - c.base - c.owed);
+      for (const [id, c] of cards) { const x = gave[id] || 0; if (x > 0) { c.rolled += x; c.back = x; } }
     }
   } else {
     // Older data with no record of where the debt came from: split by what each card can still take.
@@ -924,13 +1050,28 @@ function computeCoverage(data, month) {
     // No card has debt held in the payoff category, so what the cards show of its shortfall is, as far as
     // takenBack goes, card balance that was set aside and taken back (the plain case: Take back of money
     // the purchases' categories paid for); only what's beyond it is some other shortfall of the category.
-    // A label on the same amounts (`back`, a part of `rolled`), in proportion to them, exact to the cent.
+    // That part goes by purchase date, as above: the oldest purchases that still have money set aside
+    // give it up first (takenBackByDate). The other shortfall is shared as before, in proportion to what
+    // each card can take, and counted on each card's oldest purchases, so the take-back comes off the
+    // next oldest. Both together are what the cards showed before (`shown`): only the split between
+    // cards differs. Where the category is short by no more than the take-back (no other shortfall:
+    // `other` is 0), `back` is exactly what putting the taken-back money back gives each card. Where it
+    // is short beyond the take-back, `back` is only approximately that: the other shortfall is shared
+    // again over the cards once money is put back, so a card can get somewhat less or more than its
+    // `back` (seen in testing: a page saying $486.71 where refilling gave the card $479.00).
     const shown = cards.reduce((s, [, c]) => s + c.rolled, 0);
-    let back = Math.min(ph.takenBack, shown);
+    const back = Math.min(ph.takenBack, shown);
     if (back > 0) {
-      const part = cards.map(([, c]) => Math.floor(back * c.rolled / shown));
-      let rest = back - part.reduce((s, x) => s + x, 0);
-      cards.forEach(([, c], i) => { const x = part[i] + (rest > 0 && part[i] < c.rolled ? (rest--, 1) : 0); if (x > 0) c.back = x; });
+      const other = shown - back;
+      let rest = other;
+      cards.forEach(([, c], i) => {
+        const share = i === cards.length - 1 ? rest : Math.min(rest, Math.round(other * (c.debt - c.base) / room));
+        c.rolled = Math.min(share, c.debt - c.base); rest -= c.rolled;
+      });
+      // A cent the rounding left over: to the first card that can still take it.
+      for (const [, c] of cards) { if (!(rest > 0)) break; const x = Math.min(rest, c.debt - c.base - c.rolled); c.rolled += x; rest -= x; }
+      const gave = takenBackByDate(ph, cards, splits, ledger, back, c => c.debt - c.base - c.rolled);
+      for (const [id, c] of cards) { const x = gave[id] || 0; if (x > 0) { c.rolled += x; c.back = x; } }
     }
   }
   for (const c of Object.values(out)) {
@@ -938,6 +1079,79 @@ function computeCoverage(data, month) {
     c.uncovered = Math.min(c.debt, c.base + c.rolled);
     c.ready = c.debt - c.uncovered;
     delete c.base; delete c.onBudget; delete c.owed; delete c.paid;
+  }
+  return out;
+}
+
+/**
+ * Which cards' purchases gave up `amount` of money taken back to Ready to Assign: { cardId: cents }.
+ * The take-back is one amount for all cards (payoffHeld's takenBack). It comes off by purchase date, over
+ * all the cards at once: the oldest purchases that still have money set aside give it up first, and the
+ * newest keep theirs. So what a category pays for after a take-back stays Ready to pay on the card that
+ * purchase was on.
+ * Which of a card's purchases still have money: for this (and only this: every category figure keeps the
+ * walk's oldest-first attribution) a card's payments count against its NEWEST purchases first, among those
+ * dated on or before the payment (computePayoffHeld's `sh`, which see: the walk once more, with what each
+ * overspent category left unpaid on each card, by the category's ledger, kept out). So the money a card
+ * still shows, its newest purchases', is what a payment to it uses up: paying a card what it shows leaves
+ * the purchases that gave up as they were, and no other card's figure moves. (A payment dated before
+ * some of the card's purchases can't use those; one of more than the card shows uses purchases that
+ * gave up, and the take-back then comes off the next oldest, on whichever card.)
+ * Together a card's pieces come to room(c), the card's Ready to pay before any take-back, the same figure
+ * coverageAll works with: where they come to more (a later payment that went on to held debt, a roll
+ * record that doesn't fit the purchases), the oldest are left out; should they come to less, the
+ * difference has no purchase date and gives up last.
+ * Order: by date, then by when it was entered (created_at, as the walk orders a day's transactions), then
+ * by card id, so two cards' purchases entered at the same moment always come out the same way, whatever
+ * order the rows arrived in. Nothing here reads today's date.
+ */
+/** What piece i of a card (takenBackByDate's h) still has to give up. */
+const pieceLeft = (h, i) => (i < h.len ? h.left[i] : h.last);
+function takenBackByDate(ph, cards, splits, ledger, amount, room) {
+  const src = openMemo.get(ph), out = {}, heads = [];
+  if (!src) return out;
+  // What each overspent category's ledger leaves unpaid on each card, and in which months' purchases.
+  const over = new Map(), pieces = new Map();
+  for (const [id] of cards) for (const s of splits) {
+    if (!(s.byAcct[id] > 0)) continue;
+    let lp = pieces.get(s.cid);
+    if (!lp) pieces.set(s.cid, lp = ledger(s.cid));
+    let arr = over.get(id); if (!arr) over.set(id, arr = []);
+    arr.push({ cid: s.cid, amount: s.byAcct[id], lp: lp.filter(x => x.card && x.acct === id) });
+  }
+  // The same walk with payments counted against each card's newest purchases (computePayoffHeld's `sh`).
+  const open = computePayoffHeld(src.data, src.month, { over });
+  for (const [id, c] of cards) {
+    const cap = room(c);
+    if (!(cap > 0)) continue;
+    // op: the card's pieces (their transactions), oldest first; left: what each still has to give up (a
+    // copy where it has to change: the lists are kept); at `len`, the part with no date (last).
+    const o = open.get(id), op = o ? o.ts : NONE, len = op.length;
+    let left = o ? o.left : NONE, sum = o ? o.sum : 0;
+    if (sum > cap) left = left.slice();
+    const h = { id, op, left, len, last: 0, i: 0, d: null, a: 0 };
+    for (let i = 0; i < len && sum > cap; i++) { const u = Math.min(sum - cap, left[i]); if (u > 0) { left[i] -= u; sum -= u; } }
+    h.last = Math.max(0, cap - sum);
+    heads.push(h);
+  }
+  // The oldest piece over all the cards, one at a time, until the amount is placed (each card's are in order
+  // already). h.d, h.a: the date and entry time of the card's oldest piece that still has something to give.
+  const next = h => {
+    while (h.i <= h.len && !(pieceLeft(h, h.i) > 0)) h.i++;
+    if (h.i > h.len) { h.d = null; return; }
+    if (h.i === h.len) { h.d = '\uffff'; h.a = 0; return; }
+    const t = h.op[h.i];
+    h.d = t.date; h.a = t.created_at || 0;
+  };
+  for (const h of heads) next(h);
+  let rest = amount;
+  while (rest > 0) {
+    let best = null;
+    for (const h of heads) if (h.d !== null && (!best || h.d < best.d || (h.d === best.d && (h.a < best.a || (h.a === best.a && h.id < best.id))))) best = h;
+    if (!best) break;
+    const u = Math.min(rest, pieceLeft(best, best.i));
+    out[best.id] = (out[best.id] || 0) + u; rest -= u; best.i++;
+    next(best);
   }
   return out;
 }

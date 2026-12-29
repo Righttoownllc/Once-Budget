@@ -133,6 +133,18 @@ try {
   B0 = await import(path.join(dir, 'budget/web/src/budget.js'));
   F0 = await import(path.join(dir, 'budget/web/src/features.js'));
 } catch (e) { noBase = 'no copy of the unchanged source (git archive c80d263): ' + String(e.message).split('\n')[0]; }
+// v1.75.11 (4add68a) too: the code before take-back went by purchase date. Which card gets Card payoff's money
+// (fromPayoff) is that version's, card by card, take-back or not: check (iv).
+let B1 = null;
+if (!noBase) try {
+  const web = path.dirname(path.dirname(new URL(import.meta.url).pathname));
+  const top = execSync('git rev-parse --show-toplevel', { cwd: web, encoding: 'utf8' }).trim();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payfund-base11-'));
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  execSync(`git archive 4add68a budget/web/src | tar -x -C "${dir}"`, { cwd: top, stdio: 'pipe', shell: '/bin/bash' });
+  fs.symlinkSync(fs.realpathSync(path.join(web, 'node_modules')), path.join(dir, 'budget/web/node_modules'));
+  B1 = await import(path.join(dir, 'budget/web/src/budget.js'));
+} catch (e) { noBase = 'no copy of v1.75.11 (git archive 4add68a): ' + String(e.message).split('\n')[0]; }
 
 const M = B.ym(), P1 = B.addMonths(M, -1), P2 = B.addMonths(M, -2), N = B.addMonths(M, 1);
 const T0 = M + '-28';
@@ -247,14 +259,18 @@ test('the situation in the user\'s plan order (Visa Demo, Gold Demo, Store card)
     [390000, 10000, -105000, 'gold 0, store 0, visa 105000', 'store short 2500 fund 2500 | all 2500', 'store short 2500 fund 12500 | all 12500'],
     [495000, -105000, -210000, 'gold 0, store 0, visa 0', 'store short 2500 fund 107500; visa short 6492 fund 6492 | all 107500', 'store short 2500 fund 117500; visa short 6492 fund 6492 | all 117500'],
     // What the user saw: Visa Demo $40.00 ready, Gold Demo $0.00, "about $50 short" ($25.00 + $24.92), Fund $1,175 and Fund all · $1,175.
-    [491000, -105000, -210000, 'gold 0, store 0, visa 4000', 'store short 2500 fund 107500; visa short 2492 fund 2492 | all 107500', 'store short 2500 fund 117500; visa short 2492 fund 2492 | all 117500'],
+    // Now (taken-back money comes off the oldest unpaid purchases, takeback-by-date.test.mjs): the $40.00 Misc paid
+    // for on the 28th is Ready to pay on Gold Demo, the card it was bought on; Visa Demo's purchases of the 5th and
+    // 6th gave up all $1,050.00, so Visa Demo has $0.00 ready and is short its whole $64.92 minimum.
+    [491000, -105000, -210000, 'gold 4000, store 0, visa 0', 'store short 2500 fund 107500; visa short 6492 fund 6492 | all 107500', 'store short 2500 fund 117500; visa short 2492 fund 2492 | all 117500', 'gold 0, store 0, visa 4000'],
   ];
   at.forEach((d, i) => {
     const w = want[i];
     assert.equal([rta(d), payRow(d).assigned, payRow(d).available, ready(d), funds(d)].join(' / '), w.slice(0, 5).join(' / '), 'after step ' + i);
     assert.equal(funds(d, F0), w[5] === 'same' ? w[4] : w[5], 'the unchanged code, step ' + i);
-    // No total moves: Ready to assign, Card payoff's row, each card's Ready to pay (in this example they're the same card by card too).
-    assert.equal([rta(d, B0), payRow(d, B0).assigned, payRow(d, B0).available, ready(d, B0)].join(' / '), w.slice(0, 4).join(' / '), 'totals in the unchanged code, step ' + i);
+    // No total moves: Ready to assign, Card payoff's row, each card's Ready to pay (the same card by card too, but
+    // for the last step, where the $40.00 was on Visa Demo: w[6]).
+    assert.equal([rta(d, B0), payRow(d, B0).assigned, payRow(d, B0).available, ready(d, B0)].join(' / '), [...w.slice(0, 3), w[6] || w[3]].join(' / '), 'totals in the unchanged code, step ' + i);
   });
   const d = at[5];
   assert.equal(B.coverageAll(d, M).gold.debt, 94000, 'Gold Demo owes $940.00');
@@ -278,11 +294,11 @@ test('the situation in the user\'s plan order (Visa Demo, Gold Demo, Store card)
   const c2 = B.coverageAll(fundTo(F, 117500), M);
   assert.equal([c2.gold.fromPayoff, c2.store.fromPayoff].join(), '10000,2500');
   const v = line(d, 'visa');
-  assert.equal([v.fund, v.short, v.first.cards + v.first.other, v.refill.cards + v.refill.other].join(), '2492,2492,0,0', "Visa Demo's own taken-back money: nothing goes elsewhere first");
-  assert.equal(F.paymentsToFund(d, M, T0).refill, 4000, "of Fund all, Gold Demo's $40.00 is the taken-back money that reaches neither listed card");
+  assert.equal([v.fund, v.short, v.first.cards + v.first.other, v.refill.cards + v.refill.other].join(), '6492,6492,0,0', "Visa Demo's own taken-back money: nothing goes elsewhere first");
+  assert.equal(F.paymentsToFund(d, M, T0).refill, 0, 'of Fund all, all the taken-back money put back reaches a listed card (it is all Visa Demo\'s)');
 });
 
-for (const width of [426, 864]) test(`Accounts at ${width} CSS px: the head, the line and the Fund sheet say why $1,075.00 is asked for $49.92 short`, { skip: noBase }, async () => {
+for (const width of [426, 864]) test(`Accounts at ${width} CSS px: the head, the line and the Fund sheet say why $1,075.00 is asked for $89.92 short`, { skip: noBase }, async () => {
   assert.ok(userEnd, 'the situation was built');
   globalThis.innerWidth = width;
   const d = userEnd;
@@ -290,12 +306,12 @@ for (const width of [426, 864]) test(`Accounts at ${width} CSS px: the head, the
   const box = card('ptf');
   assert.ok(box, 'the Payments to fund card');
   const head = text(all(box).find(x => hasCls(x, 'ptfhead')));
-  assert.match(head, /^Payments to fund ?\$49\.92 short · \$1,075\.00 to fund$/, 'one line: what is short, and what there is to fund');
+  assert.match(head, /^Payments to fund ?\$89\.92 short · \$1,075\.00 to fund$/, 'one line: what is short, and what there is to fund');
   const lines = all(box).filter(x => hasCls(x, 'ptfline')).map(text);
   assert.equal(lines.length, 2);
   assert.match(lines[0], /^Store card ?About \$25\.00 minimum, estimated ?\$0\.00 ready · \$25\.00 short ?Funding it takes \$1,075\.00: \$1,050\.00 you took back to Ready to assign is refilled first\. ?Enter the real minimum › ?Fund \$1,075\.00$/);
   assert.doesNotMatch(lines[0], /other cards/, "no other card's minimum is in it");
-  assert.match(lines[1], /^Visa Demo ?About \$64\.92 minimum, estimated ?\$40\.00 ready · \$24\.92 short ?Enter the real minimum › ?Fund \$24\.92$/);
+  assert.match(lines[1], /^Visa Demo ?About \$64\.92 minimum, estimated ?\$0\.00 ready · \$64\.92 short ?Enter the real minimum › ?Fund \$64\.92$/);
   assert.ok(btn('Fund all · $1,075.00', box), 'Fund all agrees with the head');
   // In words, not in colour: the explanation is plain text in the line, and the amounts inside it are text too.
   const why = all(box).find(x => hasCls(x, 'ptffirst'));
@@ -304,17 +320,17 @@ for (const width of [426, 864]) test(`Accounts at ${width} CSS px: the head, the
   // The Fund sheet, for the one card and for all.
   await click(find(x => x.localName === 'button' && x.attributes['aria-label'] === 'Fund $1,075.00 for Store card', 'Fund'));
   assert.match(sheetText(), /Fund \$1,075\.00 of card debt/);
-  assert.match(sheetText(), /For Store card's minimum payment\. \$1,050\.00 of the amount puts back money you took back to Ready to assign: it is part of the cards' figures that follow, not on top of them\. Visa Demo's Ready to pay rises to \$1,050\.00; Gold Demo's to \$40\.00; Store card's to \$25\.00\./);
+  assert.match(sheetText(), /For Store card's minimum payment\. \$1,050\.00 of the amount puts back money you took back to Ready to assign: it is part of the cards' figures that follow, not on top of them\. Visa Demo's Ready to pay rises to \$1,050\.00; Store card's to \$25\.00\./);
   await unmount(); await show(Accounts, d);
   await click(btn('Fund all · $1,075.00', card('ptf')));
-  assert.match(sheetText(), /For Store card and Visa Demo's minimum payments\. \$1,050\.00 of the amount puts back money you took back to Ready to assign: it is part of the cards' figures that follow, not on top of them\. Visa Demo's Ready to pay rises to \$1,050\.00; Gold Demo's to \$40\.00; Store card's to \$25\.00\./);
+  assert.match(sheetText(), /For Store card and Visa Demo's minimum payments\. \$1,050\.00 of the amount puts back money you took back to Ready to assign: it is part of the cards' figures that follow, not on top of them\. Visa Demo's Ready to pay rises to \$1,050\.00; Store card's to \$25\.00\./);
   await unmount(); await show(Accounts, d);
-  await click(find(x => x.localName === 'button' && x.attributes['aria-label'] === 'Fund $24.92 for Visa Demo', 'Fund'));
-  assert.match(sheetText(), /For Visa Demo's minimum payment\. \$24\.92 of the amount puts back money you took back to Ready to assign: it is part of the card's figure that follows, not on top of it\. Visa Demo's Ready to pay rises to \$64\.92\./, 'its own share only: all of it puts taken-back money back, and the sheet says so');
+  await click(find(x => x.localName === 'button' && x.attributes['aria-label'] === 'Fund $64.92 for Visa Demo', 'Fund'));
+  assert.match(sheetText(), /For Visa Demo's minimum payment\. \$64\.92 of the amount puts back money you took back to Ready to assign: it is part of the card's figure that follows, not on top of it\. Visa Demo's Ready to pay rises to \$64\.92\./, 'its own share only: all of it puts taken-back money back, and the sheet says so');
   await unmount();
   // The wide layout draws the same card as a widget of its own.
   await show(PaymentsToFund, d);
-  assert.match(text(card('ptf')), /\$49\.92 short · \$1,075\.00 to fund.*\$1,050\.00 you took back to Ready to assign is refilled first\..*Fund all · \$1,075\.00/);
+  assert.match(text(card('ptf')), /\$89\.92 short · \$1,075\.00 to fund.*\$1,050\.00 you took back to Ready to assign is refilled first\..*Fund all · \$1,075\.00/);
   await unmount();
   globalThis.innerWidth = 412;
 });
@@ -447,18 +463,21 @@ test('(i) no Fund amount, and not Fund all, includes a minimum met by payments t
   assert.ok(was >= 5, `the check bites: the unchanged code fails it ${was} times`);
 });
 
-test('(i) a Fund amount never grows with the change, and shrinks only by minimums already paid', { skip: noBase }, () => {
+// With a take-back outstanding the unchanged code is no measure of a row's amount any more: which card shows what is
+// left after it goes by purchase date now (takeback-by-date.test.mjs), so a card can be short where it wasn't.
+test('(i) a Fund amount never grows with the change, and shrinks only by minimums already paid (budgets with nothing taken back)', { skip: noBase }, () => {
   let less = 0;
   none(problems(({ d, info }, bad) => {
     if (!info.hasPayoff) return;
+    const plain = !(B.payoffHeld(d, M).takenBack > 0);   // nothing taken back: the unchanged code is the measure
     const P = F.paymentsToFund(d, M, T0), P0 = F0.paymentsToFund(d, M, T0);
-    if (P.lines.map(l => l.id + ' ' + l.short).join() !== P0.lines.map(l => l.id + ' ' + l.short).join() && d.prefs.roll_fund_by_plan === '0') bad('the list changed in your own card order');
+    if (plain && P.lines.map(l => l.id + ' ' + l.short).join() !== P0.lines.map(l => l.id + ' ' + l.short).join() && d.prefs.roll_fund_by_plan === '0') bad('the list changed in your own card order');
     const paidMins = B.debtList(d).filter(x => !x.excluded).reduce((s, x) => s + Math.min(x.min, paidTo(d, x.id)), 0);
     for (const l of P.lines) {
       const o = P0.lines.find(z => z.id === l.id);
       if (!o || !(o.fund > 0) || !(l.fund > 0)) continue;
-      if (l.fund > o.fund) bad(`${l.id}: Fund ${l.fund}, was ${o.fund}`);
-      if (o.fund - l.fund > paidMins) bad(`${l.id}: Fund fell by ${o.fund - l.fund}, more than the ${paidMins} of minimums paid`);
+      if (plain && l.fund > o.fund) bad(`${l.id}: Fund ${l.fund}, was ${o.fund}`);
+      if (plain && o.fund - l.fund > paidMins) bad(`${l.id}: Fund fell by ${o.fund - l.fund}, more than the ${paidMins} of minimums paid`);
       if (l.fund < o.fund) less++;
     }
   }));
@@ -509,13 +528,18 @@ test('(iv) no total changes: Ready to assign, every category row, Card payoff, w
       for (const g of v.groups) for (const r of g.rows) out.push(r.assigned, r.activity, r.available, r.paid_down || 0);
       const c = Bx.coverageAll(d, m);
       let rdy = 0, rolled = 0, from = 0;
+      const h = Bx.payoffHeld(d, m);
+      let back = 0;
       for (const k of Object.keys(c).sort()) {
-        rdy += c[k].ready; rolled += c[k].rolled; from += c[k].fromPayoff || 0;
-        // Per card: its debt, what its own purchases leave uncovered, what was taken back, and Card payoff's part in all (shown as set aside + not set aside).
-        out.push(c[k].debt, c[k].uncategorized, c[k].overspent, c[k].back || 0, c[k].rolled + (c[k].fromPayoff || 0));
+        rdy += c[k].ready; rolled += c[k].rolled; from += c[k].fromPayoff || 0; back += c[k].back || 0;
+        // Per card: its debt, what its own purchases leave uncovered, and Card payoff's part in all (shown as set
+        // aside + not set aside) but for what was taken back: which card shows a take-back goes by purchase date
+        // now (takeback-by-date.test.mjs); its sum over the cards (`back`, below) is as it was. Take-back or not,
+        // the debt each card has in Card payoff, and so what it gets of the money there (fromPayoff), is unchanged.
+        out.push(c[k].debt, c[k].uncategorized, c[k].overspent, c[k].rolled - (c[k].back || 0) + (c[k].fromPayoff || 0));
       }
-      out.push(rdy, rolled, from);
-      const h = Bx.payoffHeld(d, m); out.push(h.paidDown, h.takenBack);
+      out.push(rdy, rolled, from, back);
+      out.push(h.paidDown, h.takenBack);
     }
     if (d.prefs.payoff_category_id) {
       const s = Fx.payoffSetAside(d, M), t = Fx.payoffTakeable(d, M, M);
@@ -523,18 +547,29 @@ test('(iv) no total changes: Ready to assign, every category row, Card payoff, w
     }
     return out.join(',');
   };
+  // Card by card, what each gets of Card payoff's money, in each month: v1.75.11's, with money taken back or not.
+  const fromPay = (Bx, d) => [P1, M, N].map(m => { const c = Bx.coverageAll(d, m); return Object.keys(c).sort().map(k => k + ' ' + (c[k].fromPayoff || 0)).join(); }).join(' | ');
+  let withBack = 0;
   none(problems(({ d, info }, bad) => {
     if (totals(B, F, d) !== totals(B0, F0, d)) bad('a total differs');
+    if (fromPay(B, d) !== fromPay(B1, d)) bad(`a card's share of Card payoff's money differs from v1.75.11: ${fromPay(B, d)}, was ${fromPay(B1, d)}`);
+    if (B.payoffHeld(d, M).takenBack > 0) withBack++;
     // After a Fund of the same amount too.
-    if (info.hasPayoff && payRow(d).available < 0) { const a = fundWith(F, d, Math.ceil(-payRow(d).available / 3)); if (totals(B, F, a) !== totals(B0, F0, a)) bad('a total differs after funding'); }
-    // What may differ: which card shows Card payoff's money, and only when a card was paid this month in the plan's order.
-    if (ready(d) !== ready(d, B0)) {
+    if (info.hasPayoff && payRow(d).available < 0) {
+      const a = fundWith(F, d, Math.ceil(-payRow(d).available / 3));
+      if (totals(B, F, a) !== totals(B0, F0, a)) bad('a total differs after funding');
+      if (fromPay(B, a) !== fromPay(B1, a)) bad(`a card's share of Card payoff's money differs from v1.75.11 after funding: ${fromPay(B, a)}, was ${fromPay(B1, a)}`);
+    }
+    // What may differ: which card shows Card payoff's money, and only when a card was paid this month in the plan's order
+    // (or, with a take-back outstanding, which cards gave it up: by purchase date now).
+    if (ready(d) !== ready(d, B0) && !(B.payoffHeld(d, M).takenBack > 0)) {
       moved++;
       if (d.prefs.roll_fund_by_plan === '0') bad('Ready to pay moved between cards in your own card order');
       if (!B.debtList(d).some(x => paidTo(d, x.id) > 0)) bad('Ready to pay moved between cards with no payment this month');
     }
   }));
-  console.log(`(iv) ${cases.length} budgets, totals identical; Card payoff's money sits on a different card in ${moved} of them (a card paid this month no longer holds a reserved minimum)`);
+  assert.ok(withBack >= 20, `the per-card comparison bites with money taken back: ${withBack} such budgets`);
+  console.log(`(iv) ${cases.length} budgets (${withBack} with money taken back), totals and each card's share of Card payoff's money identical; Card payoff's money sits on a different card in ${moved} of them (a card paid this month no longer holds a reserved minimum)`);
 });
 
 test('A2: what a line says about its Fund amount is true', () => {

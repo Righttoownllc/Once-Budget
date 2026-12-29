@@ -1,11 +1,14 @@
 // Ready to pay after a take-back (payfund-fix): what the screen says about the money that's left.
-// "Take back to Ready to assign" is one amount for all cards (budget.js payoffHeld's takenBack); coverageAll shares
-// it out over the cards (each card's `back`), so what's left as Ready to pay can show on a different card from the
-// one whose purchase was paid for. No amount changes here. What changes is the wording:
+// "Take back to Ready to assign" is one amount for all cards (budget.js payoffHeld's takenBack); coverageAll takes
+// it off the cards' purchases (each card's `back`). The wording:
 //  - Accounts' "Where the $X comes from" names no category for a card with `back` > 0: one row, "What's left after
 //    the take-back";
 //  - the Ready to pay card says once what was taken back and isn't refilled, and that it's one amount for all cards;
 //  - Help (Ready to pay) says the same.
+// Since the take-back goes by purchase date (takeback-by-date.test.mjs: the oldest unpaid purchases give it up
+// first, the newest keep their money) the sentence says so, and in the worked example the $40.00 that Misc paid for
+// on Gold Demo is Ready to pay on Gold Demo in either plan order (it was on Visa Demo in the avalanche order). The
+// totals are those of 0308d7e throughout; card by card they are too while nothing is taken back.
 // The situation is payfund-paid-min.test.mjs's (the same writes through the real store over fake-indexeddb), in
 // both plan orders; the screen is drawn with Preact into a small fake DOM (no layout engine: the widths set here
 // change no text, which is what is asserted). "Before" is a copy of the source at 0308d7e (git archive): its
@@ -145,7 +148,7 @@ const backs = d => { const c = B.coverageAll(d, M); return Object.keys(c).sort()
 const backAll = d => Object.values(B.coverageAll(d, M)).reduce((s, c) => s + (c.back || 0), 0);
 // What stays readable with Hide balances on: the text with every .money element left out (app.css blurs them).
 const shownHidden = n => (n.data != null ? n.data : hasCls(n, 'money') ? '' : n.childNodes.map(shownHidden).join(''));
-const LINE = /was taken back to Ready to assign and isn't refilled yet\. It's one amount for all your cards, so what's left can show on a different card from the one the purchases were on\./g;
+const LINE = /was taken back to Ready to assign and isn't refilled yet\. It's one amount for all your cards: it comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money\./g;
 // A row of "where it comes from": its words and its amount (two elements side by side, no space between them in the markup).
 const rowText = r => r.childNodes.map(text).join(' ');
 const NEUTRAL = "What's left after the take-back";
@@ -241,8 +244,12 @@ test('the situation in both plan orders: the amounts, and which card the take-ba
   S.plan = await situation();
   S.user = await situation(USER_PLAN);
   // [card ready/back …] at the end, after the first take-back, and before any.
-  assert.equal(backs(S.user[5]), 'gold 0/4000, store 0/0, visa 4000/101000');
+  // By purchase date, the same in both orders: Visa Demo's purchase of the 5th gave up all $1,050.00; Gold Demo's
+  // $40.00 of the 28th keeps its money. (In the user's order it was 'gold 0/4000, store 0/0, visa 4000/101000':
+  // Gold Demo, funded last in that order, gave up first.)
+  assert.equal(backs(S.user[5]), 'gold 4000/0, store 0/0, visa 0/105000');
   assert.equal(backs(S.plan[5]), 'gold 4000/0, store 0/0, visa 0/105000');
+  if (!noBase) assert.equal(Object.entries(B0.coverageAll(S.user[5], M)).sort().map(([k, c]) => `${k} ${c.ready}`).join(', '), 'gold 0, store 0, visa 4000', 'before');
   assert.equal(backs(S.user[0]), 'gold 0/0, store 0/0, visa 105000/0');
   assert.equal(backs(S.user[2]), 'gold 10000/0, store 0/0, visa 105000/0');
   assert.equal([backAll(S.user[5]), backAll(S.plan[5]), backAll(S.user[0]), backAll(S.user[2]), backAll(S.user[3])].join(), '105000,105000,0,0,0');
@@ -256,19 +263,20 @@ const partBack = d => { const sh = F.payoffShift(d, M, -50000, M); return { ...d
 for (const width of [426, 864]) test(`Accounts at ${width} CSS px: Ready to pay after a take-back names no category for what's left, and says once why`, { skip: noBase }, async () => {
   assert.ok(S.user && S.plan, 'the situation was built');
   globalThis.innerWidth = width;
-  // The user's order: Visa Demo $40.00 is what's left of the shared take-back (the $40.00 was Gold Demo's Misc).
+  // The user's order: the $40.00 left is the money of the newest purchase, Gold Demo's Misc of the 28th, and shows
+  // on Gold Demo under its category; Visa Demo, whose purchases gave up the $1,050.00, has $0.00 ready and no row.
   let r = await readyCard(Accounts, S.user[5]);
   assert.equal(r.head, 'Ready to pay $40.00');
-  assert.equal(Object.keys(r.rows).join(), 'Visa Demo', 'Gold Demo, $0.00 ready, is not listed');
-  assert.equal(r.lines['Visa Demo'], 'Visa Demo $40.00 of $1,900.00 covered · $1,860.00 not yet');
-  assert.equal(r.rows['Visa Demo'], `Where the $40.00 comes from: ${NEUTRAL} $40.00`);
-  assert.doesNotMatch(r.rows['Visa Demo'], CATS);
+  assert.equal(Object.keys(r.rows).join(), 'Gold Demo', 'Visa Demo, $0.00 ready, is not listed');
+  assert.equal(r.lines['Gold Demo'], 'Gold Demo $40.00 of $940.00 covered · $900.00 not yet');
+  assert.equal(r.rows['Gold Demo'], "Where the $40.00 comes from: Misc · this month's purchases $40.00");
+  assert.doesNotMatch(r.rows['Gold Demo'], /take-back/);
   assert.equal(r.line, 1, 'the explanation, once');
-  assert.equal(r.note, "$1,050.00 was taken back to Ready to assign and isn't refilled yet. It's one amount for all your cards, so what's left can show on a different card from the one the purchases were on.");
-  // Before: it named one of Visa Demo's categories.
+  assert.equal(r.note, "$1,050.00 was taken back to Ready to assign and isn't refilled yet. It's one amount for all your cards: it comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money.");
+  // Before (0308d7e): the $40.00 showed on Visa Demo, under one of Visa Demo's categories. The total is the same.
   const was = await readyCard(A0.Accounts, S.user[5]);
   assert.equal(was.rows['Visa Demo'], "Where the $40.00 comes from: Groceries · this month's purchases $40.00");
-  assert.equal([was.head, was.lines['Visa Demo'], was.pay['Visa Demo']].join(' / '), [r.head, r.lines['Visa Demo'], r.pay['Visa Demo']].join(' / '), 'the amounts are the same');
+  assert.equal(was.head, r.head, 'the total is the same');
   // The plan's own order: the take-back sits on Visa Demo alone ($0.00 ready, not listed); Gold Demo's $40.00 has
   // none of it, so its line is as before (Misc paid for it), and the explanation is there once.
   r = await readyCard(Accounts, S.plan[5]);
@@ -306,12 +314,14 @@ for (const width of [426, 864]) test(`Account page at ${width} CSS px: the same 
   assert.ok(S.user, 'the situation was built');
   globalThis.innerWidth = width;
   const src = async (View, d, id) => { await show(View, d, { id }); const n = card('readysrc'); const t = n ? all(n).filter(x => hasCls(x, 'amtrow')).map(rowText).join(' | ') : null; await unmount(); return t; };
-  assert.equal(await src(AccountDetail, S.user[5], 'visa'), `${NEUTRAL} $40.00`);
+  // The user's order at the end: nothing ready on Visa Demo (no list); Gold Demo's $40.00 under Misc.
+  assert.equal(await src(AccountDetail, S.user[5], 'visa'), null, 'nothing ready: no list');
+  assert.equal(await src(AccountDetail, S.user[5], 'gold'), "Misc · this month's purchases $40.00");
   assert.equal(await src(A0.AccountDetail, S.user[5], 'visa'), "Groceries · this month's purchases $40.00", 'before');
   assert.equal(await src(AccountDetail, partBack(S.user[0]), 'visa'), `${NEUTRAL} $550.00`);
   assert.equal(await src(AccountDetail, S.plan[5], 'gold'), "Misc · this month's purchases $40.00", 'nothing of the take-back on it: as before');
   assert.equal(await src(AccountDetail, S.user[0], 'visa'), "Groceries · this month's purchases $1,050.00");
-  assert.equal(await src(AccountDetail, S.user[5], 'gold'), null, 'nothing ready: no list');
+  assert.equal(await src(AccountDetail, S.user[4], 'gold'), null, 'nothing ready: no list');
   globalThis.innerWidth = 412;
 });
 
@@ -356,7 +366,7 @@ test('Help (Ready to pay) says the same', async () => {
   const { HELP } = await import('../src/views/help.jsx');
   await act(() => render(null, root)); await act(() => render(HELP.readytopay.body, root));
   const t = screenText();
-  assert.match(t, /Money taken back to Ready to assign and not refilled yet is one amount for all your cards, so what's left can show on a different card from the one the purchases were on, and is listed as "What's left after the take-back" instead of under a category\./);
+  assert.match(t, /Money taken back to Ready to assign and not refilled yet is one amount for all your cards\. It comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money\. To work out which of a card's purchases still have money, a payment to that card is counted against its newest purchases made before the payment, so a payment dated earlier than a purchase can't use that purchase's money\. \(In the budget's category figures a payment still pays the card's oldest purchases first\.\) On a card that gave some up, what's left is listed as "What's left after the take-back" instead of under a category\./);
   await unmount();
 });
 
@@ -391,8 +401,11 @@ for (let s = 1; s <= SEEDS; s++) {
 const none = bad => assert.ok(bad.length === 0, `${bad.length} failing, e.g.\n  ${bad.slice(0, 5).join('\n  ')}`);
 const cents = s => Math.round(parseFloat(s.replace(/[^0-9.-]/g, '')) * 100);
 
-test('generated budgets: every total and every per-card amount of the model is that of 0308d7e', { skip: noBase }, () => {
-  // A line of numbers per budget (payfund-paid-min.test.mjs's totals, with each card's Ready to pay, uncovered, rolled and fromPayoff apart).
+test('generated budgets: every total of the model is that of 0308d7e, and every per-card amount too while nothing is taken back (with a take-back outstanding the cards\' sums are)', { skip: noBase }, () => {
+  // A line of numbers per budget (payfund-paid-min.test.mjs's totals, with each card's Ready to pay, uncovered, rolled
+  // and fromPayoff apart). In a month with a take-back outstanding, which card gave it up goes by purchase date now
+  // (takeback-by-date.test.mjs): there the five figures are summed over the cards, and the per-card lists that follow
+  // from them (what is set aside per card, the Payments to fund rows) are left out.
   const totals = (Bx, Fx, d) => {
     const out = [];
     for (const m of [P1, M, N]) {
@@ -400,12 +413,18 @@ test('generated budgets: every total and every per-card amount of the model is t
       out.push(v.ready_to_assign, v.rta_raw, v.cash ?? 0);
       for (const g of v.groups) for (const r of g.rows) out.push(r.assigned, r.activity, r.available, r.paid_down || 0);
       const c = Bx.coverageAll(d, m);
-      for (const k of Object.keys(c).sort()) out.push(k, c[k].debt, c[k].ready, c[k].uncovered, c[k].uncategorized, c[k].overspent, c[k].rolled, c[k].back || 0, c[k].fromPayoff || 0);
-      const h = Bx.payoffHeld(d, m); out.push(h.paidDown, h.takenBack);
+      const h = Bx.payoffHeld(d, m), sum = [0, 0, 0, 0, 0];
+      for (const k of Object.keys(c).sort()) {
+        const five = [c[k].ready, c[k].uncovered, c[k].rolled, c[k].back || 0, c[k].fromPayoff || 0];
+        out.push(k, c[k].debt, c[k].uncategorized, c[k].overspent, c[k].ready + c[k].uncovered);
+        if (h.takenBack > 0) five.forEach((x, i) => { sum[i] += x; }); else out.push(...five);
+      }
+      out.push(...sum, h.paidDown, h.takenBack);
     }
     if (d.prefs.payoff_category_id) {
       const s = Fx.payoffSetAside(d, M), t = Fx.payoffTakeable(d, M, M), P = Fx.paymentsToFund(d, M, T0);
-      out.push(s.total, s.funded, s.spare, s.inPayoff, t.total, t.here, Fx.payoffAbsorb(d, M), P.fundAll, ...s.cards.map(k => k.id + ' ' + k.amount), ...P.lines.map(l => `${l.id} ${l.short} ${l.fund} ${l.ready}`));
+      out.push(s.total, s.funded, s.spare, s.inPayoff, t.total, t.here, Fx.payoffAbsorb(d, M));
+      if (!(Bx.payoffHeld(d, M).takenBack > 0)) out.push(P.fundAll, ...s.cards.map(k => k.id + ' ' + k.amount), ...P.lines.map(l => `${l.id} ${l.short} ${l.fund} ${l.ready}`));
     }
     return out.join(',');
   };
@@ -414,7 +433,7 @@ test('generated budgets: every total and every per-card amount of the model is t
   none(bad);
 });
 
-test('generated budgets, on screen: every amount of the Ready to pay card is that of 0308d7e; a card with a take-back on it names no category, the others read as before; the explanation is there exactly when something is taken back', { skip: noBase }, async () => {
+test('generated budgets, on screen: the Ready to pay total is that of 0308d7e, and every card\'s amount too while nothing is taken back; a card with a take-back on it names no category, the others read as before; the explanation is there exactly when something is taken back', { skip: noBase }, async () => {
   const bad = [], st = { cards: 0, withBack: 0, neutral: 0, lineOn: 0, lineOff: 0, same: 0, noCard: 0, backOther: 0 };
   for (const { d, info } of cases) {
     const say = m => bad.push(`seed ${info.seed}: ${m}`);
@@ -422,10 +441,14 @@ test('generated budgets, on screen: every amount of the Ready to pay card is tha
       const cov = B.coverageAll(d, M), tb = backAll(d), payName = d.categories.find(c => c.id === d.prefs.payoff_category_id)?.name;
       const a = await readyCard(Accounts, d), b = await readyCard(A0.Accounts, d);
       if (!!a.none !== !!b.none) { say('the card is there in one and not the other'); continue; }
-      if (a.none) { st.noCard++; if (a.screen !== b.screen) say('the page differs with no Ready to pay card'); continue; }
+      // (With a take-back outstanding the rest of the page can differ: a Payments to fund row's Fund amount follows
+      // which card's purchases get the money back first.)
+      if (a.none) { st.noCard++; if (!(tb > 0) && a.screen !== b.screen) say('the page differs with no Ready to pay card'); continue; }
       // Amounts: the head, each card's line and Pay button.
       if (a.head !== b.head) say(`head "${a.head}", was "${b.head}"`);
-      if (Object.keys(a.rows).join() !== Object.keys(b.rows).join()) { say('the cards listed differ'); continue; }
+      // With a take-back outstanding the cards that still show money are the ones with the newest purchases now, so
+      // the cards listed and their amounts are compared with 0308d7e only while nothing is taken back.
+      if (!(tb > 0) && Object.keys(a.rows).join() !== Object.keys(b.rows).join()) { say('the cards listed differ'); continue; }
       if (a.line !== (tb > 0 ? 1 : 0)) say(`the explanation is there ${a.line} times with ${tb} taken back`);
       if (tb > 0) { st.lineOn++; if (cents(a.note.split(' was taken back')[0]) !== tb) say(`the explanation says ${a.note.split(' was')[0]}, taken back ${tb}`); } else st.lineOff++;
       if (/\$\s?\d/.test(a.hidden)) say('an amount outside .money');
@@ -434,7 +457,8 @@ test('generated budgets, on screen: every amount of the Ready to pay card is tha
         const name = acct.name, c = cov[acct.id];
         if (!(name in a.rows)) { if (c?.ready > 0 && !acct.closed) say(`${name} has ${c.ready} ready and is not listed`); continue; }
         st.cards++; total += c.ready;
-        if (a.lines[name] !== b.lines[name] || a.pay[name] !== b.pay[name]) say(`${name}: "${a.lines[name]}" [${a.pay[name]}], was "${b.lines[name]}" [${b.pay[name]}]`);
+        if (!(tb > 0) && (a.lines[name] !== b.lines[name] || a.pay[name] !== b.pay[name])) say(`${name}: "${a.lines[name]}" [${a.pay[name]}], was "${b.lines[name]}" [${b.pay[name]}]`);
+        if (a.pay[name] && cents(a.pay[name]) !== c.ready) say(`${name}: Pay button "${a.pay[name]}", Ready to pay ${c.ready}`);
         if (cents(a.lines[name].slice(name.length).split(' of ')[0]) !== c.ready) say(`${name}: line shows other than ${c.ready}`);
         const [eyebrow, list] = [a.rows[name].slice(0, a.rows[name].indexOf(': ')), a.rows[name].slice(a.rows[name].indexOf(': ') + 2)];
         if (eyebrow !== `Where the ${B.fmt(c.ready)} comes from`) say(`${name}: "${eyebrow}"`);
@@ -449,7 +473,7 @@ test('generated budgets, on screen: every amount of the Ready to pay card is tha
           if (left.length !== 1) say(`${name}: ${left.length} neutral rows in "${list}"`); else st.neutral++;
           if (a.rows[name] === b.rows[name]) say(`${name}: unchanged with ${c.back} taken back`);
         } else {
-          if (a.rows[name] !== b.rows[name]) say(`${name} (nothing taken back on it): "${a.rows[name]}", was "${b.rows[name]}"`);
+          if (!(tb > 0) && a.rows[name] !== b.rows[name]) say(`${name} (nothing taken back on it): "${a.rows[name]}", was "${b.rows[name]}"`);
           if (list.includes(NEUTRAL)) say(`${name}: neutral row with nothing taken back on it`);
           if (tb > 0) st.backOther++;
         }

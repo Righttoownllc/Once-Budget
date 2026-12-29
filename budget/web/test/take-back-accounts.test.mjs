@@ -257,7 +257,7 @@ test('one card: the link sits under Visa Demo, opens the Take back sheet at that
   await unmount();
 });
 
-test('two cards (Visa Demo $100.00, Store card $60.00 ready): one link for the whole card, after both rows, none under a row; the sheet opens at all $160.00; $50.00 takes from both ($68.75 / $41.25) and nothing says it comes from one card', async () => {
+test('two cards (Visa Demo $100.00, Store card $60.00 ready): one link for the whole card, after both rows, none under a row; the sheet opens at all $160.00; $50.00 comes off the older purchase (Visa Demo\'s of the 3rd: $50.00 left there, Store card\'s $60.00 of the 4th untouched; it was shared $68.75 / $41.25 in proportion) and the line names the card that changes', async () => {
   const loadD = await seed(budget({ store: 6000 }));
   let d = await loadD();
   same(ready(d).visa, 10000, 'Visa Demo'); same(ready(d).store, 6000, 'Store card');
@@ -289,8 +289,9 @@ test('two cards (Visa Demo $100.00, Store card $60.00 ready): one link for the w
   ok(!fromOne.test(text(tb)), `nothing says "from one card": ${text(tb)}`);
   same(eff(tb), 'Visa Demo\'s Ready to pay drops to $0.00; Store card\'s to $0.00. Ready to assign becomes $880.00, Card payoff -$160.00.', 'effect, all: both cards named');
   await type(amount(tb), '50');
-  same(eff(tb), 'Visa Demo\'s Ready to pay drops to $68.75; Store card\'s to $41.25. Ready to assign becomes $770.00, Card payoff -$50.00.', 'effect, $50.00');
-  same(moneySpans(find(x => hasCls(x, 'tbeffect') && within(x, tb), 'effect line')).join('|'), '$68.75|$41.25|$770.00|-$50.00', 'the line\'s amounts are money spans');
+  // By purchase date: the oldest unpaid purchase gives it up first (takeback-by-date.test.mjs).
+  same(eff(tb), 'Visa Demo\'s Ready to pay drops to $50.00. Ready to assign becomes $770.00, Card payoff -$50.00.', 'effect, $50.00');
+  same(moneySpans(find(x => hasCls(x, 'tbeffect') && within(x, tb), 'effect line')).join('|'), '$50.00|$770.00|-$50.00', 'the line\'s amounts are money spans');
   ok(!fromOne.test(text(tb)), 'nor at $50.00');
   await click(find(x => x.localName === 'button' && within(x, tb) && text(x) === 'Cancel', 'Cancel'));
   await wait(120); await act(() => {});
@@ -307,7 +308,7 @@ test('two cards (Visa Demo $100.00, Store card $60.00 ready): one link for the w
   await wait(160); await act(() => {});
   ok(doc.activeElement === links()[0], 'focus back on the link after taking back');
   d = await loadD();
-  same(ready(d).visa, 6875, 'Visa Demo after'); same(ready(d).store, 4125, 'Store card after'); same(rta(d), 77000, 'Ready to assign after');
+  same(ready(d).visa, 5000, 'Visa Demo after'); same(ready(d).store, 6000, 'Store card after'); same(rta(d), 77000, 'Ready to assign after');
   same(toasts.join('|'), 'Took $50.00 back to Ready to assign', 'toast');
   same((await store.historyList(5))[0].label, 'Took $50.00 back from Card payoff to Ready to assign', 'History');
   // The page with the new numbers: still two cards reachable, still the one link at the bottom.

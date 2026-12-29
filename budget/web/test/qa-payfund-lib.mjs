@@ -113,6 +113,8 @@ export const unmount = () => act(() => render(null, root));
 const { execSync } = await import('node:child_process');
 const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
 export let B0 = null, F0 = null, Views0 = null, noBase = false;
+// The release compared with: v1.75.10 (c80d263) unless QA_PAYFUND_REF names another commit (4add68a = v1.75.11).
+export const BASE_REF = /^[0-9a-f]{7,40}$/.test(process.env.QA_PAYFUND_REF || '') ? process.env.QA_PAYFUND_REF : 'c80d263';
 try {
   let dir = process.env.QA_PAYFUND_BASE;
   if (!dir) {
@@ -121,13 +123,13 @@ try {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-payfund-base-'));
     const d0 = dir;
     process.on('exit', () => { try { fs.rmSync(d0, { recursive: true, force: true }); } catch {} });
-    execSync(`git archive c80d263 budget/web/src | tar -x -C "${dir}"`, { cwd: top, stdio: 'pipe', shell: '/bin/bash' });
+    execSync(`git archive ${BASE_REF} budget/web/src | tar -x -C "${dir}"`, { cwd: top, stdio: 'pipe', shell: '/bin/bash' });
     fs.symlinkSync(fs.realpathSync(path.join(web, 'node_modules')), path.join(dir, 'budget/web/node_modules'));
   }
   B0 = await import(path.join(dir, 'budget/web/src/budget.js'));
   F0 = await import(path.join(dir, 'budget/web/src/features.js'));
   Views0 = { ...(await import(path.join(dir, 'budget/web/src/views/Accounts.jsx'))) };
-} catch (e) { noBase = 'no copy of v1.75.10 (git archive c80d263): ' + String(e.message).split('\n')[0]; }
+} catch (e) { noBase = `no copy of the baseline (git archive ${BASE_REF}): ` + String(e.message).split('\n')[0]; }
 
 // ---- Months and small helpers --------------------------------------------------------------------------------
 export const M = B.ym(), P1 = B.addMonths(M, -1), P2 = B.addMonths(M, -2), P3 = B.addMonths(M, -3), N = B.addMonths(M, 1), N2 = B.addMonths(M, 2);

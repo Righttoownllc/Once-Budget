@@ -2071,8 +2071,8 @@ export function takeBackWhere(sh, to = 'to') {
  * "not covered by the budget" line: [{ amount, text }], the sentence being fmt(amount) + text. Card
  * overspending rolled there is named as rolled; the card's share of the money taken back to Ready to
  * Assign (the coverage's `back`, a part of its `rolled`) as not set aside because of the take-back; a card
- * with both gets both. The take-back is one amount for all cards, shared out in a fixed order (coverageAll),
- * so the share can sit on a card no take-back lowered: the words never say it was this card's money.
+ * with both gets both. The take-back is one amount for all cards, taken off the oldest purchases with money set aside first
+ * (coverageAll), so the share can sit on a card no take-back lowered: the words never say it was this card's money.
  */
 export function payoffDebtLines(c, payoffName) {
   const name = payoffName || 'your payoff category', back = Math.max(0, Math.min(c?.back || 0, c?.rolled || 0)), rolled = (c?.rolled || 0) - back;

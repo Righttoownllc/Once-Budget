@@ -57,7 +57,7 @@ export const HELP = {
     <p>When you buy something with a card, the money comes out of that purchase's category and is set aside for the card. Paying this amount to the card keeps you from carrying debt.</p>
     <p>If it's less than the balance, part of the card is older debt or uncovered spending.</p>
     <p>Changed your mind? You can take this money back to Ready to assign: tap "Take back to Ready to assign…" in Ready to pay on the Accounts tab, or open your payoff category on the Budget tab. What you owe on the card stays the same.</p>
-    <p>Money taken back to Ready to assign and not refilled yet is one amount for all your cards, so what's left can show on a different card from the one the purchases were on, and is listed as "What's left after the take-back" instead of under a category.</p>
+    <p>Money taken back to Ready to assign and not refilled yet is one amount for all your cards. It comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money. To work out which of a card's purchases still have money, a payment to that card is counted against its newest purchases made before the payment, so a payment dated earlier than a purchase can't use that purchase's money. (In the budget's category figures a payment still pays the card's oldest purchases first.) On a card that gave some up, what's left is listed as "What's left after the take-back" instead of under a category.</p>
   </> },
 
   payfund: { title: 'Payments to fund', body: <>

@@ -677,6 +677,8 @@ button.catbtn span:first-child { overflow: hidden; text-overflow: ellipsis; whit
 button.catbtn.small { min-height: 0; padding: 4px 6px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .catsheet { max-height: 92vh; display: flex; flex-direction: column; gap: 8px; }
 .catsearch { width: 100%; }
+/* The title row and the field keep their height; only the list gives way (and scrolls) when the keyboard is up. */
+.catsheet > .handle, .catsheet > .row, .catsheet > .catsearch { flex-shrink: 0; }
 /* One line per category (name left, what's left right), grouped, so a long list stays quick to scan. */
 .catscroll { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
 .catscroll > * { flex-shrink: 0; }

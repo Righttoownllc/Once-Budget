@@ -6,10 +6,14 @@
 // take-backs, funding), compared with v1.75.10 (git archive c80d263). The long runs are qa-payfund-sweep.mjs
 // (engine, thousands of budgets) and qa-payfund-screen.mjs (every sentence on Accounts); the layout checks are
 // qa-payfund-screens.browser.mjs. Fictional data only.
+// Since "take-back by purchase date" (after v1.75.11): which card shows money that was taken back to Ready to assign
+// and not refilled goes by purchase date (coverageAll's `back`; qa-tbd-sweep.mjs sweeps that against v1.75.11), so
+// the checks here that compare one card's figure with v1.75.10 do so where nothing is taken back, and the totals
+// list holds the taken-back amount over all cards, not each card's share of it.
 // Run from budget/web:  node --no-warnings --test test/qa-payfund.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { B, F, B0, F0, Views, noBase, store, M, P1, N, T0, gen, situation, fundWith, takeBack, addPay, paidTo, payRow, rta, sumAsg, setAsg, lastDay, show, unmount, text, root, all, hasCls, maybe } from './qa-payfund-lib.mjs';
+import { B, F, B0, F0, Views, noBase, store, M, P1, N, T0, gen, situation, fundWith, takeBack, addPay, paidTo, payRow, rta, sumAsg, setAsg, lastDay, show, unmount, text, root, all, hasCls, maybe, tap } from './qa-payfund-lib.mjs';
 import { checkBudget, cnt as seen, ex as seenEx } from './qa-payfund-screen.mjs';
 
 const SEEDS = 400;
@@ -33,10 +37,14 @@ function totals(Bx, Fx, d) {
     out.push(m, v.ready_to_assign, v.rta_raw, v.cash ?? 0, v.assigned_future ?? 0, v.held_for_next ?? 0, v.borrowed_from_next ?? 0);
     for (const g of v.groups) for (const r of g.rows) out.push(r.assigned, r.activity, r.available, r.paid_down || 0);
     const c = Bx.coverageAll(d, m);
-    let rdy = 0, unc = 0, rolled = 0, from = 0;
-    for (const k of Object.keys(c).sort()) { rdy += c[k].ready; unc += c[k].uncovered; rolled += c[k].rolled; from += c[k].fromPayoff || 0; out.push(k, c[k].debt, c[k].uncategorized, c[k].overspent, c[k].back || 0, c[k].rolled + (c[k].fromPayoff || 0)); }
-    out.push('S', rdy, unc, rolled, from);
-    const h = Bx.payoffHeld(d, m); out.push(h.paidDown, h.takenBack);
+    let rdy = 0, unc = 0, rolled = 0, from = 0, back = 0;
+    // Per card: its debt, its uncategorized and overspent parts and, in a month with nothing taken back, Card payoff's
+    // part in all (set aside + not set aside). With money taken back, which card shows it goes by purchase date, so
+    // there the taken-back amount is in the list as its sum over the cards.
+    const h = Bx.payoffHeld(d, m);
+    for (const k of Object.keys(c).sort()) { rdy += c[k].ready; unc += c[k].uncovered; rolled += c[k].rolled; from += c[k].fromPayoff || 0; back += c[k].back || 0; out.push(k, c[k].debt, c[k].uncategorized, c[k].overspent, c[k].ready + c[k].uncovered, h.takenBack ? '-' : c[k].rolled + (c[k].fromPayoff || 0)); }
+    out.push('S', rdy, unc, rolled, from, back);
+    out.push(h.paidDown, h.takenBack);
   }
   if (d.prefs.payoff_category_id) {
     for (const m of [P1, M, N]) { const s = Fx.payoffSetAside(d, m), t = Fx.payoffTakeable(d, m, M); out.push('T', s.total, s.funded, s.spare, s.inPayoff, t.total, t.here, t.earlier); }
@@ -45,7 +53,7 @@ function totals(Bx, Fx, d) {
   const T = Fx.statusTiles(d, M); out.push(T.cash ?? 0, T.card ?? 0, T.payoffDebt ? T.payoffDebt.amount : 0);
   return out.join(',');
 }
-test('A. no total differs from v1.75.10: Ready to assign, every category row, Card payoff, set aside and takeable, each card\'s debt and taken-back share, the sums over cards (last, this and next month; also after a Fund and a take-back)', { skip: noBase }, () => {
+test('A. no total differs from v1.75.10: Ready to assign, every category row, Card payoff, set aside and takeable, each card\'s debt, the sums over cards of Ready to pay, not covered and the taken-back money (last, this and next month; also after a Fund and a take-back)', { skip: noBase }, () => {
   const bad = []; let n = 0;
   for (const { d, info } of cases) {
     const states = [d];
@@ -62,9 +70,10 @@ test('A. no total differs from v1.75.10: Ready to assign, every category row, Ca
 });
 
 // ---- B. Which card shows the money ----------------------------------------------------------------------
-test('B. a card\'s Ready to pay differs from v1.75.10 only in the plan\'s order, in a month with a payment to a card, and never to the loss of a card with nothing paid', { skip: noBase }, () => {
+test('B. with nothing taken back, a card\'s Ready to pay differs from v1.75.10 only in the plan\'s order, in a month with a payment to a card, and never to the loss of a card with nothing paid', { skip: noBase }, () => {
   const bad = []; let moved = 0;
   for (const { d, info } of cases) for (const m of [P1, M, N]) {
+    if (B.payoffHeld(d, m).takenBack) continue;   // money taken back and not refilled: placed by purchase date now
     if (per(B, d, m) === per(B0, d, m)) continue;
     moved++;
     if (!info.byPlan) bad.push(`seed ${info.seed}: differs in your own card order`);
@@ -75,12 +84,12 @@ test('B. a card\'s Ready to pay differs from v1.75.10 only in the plan\'s order,
   none(bad);
   assert.ok(moved >= 10, `the split differs on ${moved} month pages`);
 });
-test('B. no card becomes short, or more short, that has paid nothing this month; and while a minimum still waits no card holds more of Card payoff\'s money than its own unpaid minimum (v1.75.10 did)', { skip: noBase }, () => {
+test('B. no card becomes short, or more short, that has paid nothing this month (where nothing is taken back); and while a minimum still waits no card holds more of Card payoff\'s money than its own unpaid minimum (v1.75.10 did)', { skip: noBase }, () => {
   const bad = []; let was = 0;
   for (const { d, info } of cases) {
     if (!info.hasPayoff) continue;
     const P = F.paymentsToFund(d, M, T0), Q = F0.paymentsToFund(d, M, T0);
-    for (const l of P.lines) { const o = Q.lines.find(z => z.id === l.id); if ((!o || l.short > o.short) && !(paidTo(d, l.id) > 0)) bad.push(`seed ${info.seed}: ${l.id} short ${l.short}, was ${o ? o.short : 'not listed'}`); }
+    if (!B.payoffHeld(d, M).takenBack) for (const l of P.lines) { const o = Q.lines.find(z => z.id === l.id); if ((!o || l.short > o.short) && !(paidTo(d, l.id) > 0)) bad.push(`seed ${info.seed}: ${l.id} short ${l.short}, was ${o ? o.short : 'not listed'}`); }
     if (!info.byPlan) continue;
     const plan = B.debtList(d), left = p => (p.excluded ? 0 : Math.max(0, p.min - paidTo(d, p.id)));
     for (const [Bx, isNew] of [[B, true], [B0, false]]) {
@@ -127,12 +136,12 @@ test('B. the month a payment counts for: the last day of last month and the 1st 
 });
 
 // ---- C. Fund buttons ------------------------------------------------------------------------------------
-test('C. every Fund amount and Fund all: costs Ready to assign exactly that, leaves the card as funded as funding gets it, a cent less does not; none is larger than on v1.75.10; none gives another card more than its unpaid minimum', { skip: noBase }, () => {
+test('C. every Fund amount and Fund all: costs Ready to assign exactly that, leaves the card as funded as funding gets it, a cent less does not; with nothing taken back none is larger than on v1.75.10; none gives another card more than its unpaid minimum', { skip: noBase }, () => {
   const bad = []; let rows = 0, fell = 0, same = 0;
   for (const { d, info } of cases) {
     if (!info.hasPayoff) continue;
     const say = m => bad.push(`seed ${info.seed}: ${m}`);
-    const P = F.paymentsToFund(d, M, T0), Q = F0.paymentsToFund(d, M, T0), c0 = B.coverageAll(d, M), plan = B.debtList(d);
+    const P = F.paymentsToFund(d, M, T0), Q = F0.paymentsToFund(d, M, T0), c0 = B.coverageAll(d, M), plan = B.debtList(d), tb0 = B.payoffHeld(d, M).takenBack;
     const deficit = Math.max(0, -(payRow(d)?.available || 0)), most = deficit ? B.coverageAll(fundWith(F, d, deficit), M) : c0;
     const left = p => (p.excluded ? 0 : Math.max(0, p.min - paidTo(d, p.id)));
     const short = x => Object.fromEntries(F.paymentsToFund(x, M, T0).lines.map(l => [l.id, l.short]));
@@ -148,18 +157,20 @@ test('C. every Fund amount and Fund all: costs Ready to assign exactly that, lea
       if (l.fund > 1 && B.coverageAll(fundWith(F, d, l.fund - 1), M)[l.id].ready >= best) say(`${l.id}: a cent less than ${l.fund} is enough`);
       if (info.byPlan && !l.planOut) for (const p of plan) { if (p.id === l.id || !c1[p.id]) continue; const f1 = c1[p.id].fromPayoff || 0; if (f1 > (c0[p.id].fromPayoff || 0) && f1 > left(p)) say(`${l.id}: its Fund gives ${p.id} ${f1}, beyond its unpaid minimum ${left(p)}`); }
       const o = Q.lines.find(z => z.id === l.id);
-      if (o && o.fund > 0) { if (l.fund > o.fund) say(`${l.id}: Fund ${l.fund}, was ${o.fund}`); else if (l.fund < o.fund) fell++; else same++; }
+      // With money taken back the Fund amount goes with the card's share of it (a card whose purchases are the oldest is refilled last): compared where none is.
+      if (o && o.fund > 0 && !tb0) { if (l.fund > o.fund) say(`${l.id}: Fund ${l.fund}, was ${o.fund}`); else if (l.fund < o.fund) fell++; else same++; }
     }
     if (P.fundAll > 0) {
       const a = fundWith(F, d, P.fundAll), after = F.paymentsToFund(a, M, T0);
       if (rta(d) - rta(a) !== P.fundAll) say(`Fund all ${P.fundAll} costs ${rta(d) - rta(a)}`);
       if (after.fundAll !== 0 || after.lines.some(l => l.fund > 0)) say(`still fundable after Fund all ${P.fundAll}`);
       if (P.fundAll > 1 && !F.paymentsToFund(fundWith(F, d, P.fundAll - 1), M, T0).lines.some(l => l.fund > 0)) say(`a cent less than Fund all ${P.fundAll} is enough`);
-      if (Q.fundAll > 0 && P.fundAll > Q.fundAll) say(`Fund all ${P.fundAll}, was ${Q.fundAll}`);
+      if (Q.fundAll > 0 && !tb0 && P.fundAll > Q.fundAll) say(`Fund all ${P.fundAll}, was ${Q.fundAll}`);
     }
   }
   none(bad);
-  assert.ok(rows >= 250 && fell >= 8 && same >= 200, `${rows} rows, ${fell} smaller than on v1.75.10, ${same} the same`);
+  // (Most rows with a Fund are in budgets with money taken back; those are not compared with v1.75.10 any more.)
+  assert.ok(rows >= 250 && fell >= 8 && same >= 15, `${rows} rows, ${fell} smaller than on v1.75.10, ${same} the same`);
 });
 test('C. the Fund sheet says what the Fund does: each card it names ends at the figure said, no other card changes, and the taken-back amount is what this Fund refills', () => {
   const bad = []; let sheets = 0, refills = 0;
@@ -229,15 +240,20 @@ test('D. Accounts, every generated budget: head figures, each row\'s sentence cl
   assert.ok(!seen["D: the line's amount differs from all that is taken back and not refilled (payoffHeld)"], 'line = taken back');
   assert.ok(!seen['D: a row says more taken-back money is refilled than the Ready to pay line says was taken back'], 'rows within the line');
 });
-test('D. the example on screen, avalanche order: "$49.92 short · $1,075.00 to fund", Store card\'s sentence, Visa Demo\'s neutral row and the one line', async () => {
+test('D. the example on screen, avalanche order: "$89.92 short · $1,075.00 to fund", Store card\'s sentence, the one line, and the $40.00 on Gold Demo, whose purchase it paid for, under its category', async () => {
   const d = situation(USER)[5];
   await show(Views.Accounts, d);
   const t = text(root);
-  assert.match(t, /Payments to fund ?\$49\.92 short · \$1,075\.00 to fund/);
+  // Visa Demo gave up the $1,050.00 (its Groceries purchase of the 5th is the oldest with money set aside) and is $64.92 short; Store card $25.00.
+  assert.match(t, /Payments to fund ?\$89\.92 short · \$1,075\.00 to fund/);
   assert.match(t, /Funding it takes \$1,075\.00: \$1,050\.00 you took back to Ready to assign is refilled first\./);
-  assert.match(t, /\$1,050\.00 was taken back to Ready to assign and isn't refilled yet\. It's one amount for all your cards, so what's left can show on a different card from the one the purchases were on\./);
-  assert.match(t, /Where the \$40\.00 comes from ?What's left after the take-back ?\$40\.00/);
-  assert.doesNotMatch(text(maybe(n => hasCls(n, 'rtpcard'))), /Groceries|Fuel|Misc/);
+  assert.match(t, /\$1,050\.00 was taken back to Ready to assign and isn't refilled yet\. It's one amount for all your cards: it comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money\./);
+  // The $40.00 is Gold Demo's (today's Misc purchase, the newest): it gave nothing up, so its row names the category.
+  const rtp = maybe(n => hasCls(n, 'rtpcard')), row = all(rtp).find(n => hasCls(n, 'rtprow')), open = all(row).find(n => n.localName === 'button' && hasCls(n, 'linkish'));
+  assert.match(text(row), /^Gold Demo/);
+  if (open.attributes['aria-expanded'] !== 'true') await tap(open);
+  assert.match(text(maybe(n => hasCls(n, 'rtpcard'))), /Where the \$40\.00 comes from ?Misc · this month's purchases ?\$40\.00/);
+  assert.doesNotMatch(text(maybe(n => hasCls(n, 'rtpcard'))), /What's left after the take-back|Groceries|Fuel|Visa Demo/);
   await unmount();
 });
 
@@ -246,16 +262,26 @@ test('D (was open, F2). a card left out of the debt plan, behind ANOTHER left-ou
   assert.ok(screenBad, 'the screen sweep ran');
   none(screenBad.filter(x => KNOWN.test(x)));
 });
-test('E (was open, F1). the account page does not say "$40.00 was set aside for this card and taken back to Ready to assign" under Gold Demo, whose money was never taken back: it says the $40.00 is not set aside because of the take-back, one amount for all cards', async () => {
+test('E (was open, F1; the example by purchase date). Gold Demo, whose $40.00 was never taken back, shows it as Ready to pay with no take-back sentence; Visa Demo, whose $1,050.00 was, says that amount is not set aside because of the take-back', async () => {
   const d = situation(USER)[5];
-  assert.equal(per(B, d), 'gold 0, store 0, visa 4000');
+  // Both take-backs took Visa Demo's $1,050.00 (Groceries, the 5th); Gold Demo's $40.00 (Misc, today, covered) was never taken back.
+  assert.equal(per(B, d), 'gold 4000, store 0, visa 0');
+  const c = B.coverageAll(d, M);
+  assert.ok((c.visa.back || 0) === 105000 && !(c.gold.back > 0) && !(c.store.back > 0), 'the take-back is on Visa Demo');
   await show(Views.AccountDetail, d, { id: 'gold' });
-  const t = text(root);
+  const g = text(root);
   await unmount();
-  // Both take-backs took Visa Demo's $1,050.00; Gold Demo's $40.00 (Misc, covered) was never taken back.
-  assert.doesNotMatch(t, /\$40\.00 was set aside for this card and taken back to Ready to assign/);
-  assert.doesNotMatch(t, /set aside for this card|taken back from this card/);
-  assert.match(t, /\$40\.00 isn't set aside because money for card payments was taken back to Ready to assign \(one amount for all your cards\): fund it on the Budget tab\./);
+  assert.doesNotMatch(g, /taken back to Ready to assign|set aside for this card|taken back from this card/);
+  assert.match(g, /Ready to pay \$40\.00/);
+  assert.match(g, /Where the \$40\.00 comes from ?Misc · this month's purchases ?\$40\.00/);
+  await show(Views.AccountDetail, d, { id: 'visa' });
+  const v = text(root);
+  await unmount();
+  assert.doesNotMatch(v, /set aside for this card|taken back from this card/);
+  assert.match(v, /\$1,050\.00 isn't set aside because money for card payments was taken back to Ready to assign \(one amount for all your cards\): fund it on the Budget tab\./);
+  // True: putting the $1,050.00 back sets exactly that aside for Visa Demo again and moves no other card.
+  const a = B.coverageAll(fundWith(F, d, 105000), M);
+  assert.ok(a.visa.ready === 105000 && a.gold.ready === 4000 && a.store.ready === 0, 'refilled');
 });
 
 // ---- Open (found in the wording pass; the amounts are v1.75.10's) ------------------------------------------

@@ -317,11 +317,13 @@ test('D3-c. both on one card ($100.00 rolled, then $50.00 of a funded purchase\'
   assert.ok(says(c) === "$100.00 is card overspending rolled into Card payoff: fund it on the Budget tab. $50.00 isn't set aside because money for card payments was taken back to Ready to assign (one amount for all your cards): fund it on the Budget tab.", says(c));
 });
 
-test('D3-d. taken back from two cards with no debt held in Card payoff: each card\'s share is named, the shares add up to what was taken, and no card\'s `back` is more than its `rolled`', () => {
+test('D3-d. taken back from two cards with no debt held in Card payoff: the share is named on the card whose purchase is older (by purchase date; it was in proportion, $46.67 / $23.33), the shares add up to what was taken, and no card\'s `back` is more than its `rolled`', () => {
   const d = { ...blank([buy('visa', 10000, M + '-05', 'groc'), buy('shop', 5001, M + '-06', 'groc')], [{ category_id: 'groc', month: M, assigned: 30000, deleted: 0 }, { category_id: 'pay', month: M, assigned: -7000, deleted: 0 }]), prefs: { payoff_category_id: 'pay', roll_card_overspending: '0' } };
   const v = cov(d, 'visa'), s = cov(d, 'shop');
-  assert.ok(v.rolled + s.rolled === 7000 && v.back === v.rolled && s.back === s.rolled, JSON.stringify([v, s]));
+  assert.ok(v.rolled + s.rolled === 7000 && (v.back || 0) === v.rolled && (s.back || 0) === s.rolled, JSON.stringify([v, s]));
   assert.ok(v.ready + s.ready === 15001 - 7000);
+  // Visa Demo's $100.00 of the 5th is older than the other card's $50.01 of the 6th: all $70.00 comes off it.
+  assert.ok(v.back === 7000 && v.ready === 3000 && s.back === undefined && s.ready === 5001, JSON.stringify([v, s]));
 });
 
 test('D3-e. generated budgets: `back` is only a label: never more than `rolled`, never more in all than what was taken back, and always there when a card shows Card payoff\'s shortfall while no card has debt held in it and money was taken back', () => {

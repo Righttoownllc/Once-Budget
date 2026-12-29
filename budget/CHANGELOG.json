@@ -1,5 +1,25 @@
 [
   {
+    "version": "1.75.13",
+    "date": "2026-12-29",
+    "changes": [
+      "Money taken back to Ready to assign now comes off the oldest purchases that still have money set aside, whichever card they are on, so your newest purchases keep their money. Example: purchases on Visa Demo, a take-back, then a new $41.00 Misc purchase on Gold Demo: the $41.00 Ready to pay shows on Gold Demo (it used to show on Visa Demo). No total changes; only which card shows the money",
+      "Paying a card what it shows now uses up that card's own Ready to pay first, so other cards are far less likely to move. A payment dated earlier than a purchase on the same card can't use that purchase's money, so another card can still show less",
+      "Because the split between cards can differ, Payments to fund can show a different card as short, and a different Fund amount, than before while a take-back is outstanding",
+      "The Ready to pay card and Help explain the rule in plain words"
+    ]
+  },
+  {
+    "version": "1.75.12",
+    "date": "2026-12-29",
+    "changes": [
+      "Search results show whether each transaction is cleared, with the same circle as an account's list: tap it to mark the transaction cleared or uncleared without opening it. Reconciled ones show a locked R, and a purchase with a tip still waiting asks first",
+      "Choosing a category: the search field is ready as soon as the sheet opens, so on a phone the keyboard comes up and you can type straight away. On a screen too short for the keyboard and the tiles together (a phone held sideways, very large text on a small phone) the sheet opens as before",
+      "The category sheet's search field no longer moves while you type, and the list keeps its place when the keyboard opens or closes",
+      "Searching inside one account no longer lists other accounts' transactions that matched by memo, category or amount"
+    ]
+  },
+  {
     "version": "1.75.11",
     "date": "2026-12-28",
     "changes": [

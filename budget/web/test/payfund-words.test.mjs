@@ -34,9 +34,11 @@ async function page(d, id) {
 }
 test('F1. the worked example, both plan orders: each card\'s page says its share isn\'t set aside because of the take-back (one amount for all cards), never that it was this card\'s money', async () => {
   // Both take-backs lowered Visa Demo's Ready to pay ($1,050.00 in all); Gold Demo's and Store card's never.
-  // Snowball: the $1,050.00 not refilled all shows on Visa Demo. Avalanche: $1,010.00 on Visa Demo and $40.00 on
-  // Gold Demo (the old words said "$40.00 was set aside for this card and taken back" there).
-  for (const [plan, want] of [[{}, { visa: 105000, gold: 0, store: 0 }], [USER, { visa: 101000, gold: 4000, store: 0 }]]) {
+  // The $1,050.00 not refilled all shows on Visa Demo, in either order: it comes off the oldest unpaid purchases
+  // (Visa Demo's of the 5th and 6th), and Gold Demo's $40.00 of the 28th keeps its money (takeback-by-date.test.mjs).
+  // It was $1,010.00 on Visa Demo and $40.00 on Gold Demo in the avalanche order, where the plan's order decided it
+  // (the old words said "$40.00 was set aside for this card and taken back" there).
+  for (const [plan, want] of [[{}, { visa: 105000, gold: 0, store: 0 }], [USER, { visa: 105000, gold: 0, store: 0 }]]) {
     const d = situation(plan)[5], c = B.coverageAll(d, M);
     for (const id of ['visa', 'gold', 'store']) {
       assert.ok((c[id].back || 0) === want[id], `${id}: share ${c[id].back || 0}`);
@@ -49,8 +51,13 @@ test('F1. the worked example, both plan orders: each card\'s page says its share
       assert.ok(!AMT.test(shown), `${id}: the amount is in a .money element (Hide balances): ${shown.slice(0, 80)}`);
     }
   }
+  // Gold Demo's page: the $900.00 held in Card payoff, and nothing about a take-back (its $40.00 is Ready to pay).
   const { t } = await page(situation(USER)[5], 'gold');
-  assert.match(t, /\$940\.00 not covered by the budget\. \$900\.00 is card overspending rolled into Card payoff: fund it on the Budget tab\. \$40\.00 isn't set aside because money for card payments was taken back to Ready to assign \(one amount for all your cards\): fund it on the Budget tab\./);
+  assert.match(t, /\$900\.00 not covered by the budget\. \$900\.00 is card overspending rolled into Card payoff: fund it on the Budget tab\./);
+  assert.doesNotMatch(t, /taken back to Ready to assign/);
+  // Visa Demo's: all of its balance.
+  const v = (await page(situation(USER)[5], 'visa')).t;
+  assert.match(v, /\$1,900\.00 not covered by the budget\. \$850\.00 is in overspent categories — cover them on the Budget tab\. \$1,050\.00 isn't set aside because money for card payments was taken back to Ready to assign \(one amount for all your cards\): fund it on the Budget tab\./);
 });
 test('F1. generated budgets: the sentence is on the page of every card carrying a share and of no other, with the share as its amount; the shares add up to no more than all that is taken back', async () => {
   const bad = []; let pages = 0, never = 0;

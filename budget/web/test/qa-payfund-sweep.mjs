@@ -1,5 +1,7 @@
 // QA helper (not a test; run by hand): the engine sweep for payfund-fix, new tree against v1.75.10.
 //   SEEDS=3000 node --no-warnings test/qa-payfund-sweep.mjs
+// Against v1.75.11 (QA_PAYFUND_REF=4add68a) since take-back by purchase date: section B (which card shows the money,
+// card by card against the baseline) then holds only where nothing is taken back, and is skipped where something is.
 // A: totals identical. B: per-card differences classified. C: Fund amounts. Prints counts and the first examples.
 import { B, F, B0, F0, noBase, M, P1, P2, N, N2, T0, gen, situation, fundWith, takeBack, paidTo, addPay, payRow, rta, sumAsg, setAsg, lastDay } from './qa-payfund-lib.mjs';
 if (noBase) { console.log(noBase); process.exit(2); }
@@ -20,7 +22,8 @@ function totals(Bx, Fx, d) {
     let rdy = 0, unc = 0, rolled = 0, from = 0, back = 0;
     for (const k of Object.keys(c).sort()) {
       rdy += c[k].ready; unc += c[k].uncovered; rolled += c[k].rolled; from += c[k].fromPayoff || 0; back += c[k].back || 0;
-      out.push(k, c[k].debt, c[k].uncategorized, c[k].overspent, c[k].back || 0, c[k].rolled + (c[k].fromPayoff || 0), c[k].ready + c[k].uncovered);
+      // Per card only what the placing of the take-back cannot move (its share of it, `back`, goes by purchase date: qa-tbd-sweep.mjs).
+      out.push(k, c[k].debt, c[k].uncategorized, c[k].overspent, c[k].fromPayoff || 0, c[k].ready + c[k].uncovered);   // (fromPayoff per card: the same as v1.75.11's, not v1.75.10's)
     }
     out.push('S', rdy, unc, rolled, from, back);
     const h = Bx.payoffHeld(d, m); out.push(h.paidDown, h.takenBack);
@@ -68,6 +71,7 @@ for (let seed = FROM; seed < FROM + SEEDS; seed++) {
     // ---------------- B. per-card differences ----------------
     const plan = B.debtList(d), planById = Object.fromEntries(plan.map(p => [p.id, p]));
     for (const m of [P1, M, N]) {
+      if (B.payoffHeld(d, m).takenBack) { inc('B: month pages with money taken back (split by purchase date: not compared card by card)'); continue; }
       const a = perCard(B, d, m), b = perCard(B0, d, m);
       inc('B: month pages compared');
       const anyPaid = info.budgetCards.some(id => paidTo(d, id, m) > 0);
@@ -97,15 +101,16 @@ for (let seed = FROM; seed < FROM + SEEDS; seed++) {
       const hog = plan.filter(p => c[p.id] && (c[p.id].fromPayoff || 0) > left(p));
       if (hog.length) { if (tag === 'new') say('B: BAD new parks money on a card beyond its unpaid minimum while another waits', `${hog.map(p => p.id + ' holds ' + c[p.id].fromPayoff + ' left ' + left(p)).join(', ')}; waiting ${waiting.map(p => p.id).join()}`); else inc('B: baseline parks money on a paid card while another card\'s minimum waits (budgets)'); }
     }
-    // Who is listed as short.
-    if (info.hasPayoff) {
+    // Who is listed as short (against the baseline: where nothing is taken back).
+    const tbNow = B.payoffHeld(d, M).takenBack;
+    if (info.hasPayoff && !tbNow) {
       const P = F.paymentsToFund(d, M, T0), Q = F0.paymentsToFund(d, M, T0);
       const sA = P.lines.reduce((s, l) => s + l.short, 0), sB = Q.lines.reduce((s, l) => s + l.short, 0);
       if (sA < sB) inc('B: total "short" smaller than baseline'); else if (sA > sB) inc('B: total "short" larger than baseline'); else inc('B: total "short" as baseline');
       for (const l of P.lines) { const o = Q.lines.find(z => z.id === l.id); if (!o) { inc('B: card listed short now, not on baseline'); if (!(paidTo(d, l.id) > 0)) say('B: BAD a card with nothing paid became short', `${l.id} short ${l.short}`); } else if (l.short > o.short) { inc('B: card more short than on baseline'); if (!(paidTo(d, l.id) > 0)) say('B: BAD an unpaid card is more short', `${l.id} ${l.short} was ${o.short}`); } }
     }
     // Pay each card exactly what it shows: does another card's Ready to pay drop?
-    for (const id of info.budgetCards) {
+    if (!tbNow) for (const id of info.budgetCards) {
       const drops = {};
       for (const [Bx, tag] of [[B, 'new'], [B0, 'base']]) {
         const c = Bx.coverageAll(d, M);
@@ -157,11 +162,12 @@ for (let seed = FROM; seed < FROM + SEEDS; seed++) {
           const f1 = c1[p.id].fromPayoff || 0, f0 = c0[p.id].fromPayoff || 0;
           if (f1 > f0 && f1 > left(p)) say('C: BAD a Fund amount gives another card more than its unpaid minimum', `${l.id} fund ${l.fund}: ${p.id} ${f0} -> ${f1}, left ${left(p)}, paid ${paidTo(d, p.id)}`);
         }
+        if (tbNow) { inc('C: rows with money taken back (Fund amount not compared with the baseline)'); continue; }
         if (!o || !(o.fund > 0)) { inc('C: vs baseline: row has a Fund only now'); continue; }
         if (l.fund < o.fund) inc('C: vs baseline: Fund amount FELL'); else if (l.fund > o.fund) { say('C: vs baseline: Fund amount ROSE', `${l.id}: ${l.fund} was ${o.fund}; short ${l.short} was ${o.short}; paid ${paidTo(d, l.id)}`); } else inc('C: vs baseline: Fund amount unchanged');
         // The baseline's amount, on the baseline: did it include a met minimum?
       }
-      for (const o of Q.lines) if (o.fund > 0 && !P.lines.some(l => l.id === o.id && l.fund > 0)) { const l = P.lines.find(z => z.id === o.id); if (!l) inc('C: vs baseline: row had a Fund on baseline, card is not short now (not listed)'); else say('C: vs baseline: row had a Fund on baseline, is listed now WITHOUT one', `${o.id}: was fund ${o.fund} short ${o.short}; now short ${l.short} left ${l.left}`); }
+      if (!tbNow) for (const o of Q.lines) if (o.fund > 0 && !P.lines.some(l => l.id === o.id && l.fund > 0)) { const l = P.lines.find(z => z.id === o.id); if (!l) inc('C: vs baseline: row had a Fund on baseline, card is not short now (not listed)'); else say('C: vs baseline: row had a Fund on baseline, is listed now WITHOUT one', `${o.id}: was fund ${o.fund} short ${o.short}; now short ${l.short} left ${l.left}`); }
       // Baseline's own amounts against the same rule (to show the rule bites).
       if (info.byPlan) { const b0 = B0.coverageAll(d, M); for (const l of Q.lines) { if (!(l.fund > 0) || planById[l.id]?.excluded) continue; const b1 = B0.coverageAll(fundWith(F0, d, l.fund), M); if (plan.some(p => p.id !== l.id && b1[p.id] && (b1[p.id].fromPayoff || 0) > (b0[p.id].fromPayoff || 0) && b1[p.id].fromPayoff > left(p))) inc('C: baseline rows whose Fund amount carried a minimum already met'); } }
       if (P.fundAll > 0) {
@@ -173,8 +179,8 @@ for (let seed = FROM; seed < FROM + SEEDS; seed++) {
         if (P.fundAll > 1 && !F.paymentsToFund(fundWith(F, d, P.fundAll - 1), M, T0).lines.some(l => l.fund > 0)) say('C: BAD a cent less than Fund all is enough', `${P.fundAll}`);
         if (P.fundAll < Math.max(...P.lines.map(l => l.fund))) say('C: BAD Fund all below a row', '');
         if (P.fundAll > deficit) say("C: BAD Fund all over the category's debt", '');
-        if (Q.fundAll > 0) { if (P.fundAll < Q.fundAll) inc('C: vs baseline: Fund all FELL'); else if (P.fundAll > Q.fundAll) say('C: vs baseline: Fund all ROSE', `${P.fundAll} was ${Q.fundAll}`); else inc('C: vs baseline: Fund all unchanged'); } else inc('C: vs baseline: Fund all only now');
-      } else if (Q.fundAll > 0) inc('C: vs baseline: Fund all only on baseline');
+        if (tbNow) inc('C: Fund all with money taken back (not compared with the baseline)'); else if (Q.fundAll > 0) { if (P.fundAll < Q.fundAll) inc('C: vs baseline: Fund all FELL'); else if (P.fundAll > Q.fundAll) say('C: vs baseline: Fund all ROSE', `${P.fundAll} was ${Q.fundAll}`); else inc('C: vs baseline: Fund all unchanged'); } else inc('C: vs baseline: Fund all only now');
+      } else if (Q.fundAll > 0 && !tbNow) inc('C: vs baseline: Fund all only on baseline');
       // Said and happened: the Fund sheet's sentence against what the write does.
       const names = Object.fromEntries(d.accounts.map(a => [a.name, a.id]));
       const sheets = P.lines.filter(l => l.fund > 0).map(l => [l.fund, [l.name], l.refill.cards + l.refill.other]);

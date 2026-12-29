@@ -379,7 +379,7 @@ function oldPage(d, m) {
   return { rta: v.ready_to_assign + newPaid - paid, avail, cov: oldCoverage(d, m, avail) };
 }
 test('P7. a budget with no card payment or refund: every page is what v1.75.4 showed (Ready to assign, every Available, every card\'s Ready to pay and what is not covered, part by part)', () => {
-  const bad = []; let n = 0, pages = 0, heldB = 0, looseB = 0, backs = 0;
+  const bad = []; let n = 0, pages = 0, heldB = 0, looseB = 0, backs = 0, splitByDate = 0;
   // More such budgets than the 2,100 hold: the first 900 again with every card payment and refund left out, and
   // their month-end rolls made again on that history (a roll's record belongs to the history it was made on).
   const quiet = [];
@@ -409,22 +409,29 @@ test('P7. a budget with no card payment or refund: every page is what v1.75.4 sh
       // The one intended difference (Take back, below): Card payoff assigned below what was put in, beyond
       // the debt held there. v1.75.4 showed that shortfall on no card when any card had held debt (and shared
       // it out when none had); now it always comes off the cards' Ready to pay (`back`, part of `rolled`).
-      // Where no card shows held debt, v1.75.4's sharing-out is still the number: there `back` only names the
-      // part of that same `rolled` that was taken back (QA gate D3), so nothing is added to v1.75.4's figures.
+      // Where no card shows held debt, v1.75.4's sharing-out is still the number in all: there `back` only names
+      // the part of that same `rolled` that was taken back (QA gate D3), so nothing is added to v1.75.4's figures.
+      // Which card shows the taken-back part goes by purchase date now (the oldest unpaid purchases give it up
+      // first: takeback-by-date.test.mjs), no longer in proportion: on such a page the cards' Ready to pay, not
+      // covered and `rolled` are v1.75.4's summed over the cards, and the rest card by card as before.
       const ph = B.payoffHeld(d, m).byCard;
       const heldShown = d.accounts.some(a => a.type === 'credit' && a.on_budget && c[a.id]?.debt > 0 && Math.min(ph[a.id]?.held || 0, c[a.id].debt - Math.min(c[a.id].debt, (c[a.id].uncategorized || 0) + (c[a.id].overspent || 0))) > 0);
+      const byDate = !heldShown && Object.keys(o.cov).some(id => c[id]?.back > 0), sums = { ready: 0, uncovered: 0, rolled: 0 };
       for (const id of Object.keys(o.cov)) {
         const named = c[id]?.back || 0, back = heldShown ? named : 0;
         if (named) { backs++; if (!(B.payoffHeld(d, m).takenBack >= named)) bad.push(`${tag} ${m} ${id}: back ${named} without a loose shortfall`); }
         for (const k of ['debt', 'ready', 'uncovered', 'uncategorized', 'overspent', 'rolled', 'fromPayoff']) {
+          if (byDate && k in sums) { sums[k] += (c[id]?.[k] || 0) - (o.cov[id][k] || 0); continue; }
           const was = (o.cov[id][k] || 0) + (k === 'uncovered' || k === 'rolled' ? back : k === 'ready' ? -back : 0);
           if (was !== (c[id]?.[k] || 0)) bad.push(`${tag} ${m} ${id}: ${k} ${c[id]?.[k]}, v1.75.4 ${o.cov[id][k]}${back ? ` (back ${back})` : ''}`);
         }
+        if (byDate && !(c[id].ready >= 0 && c[id].ready + c[id].uncovered === c[id].debt && named <= c[id].rolled)) bad.push(`${tag} ${m} ${id}: bounds`);
       }
+      if (byDate) { splitByDate++; for (const [k, x] of Object.entries(sums)) if (x) bad.push(`${tag} ${m}: the cards' ${k} in all is ${x} off v1.75.4's`); }
     }
   }
   assert.ok(n >= 900 && heldB >= 300 && looseB >= 20, `${n} budgets (${pages} pages), ${heldB} with debt held in Card payoff, ${looseB} with a loose shortfall`);
-  console.log(`# P7: ${n} budgets with no card payment or refund, ${pages} pages; ${backs} card-pages where a loose shortfall now comes off Ready to pay`);
+  console.log(`# P7: ${n} budgets with no card payment or refund, ${pages} pages; ${backs} card-pages where a loose shortfall now comes off Ready to pay; ${splitByDate} pages with no held debt shown where the taken-back part goes by purchase date (sums as v1.75.4's)`);
   fail(bad);
 });
 

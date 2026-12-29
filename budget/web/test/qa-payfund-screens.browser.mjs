@@ -123,7 +123,7 @@ const reachable = (page, sel) => page.evaluate(async sel => {
 const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
 const SCEN = (process.env.SCEN || 'end,long,part,order,out,eight,words,wordslong,out2').split(',');
 const facts = {};
-for (const scen of SCEN) for (const width of [426, 864]) for (const scheme of ['light', 'dark']) {
+for (const scen of SCEN) for (const width of (process.env.WIDTHS || '426,864').split(',').map(Number)) for (const scheme of (process.env.SCHEMES || 'light,dark').split(',')) {
   const tag = `${scen}-${width}-${scheme}${fontPx !== 16 ? '-f' + fontPx : ''}${textZoom !== 1 ? '-z' + textZoom : ''}`;
   const rows = JSON.parse(readFileSync(join(scenDir, `scen-${scen}.json`), 'utf8'));
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme, reducedMotion: 'reduce', serviceWorkers: 'block' });
