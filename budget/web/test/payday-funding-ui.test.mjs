@@ -797,12 +797,12 @@ test('next month: one category with a bill this month and one next month, in the
   assert.ok(toasts.pop() === 'Car loan +$250.00 in February · funded for its bill' && febAssigned(d, 'carloan') === 40000 && text(payTile()) === 'Before payday✓ $0.00');
 });
 
-test('next month: an overspent category whose bill is due in February says so, and asks for the overspending in February', async () => {
+test('next month: an overspent category whose bill is due in February says so, and covers the overspending in January first', async () => {
   // Electric: $80.00 spent with nothing assigned (debit), its $400.00 bill is due Feb 4.
   const d = await ahead({ scheduled: [...AHEADBILLS, sched('e2', 'elec', 40000, '2027-02-04', { payee: 'Power Co' })], feb: { rent: 220000, carloan: 40000 }, txs: [{ id: 'o', account_id: 'chk', amount: -8000, date: '2027-01-20', category_id: 'elec', payee: 'Corner Shop' }] });
   await show(d); await click(payTile());
   const rows = byCls('frow2').map(text).map(noIcons);
-  assert.ok(rows.join(' | ') === 'ElectricDue Thu, Feb 4 · $400.00 bill$80.00 overspent in February · needs $480.00Fund puts $480.00 into February, the month the bill is due.Fund $480.00', rows.join(' | '));
+  assert.ok(rows.join(' | ') === 'ElectricDue Thu, Feb 4 · $400.00 bill$80.00 overspent in February · needs $480.00Fund puts $80.00 into January to cover the overspending and $400.00 into February, the month the bill is due.Fund $480.00', rows.join(' | '));
 });
 
 // ---- QA round on the next-month rule ---------------------------------------------------------------------------
@@ -970,4 +970,156 @@ test('QA D3 on screen: the note names what is beyond the bill as February\'s Ava
   const note = byCls('fnote').find(n => text(n).startsWith('Not listed'));
   assert.ok(text(note) === 'Not listed: Electric needs $94.11 more by Wed, Feb 10: its $57.02 bill and the $37.09 its Available in February is below $0.00, which counts the $94.11 it is overspent now. That is after the Fri, Feb 5 payday, so it can wait for that paycheck.', text(note));
   assert.ok(moneyHidden(note));
+});
+
+// ---- This month's overspending is covered first (the owner's decision) -------------------------------------------
+// Rent: $2,200.00 assigned and paid in January, and $50.00 more spent (debit): January's Available is -$50.00. Its
+// $1,200.00 bill is due Mon, Feb 1 (before the Feb 5 payday). `febRent` is what February has assigned to it.
+const RENTOVER = febRent => ({ scheduled: [sched('s-rent', 'rent', 120000, '2027-02-01', { payee: 'Maple Court' }), AHEADBILLS[1]], feb: { rent: febRent, carloan: 40000 },
+  txs: [{ id: 'o', account_id: 'chk', amount: -5000, date: '2027-01-20', category_id: 'rent', payee: 'Corner Shop' }] });
+const tile = k => text(find(n => n.localName === 'button' && hasCls(n, 't-' + k), `the ${k} tile`));
+/** The change the last tap made: `rows` writes in one History entry named `label`; then its Undo. */
+async function undoOne(n0, label, rows) {
+  const hist = (await store.db.history.toArray()).slice(n0);
+  assert.ok(hist.length === rows && new Set(hist.map(x => x.batch)).size === 1, `one History entry for ${rows} writes: ${hist.map(x => `${String(x.batch).slice(0, 4)} ${x.label}`).join(' | ')}`);
+  const latest = (await store.historyList(3))[0];
+  assert.ok(latest.batch === hist[0].batch && latest.label === label && latest.count === rows, `${latest.label} (${latest.count})`);
+  await store.undoBatch(latest.batch);
+  return again();
+}
+
+test('cover first: the list\'s row says $50.00 goes into January to cover the overspending and $500.00 into February; Fund is one History entry and one Undo takes both back', async () => {
+  let d = await ahead(RENTOVER(70000));
+  const before = rta(d);
+  assert.ok(monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === 'rent').available === -5000 && monthView(d, FEB).groups.flatMap(g => g.rows).find(r => r.id === 'rent').available === 65000);
+  await show(d);
+  assert.ok(tile('cash') === 'Cash to cover$50.00' && tile('pay') === 'Before payday$550.001 bill', tiles().join(' | '));
+  await click(payTile());
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'RentDue Mon, Feb 1 · $1,200.00 bill$650.00 set aside in February · needs $550.00Fund puts $50.00 into January to cover the overspending and $500.00 into February, the month the bill is due.Fund $550.00', rows.join(' | '));
+  const head = text(byCls('fh-pay')[0]);
+  assert.ok(head.includes('A bill due in February is checked against the money its category has in February, and what it still needs is assigned there, after covering what the category is overspent this month.') && head.includes(`after funding these ${fmtD(before - 55000)} · $500.00 of the $550.00 goes into February`), head);
+  assert.ok(byCls('frow2').every(moneyHidden) && moneyHidden(byCls('fh-pay')[0]));
+  // The row's Fund.
+  let n0 = await store.db.history.count();
+  await click(button('Fund Rent: $550.00 ($50.00 in January, $500.00 in February)'));
+  d = await again();
+  let said = toasts.pop();
+  assert.ok(said === 'Rent +$550.00 ($50.00 in January, $500.00 in February)', said);
+  assert.ok(janAssigned(d, 'rent') === 225000 && febAssigned(d, 'rent') === 120000 && rta(d) === before - 55000, 'Ready to assign falls by exactly $550.00');
+  // January is no longer overspent, and nothing is left before payday.
+  assert.ok(tile('cash') === 'Cash to cover✓ $0.00' && tile('pay') === 'Before payday✓ $0.00', tiles().join(' | '));
+  d = await undoOne(n0, 'Funded Rent before payday ($50.00 in January, $500.00 in February)', 2);
+  assert.ok(janAssigned(d, 'rent') === 220000 && febAssigned(d, 'rent') === 70000 && rta(d) === before && tile('cash') === 'Cash to cover$50.00' && tile('pay') === 'Before payday$550.001 bill', 'one Undo takes both months back');
+  // Fund all.
+  n0 = await store.db.history.count();
+  await click(fundAllBtn());
+  d = await again();
+  said = toasts.pop();
+  assert.ok(said === 'Funded $550.00 before payday: Rent $550.00 ($50.00 in January, $500.00 in February)', said);
+  d = await undoOne(n0, 'Funded $550.00 before payday ($50.00 in January, $500.00 in February)', 2);
+  assert.ok(janAssigned(d, 'rent') === 220000 && febAssigned(d, 'rent') === 70000 && rta(d) === before);
+});
+
+test('cover first: the heading claims covering only when every overspent row of a later month covers; with a row that card overspending moves out of, it points to the rows', async () => {
+  const ALL = ', and what it still needs is assigned there, after covering what the category is overspent this month.';
+  const SOME = 'A bill due in February is checked against the money its category has in February, and what it still needs is assigned there, except what a row says goes into this month to cover overspending.';
+  const elecBill = sched('e1', 'elec', 9000, '2027-02-04', { payee: 'Power Co' });
+  const rentOver = { id: 'o', account_id: 'chk', amount: -5000, date: '2027-01-20', category_id: 'rent', payee: 'Corner Shop' };
+  const elecCard = { id: 'k', account_id: 'visa', amount: -2000, date: '2027-01-10', category_id: 'elec', payee: 'Corner Shop' }, elecCash = { id: 'o2', account_id: 'chk', amount: -3000, date: '2027-01-21', category_id: 'elec', payee: 'Corner Shop' };
+  const scene = (txs, prefs) => ahead({ scheduled: [sched('s-rent', 'rent', 120000, '2027-02-01', { payee: 'Maple Court' }), AHEADBILLS[1], elecBill], feb: { rent: 70000, carloan: 40000 }, txs, ...(prefs ? { prefs } : {}) });
+  const read = async d => { await show(d); await click(payTile()); return { head: text(byCls('fh-pay')[0]), rows: byCls('frow2').map(text).map(noIcons) }; };
+  // Rolling on. Rent: $50.00 debit overspending, covered. Electric: $20.00 on the card and $30.00 debit; the card part
+  // moves to Card payoff at month end, so nothing of Electric's goes into January: its row covers nothing.
+  let s = await read(await scene([rentOver, elecCard, elecCash], { roll_card_overspending: '1' }));
+  assert.ok(s.rows.length === 2 && s.rows[0].includes('Fund puts $50.00 into January to cover the overspending and $500.00 into February, the month the bill is due.'), s.rows[0]);
+  assert.ok(s.rows[1].startsWith('Electric') && s.rows[1].includes('$30.00 overspent in February (counting $20.00 of card overspending that moves to Card payoff before then)') && s.rows[1].includes('Fund puts $120.00 into February, the month the bill is due.') && !/to cover/.test(s.rows[1]), s.rows[1]);
+  assert.ok(s.head.includes(SOME) && !/after covering/.test(s.head), s.head);
+  // Only rows that cover (rolling off, both overspent by debit): the heading says so.
+  s = await read(await scene([rentOver, elecCash]));
+  assert.ok(s.rows.length === 2 && s.rows[1].includes('Fund puts $30.00 into January to cover the overspending and $90.00 into February, the month the bill is due.'), s.rows[1]);
+  assert.ok(s.head.includes(ALL) && !/except what a row says/.test(s.head), s.head);
+  // A row that covers only part of its overspending (Rent's bill is $30.00 short, $50.00 overspent): not "after covering what the category is overspent".
+  s = await read(await ahead(RENTOVER(122000)));
+  assert.ok(s.rows[0].includes('to cover part of the overspending') && s.head.includes(SOME) && !/after covering/.test(s.head), s.head);
+  // No row covers: no clause at all.
+  s = await read(await ahead({ feb: { rent: 200000, carloan: 40000 } }));
+  assert.ok(s.rows.length === 1 && s.head.includes('and what it still needs is assigned there.') && !/cover/.test(s.head), s.head);
+});
+
+test('cover first: February already covers the bill: nothing is listed, and the overspending stays on the Cash to cover tile', async () => {
+  const d = await ahead(RENTOVER(125000));
+  await show(d);
+  assert.ok(tile('cash') === 'Cash to cover$50.00' && tile('pay') === 'Before payday✓ $0.00', tiles().join(' | '));
+});
+
+test('cover first: when less is missing than is overspent, all of it goes into January and the row says it carries over', async () => {
+  let d = await ahead(RENTOVER(122000));
+  const before = rta(d);
+  await show(d); await click(payTile());
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'RentDue Mon, Feb 1 · $1,200.00 bill$1,170.00 set aside in February · needs $30.00Fund puts $30.00 into January to cover part of the overspending. It carries over into February, for the bill due there.Fund $30.00', rows.join(' | '));
+  const n0 = await store.db.history.count();
+  await click(button('Fund Rent: $30.00'));
+  d = await again();
+  const said = toasts.pop();
+  assert.ok(said === 'Rent +$30.00' && janAssigned(d, 'rent') === 223000 && febAssigned(d, 'rent') === 122000 && rta(d) === before - 3000, said);
+  assert.ok(tile('cash') === 'Cash to cover$20.00' && tile('pay') === 'Before payday✓ $0.00', tiles().join(' | '));
+  d = await undoOne(n0, 'Funded Rent before payday', 1);
+  assert.ok(janAssigned(d, 'rent') === 220000 && rta(d) === before);
+});
+
+test('cover first: the Needs row, the row that waits, the sum line and Fill this check say where each part goes', async () => {
+  // Rent's target is $2,300.00: $100.00 below target. The $50.00 that covers the overspending counts toward it.
+  const cats = [['rent', 'Rent', 'Bills', 230000], ...AHEADCATS.slice(1)];
+  let d = await ahead({ ...RENTOVER(70000), cats, split: true, view: 'needs', jan: { groc: 40000 } });
+  const before = rta(d);
+  await show(d);
+  const [now, later] = needCards();
+  const row = c => noIcons(text(all(c).find(n => hasCls(n, 'needrow') && text(n).includes('Rent'))));
+  assert.ok(row(now) === 'RentBills$650.00 set aside in February of $1,200.00 · needs $550.00Bill Mon, Feb 1 · full amount$50.00 covers what it is overspent in January · $500.00 goes into February+$550.00', row(now));
+  assert.ok(row(later) === 'RentBills$50.00 · January\'s target, not needed for a bill: what its bills still need is asked for above ($50.00 of it in January, to cover what it is overspent, the rest in February)can wait', row(later));
+  const sumLine = text(byCls('latersum')[0]);
+  assert.ok(sumLine === '$550.00 from this paycheck + $50.00 later = $600.00: the $100.00 below target this month, plus $500.00 for bills due in February that February\'s money doesn\'t cover (Rent $500.00).', sumLine);
+  assert.ok(all(now).filter(n => hasCls(n, 'needrow')).every(moneyHidden) && all(later).filter(n => hasCls(n, 'needrow')).every(moneyHidden));
+  // Fill this check.
+  let n0 = await store.db.history.count();
+  answer = true; await click(fillChip());
+  d = await again();
+  const msg = asked[asked.length - 1].message;
+  assert.ok(msg.includes('• Rent: +$550.00 (bill Feb 1, $50.00 of it to cover its overspending in January, $500.00 of it into February)') && msg.includes('$500.00 of this is for bills due in February: it goes into February\'s Assigned, and comes out of Ready to Assign all the same.'), msg);
+  let said = toasts.pop();
+  assert.ok(said === 'Filled 1 category for this paycheck · $500.00 of it in February' && janAssigned(d, 'rent') === 225000 && febAssigned(d, 'rent') === 120000 && rta(d) === before - 55000, said);
+  d = await undoOne(n0, 'Fill this check', 2);
+  assert.ok(janAssigned(d, 'rent') === 220000 && febAssigned(d, 'rent') === 70000 && rta(d) === before);
+  // The row's + button: one change for both months; what waits stays as it is.
+  n0 = await store.db.history.count();
+  await click(button('Add $550.00 to Rent ($50.00 in January, $500.00 in February)'));
+  d = await again();
+  said = toasts.pop();
+  assert.ok(said === 'Rent +$550.00 ($50.00 in January, $500.00 in February) · funded for its bill', said);
+  const cards = needCards();
+  assert.ok(cardHead(cards[0]).includes('$0.00 needed') && row(cards[1]).startsWith('RentBills$50.00 · no bill due by'), `${cardHead(cards[0])} / ${row(cards[1])}`);
+  d = await undoOne(n0, 'Funded Rent before payday ($50.00 in January, $500.00 in February)', 2);
+  assert.ok(janAssigned(d, 'rent') === 220000 && febAssigned(d, 'rent') === 70000);
+});
+
+// ---- QA (independent tester, payday-cover): "part of" on the Needs row's tag and in Fill this check ---------------
+// A mutation pass left both untested: with "part of" removed from either sentence the suite stayed green. Rent is $50.00
+// overspent in January; with February Assigned $1,220.00 the bill is $30.00 short, so the $30.00 covers PART of the
+// overspending; with February Assigned $1,200.00 it is $50.00 short, and the $50.00 covers all of it.
+test('QA cover first: the Needs row\'s tag and Fill this check say "part of" exactly when less is asked than is overspent', async () => {
+  const row = c => noIcons(text(all(c).find(n => hasCls(n, 'needrow') && text(n).includes('Rent'))));
+  let d = await ahead({ ...RENTOVER(122000), split: true, view: 'needs', jan: { groc: 40000 } });
+  await show(d);
+  assert.ok(row(needCards()[0]) === 'RentBills$1,170.00 set aside in February of $1,200.00 · needs $30.00Bill Mon, Feb 1 · full amount$30.00 covers part of what it is overspent in January+$30.00', row(needCards()[0]));
+  answer = false; await click(fillChip());
+  let msg = asked[asked.length - 1].message;
+  assert.ok(msg.includes('• Rent: +$30.00 (bill Feb 1, all of it to cover part of its overspending in January)') && !/goes into February's Assigned/.test(msg), msg);
+  d = await ahead({ ...RENTOVER(120000), split: true, view: 'needs', jan: { groc: 40000 } });
+  await show(d);
+  assert.ok(row(needCards()[0]) === 'RentBills$1,150.00 set aside in February of $1,200.00 · needs $50.00Bill Mon, Feb 1 · full amount$50.00 covers what it is overspent in January+$50.00', row(needCards()[0]));
+  answer = false; await click(fillChip());
+  msg = asked[asked.length - 1].message;
+  assert.ok(msg.includes('• Rent: +$50.00 (bill Feb 1, all of it to cover its overspending in January)') && !/part of/.test(msg), msg);
 });

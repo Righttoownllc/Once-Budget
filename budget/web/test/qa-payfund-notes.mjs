@@ -72,9 +72,38 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
       if (shortBefore !== O) info('D3 short: "$O more that the category is short before those bills" is not what the engine shows below $0.00 before the bills', say + ` (engine: ${$(shortBefore)} below $0.00 with the window's bills funded and paid; so the bills themselves need ${$(w.amount - shortBefore)}, not ${$(Bt)})`);
       else count('D3 short: $O is what the engine shows below $0.00 before the bills');
       if (now0 > 0 && O !== now0 && !win.length) count('D3 short: page shows the category overspent by another figure than the note\'s "short"');
+    } else if ((x = one.match(new RegExp(`: ${bill} and ${M} more that the category is short before (?:that bill|those bills), less ${M} already set aside in a later month\\. That is after`)))) {
+      // Added with the 'net' form (payday-cover): three stated parts, bills + short - held. Both stated parts are hard checks here.
+      kind = 'short before, less set aside later'; const Bt = cents(x[1] || x[2]), O = cents(x[3]), H = cents(x[4]); parts = Bt + O - H;
+      if (Bt !== aftTotal) bad('D3 net: the bill figure is not the waiting bills\' total', say + ` (bills ${$(aftTotal)})`);
+      const asks = truthAsk(d, m, w.id, win); let given = 0;
+      for (const j of [...new Set(aft.map(b => b.date.slice(0, 7)))].sort()) {
+        let wd = world(d, [...Object.entries(asks).map(([mm, c]) => [w.id, mm, c]), [w.id, m, given]], win.map(b => ({ ...b, cat: w.id })));
+        if (j > m) wd = rolled(wd, m, j);
+        given += Math.max(0, -availOf(wd, j, w.id));
+      }
+      if (given !== O) bad('D3 net: "$O more that the category is short before those bills" is not what the engine shows below $0.00 before the bills', say + ` (engine ${$(given)})`);
+      if (!(H > 0) || new Set(aft.map(b => b.date.slice(0, 7))).size < 2 && !(aft[0].date.slice(0, 7) > m)) bad('D3 net: nothing held, or no later month for it to be held in', say);
+    } else if ((x = one.match(new RegExp(`, counting the part of the ${M} it is overspent now that money set aside in later months does not already cover\\. That is after`)))) {
+      // Added (payday-cover): the overspending is more than the amount, so only part of it is counted.
+      kind = 'counted, part'; parts = w.amount;
+      if (cents(x[1]) !== now0) bad('D3 counted: not the page\'s overspending', say);
+      if (!(now0 > w.amount)) bad('D3 counted, part: the overspending is not more than the amount', say);
+    } else if ((x = one.match(new RegExp(`, counting what it is overspent now, less the ${M} of card overspending that moves to [^.]+? before then\\. That is after`)))) {
+      kind = 'counted, no figure'; parts = w.amount;
+      if (!(now0 > w.amount)) bad('D3 counted, no figure: the overspending is not more than the amount', say);
+    } else if ((x = one.match(new RegExp(`, not counting the ${M} it is overspent now, which is on a card and moves to [^.]+? before then\\. That is after`)))) {
+      // Added (payday-cover, F2): all of the page's overspending is card overspending that leaves at month end, so none of it is in the amount.
+      kind = 'not counted (on a card, moves out)'; parts = w.amount;
+      if (cents(x[1]) !== now0 || !now0) bad('D3 not counted: not the page\'s overspending', say);
+      if (win.length || !(aft[0].date.slice(0, 7) > m)) bad('D3 not counted: a bill in this page\'s month', say);
+      const left = availOf(rolled(d, m, B.addMonths(m, 1)), m, w.id);
+      if (left !== 0) bad('D3 not counted: with this month\'s roll run the category is not at $0.00, so not all of it is on a card', say + ` (${$(left)})`);
+      if (w.amount > aftTotal) bad('D3 not counted: the amount is above the waiting bills\' total', say);
     } else if ((x = one.match(new RegExp(`, counting the ${M} it is overspent now(?: and the ${M} of card overspending that moves to [^.]+? before then)?\\. That is after`)))) {
       kind = 'counted'; parts = w.amount;
       if (cents(x[1]) !== now0) bad('D3 counted: not the page\'s overspending', say);
+      if (now0 > w.amount) bad('D3 counted: says the amount counts overspending bigger than the amount', say);   // added (payday-cover)
     } else if ((x = one.match(new RegExp(`: (?:its ${M} bill|${M} for its bills) and the ${M} it is overspent\\. That is after`)))) {
       kind = 'bill + overspent'; const Bt = cents(x[1] || x[2]), O = cents(x[3]); parts = Bt + O;
       if (Bt !== aftTotal && Bt !== countedTotal) bad('D3 plain: the bill figure is not the waiting bills\' total', say);
@@ -87,7 +116,7 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
     if (kind === 'plain' && now0 > 0 && !win.length) info('D3 plain note for a category the page shows overspent', say);
     // the list form carries the same reason
     if (kind === 'bill + overspent') { if (!two.includes(`(with the ${$(now0)} it is overspent)`)) bad('D3 the several-categories form does not name the overspending', `${say} / "${two}"`); }
-    else if (kind !== 'plain') { const inner = one.match(/(?:: |, )((?:its |\$|counting).*?)\. That is after/)?.[1]; if (!inner || !two.includes(`(${inner})`)) bad('D3 the several-categories form does not carry the same reason', `${say} / "${two}"`); }
+    else if (kind !== 'plain') { const inner = one.match(/(?:: |, )((?:its |\$|counting|not counting).*?)\. That is after/)?.[1]; if (!inner || !two.includes(`(${inner})`)) bad('D3 the several-categories form does not carry the same reason', `${say} / "${two}"`); }
     function checkMonth(Bt, have, mon, cr, nw) {
       if (Bt !== aftTotal) bad('D3 month: the bill figure is not the waiting bills\' total', say + ` (bills ${$(aftTotal)})`);
       const js = [...new Set(aft.map(b => b.date.slice(0, 7)))];

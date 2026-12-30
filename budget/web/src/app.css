@@ -1025,9 +1025,17 @@ button.warn.recon > :last-child { flex: 0 1 auto; white-space: normal; }
 .readysheet .rl { padding: 1px 0; }
 /* An earlier month's checks: the amount keeps its line whole (the label wraps, the amount is never squeezed or
    cut), and the explanation of a line sits under it at full width instead of beside the amount. */
-.mcheck .ln > .money, .readysheet .rl > .money { flex: none; }
-.mcheck .ln > span:first-child, .readysheet .rl > span:first-child { min-width: 0; overflow-wrap: break-word; }
-.mcheck .ln { gap: 8px; }
+.mcheck .ln > .money, .readysheet .rl > .money { flex: none; margin-left: auto; }
+/* The label wraps between words only. Its flex-basis is its longest word (min-content, which follows the real
+   text size, also under the system font scale), and it grows into whatever the amount leaves: so while the
+   longest word and the amount fit side by side the row is laid out as before, the label wrapping in the
+   space beside the amount. When they do not fit (a narrow screen, a large font and a long amount), the row
+   wraps instead of the word: the amount drops to a line of its own, at the right (margin-left: auto), whole
+   (.money never wraps), and the label has the full width. min-width: 0 with break-word is only for a single
+   word wider than the whole row, which then breaks instead of pushing the page sideways. */
+.mcheck .ln, .readysheet .rl { flex-wrap: wrap; row-gap: 0; }
+.mcheck .ln > span:first-child, .readysheet .rl > span:first-child { flex: 1 1 min-content; min-width: 0; overflow-wrap: break-word; }
+.mcheck .ln { column-gap: 8px; }
 .pastln { display: block; overflow-wrap: break-word; margin: -1px 0 2px; }
 
 /* ---- payday schedule ---- */

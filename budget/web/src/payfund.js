@@ -33,6 +33,21 @@
 //    what the month-end rolls still to run before the category's first window bill move out of it
 //    (planRoll, as autoRoll will run it), counted only while that first bill is dated after m0. (With a bill
 //    in m0 the row asks for m0's overspending itself, as before, and then nothing is left to roll.)
+//    This month's overspending is covered first. While the first window bill is dated after m0, A(m0) is
+//    below $0.00 and credit is $0.00, the part of what is asked that is there because of that overspending
+//    is assigned in m0, where it covers it, and only the rest in the months the bills are in:
+//        cover = min(-A(m0), ask(1) + ask(2) + ...)
+//    and the later months are asked again with cover assigned in m0 (it raises every later month's Available
+//    by that much): ask'(j) as above with have(j) + cover. cover + ask'(1) + ... is the same total to the
+//    cent (the asks are a running maximum, so what is given earlier comes off them and nothing else moves);
+//    only where it is assigned changes. With credit above $0.00 nothing is covered in m0 and every part
+//    stays in its bill's month, as before: an assignment in m0 changes what the month-end roll finds to move
+//    (overspendSplit decides the card share from the Available it sees), so the bill's month would end up
+//    short or over. The row's `months` still read as the rule above has them (each later month against the
+//    money it holds today, which is what its page shows); `put` is where the money goes.
+//    cover is assigned in m0, so this month's target counts it: toTarget is goalNeed before less goalNeed
+//    once cover is assigned, the rest of cover is beyond (overspending the target does not count), and
+//    `later` is what the target still asks for after it. now + later = need + beyond as before.
 //
 // "The next payday" here is the first one after today: a paycheck that arrives today is this paycheck.
 // (nextPayday in features.js, used while covering overspending, counts today's payday as still to come:
@@ -101,7 +116,15 @@ function toQuiet(ask) {
  *   for these bills once the window's earlier bills are funded and paid; below $0.00: overspent), before
  *   (those earlier bills), credit (card overspending counted in have that a month-end roll moves out before
  *   then), due, dueWas, billsShort }]; bills and billTotal are then the bills of those months, and
- *   available stays this month's. Without ahead a row is about this month's bills only. kind 'share': no (the share's
+ *   available stays this month's. Without ahead (and without cover) a row is about this month's bills only.
+ *   A row whose first bill is dated in a later month while this month's Available is below $0.00 covers
+ *   that overspending first (not while a month-end roll still moves card overspending out of it): cover
+ *   (the part of amount assigned in this month for it), coverOf (the overspending it is taken from, what
+ *   this page shows: cover is all of it, or, when less is asked, a part),
+ *   put: where amount is assigned [{ month, here, cover?, amount }], this month's cover first,
+ *   then each later month's part (they add up to amount). ahead is then amount less cover (absent when
+ *   cover is all of it), and months still has every later month as it reads today, their amounts adding up
+ *   to amount: what is missing for the bills, whichever month it is assigned in. kind 'share': no (the share's
  *   number, k), of (n), asked (the first k shares), have (max(assigned, Available), as goalNeed counts),
  *   share (share k). kind 'whole' (a monthly target in a month with fewer than two paydays) and 'goal'
  *   (save by a date: already spread by month): the whole month's need.
@@ -128,8 +151,13 @@ function toQuiet(ask) {
  *   `now` in full leaves `later` as it is.
  * waits: bills due after payday, through the payday after it, that their category can't pay yet (not
  *   listed, they can wait for that paycheck): [{ id, name, amount, due, last, count, bills, over }].
- *   amount: what the category will ask for at the next payday for them if nothing else changes (more than
- *   what is listed now): bills (what the bills are short) + over (what the category is overspent, while no
+ *   amount: what the category will ask for at the next payday for them if what is listed now is funded, the
+ *   window's bills have been posted by then and nothing else changes (more than what is listed now). A
+ *   window bill still unposted on that payday is overdue then: it counts as due that day, in that day's
+ *   month, and is checked against that month's money, so when the payday is in a later month whose own
+ *   Assigned or spending takes money out of the category, the list asks for that too. No amount can be
+ *   right for both, and the note's words claim neither: they are about the bills due after the payday.
+ *   The parts: bills (what the bills are short) + over (what the category is overspent, while no
  *   bill of its is due in the window: a row listed now asks for its overspending itself). due, last: the
  *   first and the last of the bills that are short; count: how many.
  *   over is this page's overspending only while the waiting bills are all dated in this month, or in one
@@ -141,7 +169,10 @@ function toQuiet(ask) {
  *   window's are funded and paid; when some waiting bills are covered by a later month's own money, bills
  *   is the total of the bills that are short, the ones due, last and count date, and n, from, to are those) or 'counted' (this page shows overspending, no bill in the window, over
  *   is $0.00: the amount counts it; also when a later month's money covers part of a waiting bill, so that
- *   the amount is not the bills plus the overspending), n, from, to (the waiting bills, covered or not) }.
+ *   the amount is not the bills plus the overspending) or 'net' (a bill in the window, or overspending that
+ *   is not this page's, and a later month's money covers part of a waiting bill: amount = bills + short (what
+ *   the category is below $0.00 before the waiting bills) - held (what a later month already holds for them)),
+ *   n, from, to (the waiting bills, covered or not) }.
  * byId: { categoryId: { now, later, need, kind, no, of } } for the category rows (switch on).
  * billCount: scheduled bills in a budget category due in the window, short or not. window: those bills by
  *   category { id: [{ date, amount, payee, sid }] }.
@@ -297,8 +328,12 @@ function compute(data, month, t0) {
     }
     // Bills in more than one month, the first of them against this page's Available: over is still this page's overspending.
     if (!win.length && !credit && over > 0 && over === now && (j === month || availIn(j, r.id) === r.available)) return {};
-    if (over > 0) return { why: { kind: 'short', ...span } };
-    if (now > 0 && !win.length) return { why: { kind: 'counted', now, credit, payoff: payoffName, ...span } };
+    // The amount is not the bills and what the category is short before them (a later month's own money covers
+    // part of a waiting bill): the three figures that do add up are stated, amount = bills + short - held.
+    if (over > 0) return sb !== over ? { why: { kind: 'net', short: sb, held: sb - over, ...span } } : { why: { kind: 'short', ...span } };
+    // moved (only when the credit is at least the overspending shown now): what the rolls through this page's
+    // month move out. Equal to `now`, all of that overspending is card overspending that leaves at month end.
+    if (now > 0 && !win.length) return { why: { kind: 'counted', now, credit, ...(credit >= now ? { moved: rolledBefore(r.id, addMonths(month, 1)) } : {}), payoff: payoffName, ...span } };
     return {};
   };
   const billRows = [], targetRows = [], later = [], reach = new Set();
@@ -315,8 +350,16 @@ function compute(data, month, t0) {
       // Month by month: this month's bills against this month's Available (as before), a later month's
       // against that month's. `here` is assigned in this month, `ahead` in the months its bills are in.
       const parts = askFor(r, win), asking = parts.filter(q => q.amount > 0);
-      const here = parts.find(q => q.here)?.amount || 0;
-      const amount = sum(asking, q => q.amount), ahead = amount - here;
+      const amount = sum(asking, q => q.amount);
+      // This month's overspending is covered first (the rule at the top of this file): the part of what is
+      // asked that this month's negative Available accounts for goes into this month, and the later months
+      // are asked again with that much more carried into them. The amount is the same either way.
+      const first = win.length ? win[0].date.slice(0, 7) : month;
+      const coverOf = amount > 0 && first > month && r.available < 0 && !rolledBefore(r.id, first) ? -r.available : 0;
+      const cover = Math.min(coverOf, amount);
+      const put = cover > 0 ? [{ month, here: true, cover: true, amount: cover }, ...askFor(r, win, cover).filter(q => q.amount > 0).map(q => ({ month: q.month, here: false, amount: q.amount }))] : null;
+      const here = cover > 0 ? cover : parts.find(q => q.here)?.amount || 0;
+      const ahead = amount - here;
       // What funding this month's bills does for the target: goalNeed before less goalNeed after (min(here,
       // need) unless Assigned is below $0.00). The rest of what the target asks for can wait. Money assigned
       // in a later month does nothing for this month's target.
@@ -331,8 +374,9 @@ function compute(data, month, t0) {
         }
         const shown = asking.flatMap(q => q.bills);
         billRows.push({ ...base, kind: 'bill', amount, toTarget, beyond: amount - toTarget, bills: shown, billTotal: sum(shown, b => b.amount), due: asking[0].due, dueWas: asking[0].dueWas,
-          billsShort: sum(asking, q => q.billsShort), ...(ahead > 0 ? { ahead, months: asking } : {}) });
-        for (const q of asking) if (!q.here) out.aheadBy[q.month] = (out.aheadBy[q.month] || 0) + q.amount;
+          billsShort: sum(asking, q => q.billsShort), ...(ahead > 0 ? { ahead } : {}), ...(ahead > 0 || cover > 0 ? { months: asking } : {}),
+          ...(cover > 0 ? { cover, coverOf, put } : {}) });
+        for (const q of put || asking) if (!q.here) out.aheadBy[q.month] = (out.aheadBy[q.month] || 0) + q.amount;
       }
       const nextBill = aft[0]?.date || nextAfter[r.id] || null;
       // allUp: at the next payday the window runs to the payday after it; is all of `rest` asked for then?
@@ -347,7 +391,7 @@ function compute(data, month, t0) {
       // covers: `rest` assigned in this month would carry into the later months and leave nothing asked for the window's bills.
       const covers = ahead > 0 && rest > 0 && !parts.some(q => q.credit > 0) && sum(askFor(r, win, rest), q => q.amount) === 0;
       if (rest > 0) later.push({ ...base, kind: 'bill', amount: rest, nextBill, allUp, parts: [], ...(covers ? { covers } : {}) });
-      if (on) out.byId[r.id] = { kind: 'bill', now: amount, later: rest, need, ...(ahead > 0 ? { ahead } : {}) };
+      if (on) out.byId[r.id] = { kind: 'bill', now: amount, later: rest, need, ...(ahead > 0 ? { ahead } : {}), ...(cover > 0 ? { cover } : {}) };
       // Due after payday, through the payday after it: what this category will ask for at the next payday
       // for those bills if nothing else changes. That is what the row's amount is with the window run to
       // that payday (each bill against its own month's money, a negative Available included), less what is
@@ -411,13 +455,16 @@ function compute(data, month, t0) {
 /**
  * One row funded with `give`: { id, name, amount, give, left }, and for a row with money for later months'
  * bills (months), by: [{ month, here, give }], the give month by month, the earliest month's bills first.
+ * A row that covers this month's overspending first (put): that part comes first, in the page's month
+ * ({ month, here: true, cover: true, give }), then the later months' parts.
  * Without by all of give is assigned in the page's month.
  */
 export function payPart(x, give) {
   const part = { id: x.id, name: x.name, amount: x.amount, give, left: x.amount - give };
-  if (!x.months) return part;
+  const list = x.put || x.months;
+  if (!list) return part;
   let free = give;
-  part.by = x.months.map(q => { const g = Math.min(q.amount, free); free -= g; return { month: q.month, here: q.here, give: g }; }).filter(q => q.give > 0);
+  part.by = list.map(q => { const g = Math.min(q.amount, free); free -= g; return { month: q.month, here: q.here, give: g, ...(q.cover ? { cover: true } : {}) }; }).filter(q => q.give > 0);
   return part;
 }
 /**
@@ -565,7 +612,14 @@ const waitWhen = w => (w.count > 1 && w.last !== w.due ? `for ${w.count} bills f
  * overspent now" / "its $57.02 bill, less its Available in January, $5.89, which counts the $94.11 it is
  * overspent now" / "... once $80.00 of card overspending has moved to Card payoff" (kind 'month');
  * "its $100.00 bill and $50.00 more that the category is short before that bill" ('short');
- * "counting the $94.11 it is overspent now" ('counted').
+ * "$512.00 for its bills and $207.63 more that the category is short before those bills, less $206.00
+ * already set aside in a later month" ('net');
+ * "counting the $94.11 it is overspent now" ('counted'), or, when the amount is smaller than that
+ * overspending, "counting the part of the $105.35 it is overspent now that money set aside in later months
+ * does not already cover". With card overspending that moves out before the bill (credit): "counting what
+ * it is overspent now, less the $20.00 of card overspending that moves to Card payoff before then", only
+ * while some overspending is left once that has moved; when none is, "not counting the $295.10 it is
+ * overspent now, which is on a card and moves to Card payoff before then" (waitWhyOf: or no words at all).
  */
 function waitWhyText(w) {
   const y = w.why, payoff = y.payoff || 'your card payoff category';
@@ -575,8 +629,22 @@ function waitWhyText(w) {
     return y.have < 0 ? `${bills(y.billTotal)} and the ${fmt(-y.have)} its Available in ${monthName(y.month)} is below ${fmt(0)}${tail}` : `${bills(y.billTotal)}, less its Available in ${monthName(y.month)}, ${fmt(y.have)}${tail}`;
   }
   if (y.kind === 'short') return `${bills(w.bills)} and ${fmt(w.over)} more that the category is short before ${y.n === 1 ? 'that bill' : 'those bills'}`;
+  if (y.kind === 'net') return `${bills(w.bills)} and ${fmt(y.short)} more that the category is short before ${y.n === 1 ? 'that bill' : 'those bills'}, less ${fmt(y.held)} already set aside in a later month`;
+  // All of the overspending is card overspending that leaves the category before the bill: none of it is in the amount.
+  if (y.credit > 0 && y.now <= y.credit) return `not counting the ${fmt(y.now)} it is overspent now, which is on a card and moves to ${payoff} before then`;
+  // The overspending is more than the amount: later months' money already covers the rest of it, so the
+  // amount cannot be said to count all of it.
+  if (y.now > w.amount) return y.credit > 0 ? `counting what it is overspent now, less the ${fmt(y.credit)} of card overspending that moves to ${payoff} before then` : `counting the part of the ${fmt(y.now)} it is overspent now that money set aside in later months does not already cover`;
   return `counting the ${fmt(y.now)} it is overspent now${y.credit > 0 ? ` and the ${fmt(y.credit)} of card overspending that moves to ${payoff} before then` : ''}`;
 }
+/**
+ * A wait's `why` as far as the note has words for it. 'counted' with card overspending that moves out
+ * before the bill (credit) at least as big as the overspending shown now: none of that overspending is in
+ * the amount, so nothing is said to be counted. The note says that it is not ("not counting the $295.10 it
+ * is overspent now, which is on a card and moves to Card payoff before then") when all of it is card
+ * overspending that leaves at the end of this month (why.moved), and is the plain one otherwise.
+ */
+const waitWhyOf = w => (w.why && !(w.why.kind === 'counted' && w.why.credit > 0 && w.why.now <= w.why.credit && w.why.moved !== w.why.now) ? w.why : null);
 /**
  * The "Not listed: ..." note under the Before payday list (payFunding's `waits`), '' when nothing waits.
  * Each amount is what that category will ask for at the next payday if nothing else changes; a total of
@@ -588,10 +656,11 @@ export function payWaitsText(p) {
   const pday = `the ${payShort(p.payday.date)} payday`;
   if (p.waits.length === 1) {
     const w = p.waits[0];
-    const parts = w.why ? `${w.why.kind === 'counted' ? ', ' : ': '}${waitWhyText(w)}` : w.over > 0 ? `: ${w.count === 1 ? `its ${fmt(w.bills)} bill` : `${fmt(w.bills)} for its bills`} and the ${fmt(w.over)} it is overspent` : '';
+    const why = waitWhyOf(w);
+    const parts = why ? `${why.kind === 'counted' ? ', ' : ': '}${waitWhyText(w)}` : w.over > 0 ? `: ${w.count === 1 ? `its ${fmt(w.bills)} bill` : `${fmt(w.bills)} for its bills`} and the ${fmt(w.over)} it is overspent` : '';
     return `Not listed: ${w.name} needs ${fmt(w.amount)} more ${waitWhen(w)}${parts}. That is after ${pday}, so it can wait for that paycheck.`;
   }
-  return `Not listed, because they are due after ${pday} and can wait for that paycheck: ${p.waits.map(w => `${w.name} ${fmt(w.amount)} ${waitWhen(w)}${w.why ? ` (${waitWhyText(w)})` : w.over > 0 ? ` (with the ${fmt(w.over)} it is overspent)` : ''}`).join(' · ')}.`;
+  return `Not listed, because they are due after ${pday} and can wait for that paycheck: ${p.waits.map(w => `${w.name} ${fmt(w.amount)} ${waitWhen(w)}${waitWhyOf(w) ? ` (${waitWhyText(w)})` : w.over > 0 ? ` (with the ${fmt(w.over)} it is overspent)` : ''}`).join(' · ')}.`;
 }
 
 /**

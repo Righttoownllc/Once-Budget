@@ -89,6 +89,23 @@ function truthAsk(d, m0, id, list) {
   }
   return asks;
 }
+/**
+ * (payday-cover, owner's decision) WHERE what truthAsk asks is assigned: { month: cents }. "The money goes into the bill's
+ * month if the current month was funded; if it is overspent, that is covered first and the rest goes into the bill's month."
+ * While the first bill is dated after m0 and m0's Available is below $0.00, min(that overspending, the total asked) is
+ * assigned in m0, and the later months are judged again by the engine with that amount assigned in m0 (truthAsk on that
+ * budget). Not while a month-end roll still to run moves card overspending out of the category before that bill (the
+ * engine's own roll changes that month's Available): then every part stays in its bill's month, as before.
+ * The total must come out the same (checked: 'cover-total').
+ */
+function truthPut(d, m0, id, list, asks, avail0) {
+  const total = sum(Object.values(asks));
+  if (!list.length || !(total > 0) || !(avail0 < 0)) return asks;
+  const first = list[0].date.slice(0, 7);
+  if (!(first > m0) || availOf(rolled(d, m0, first), first, id) !== availOf(d, first, id)) return asks;
+  const cover = Math.min(-avail0, total);
+  return { [m0]: cover, ...truthAsk(world(d, [[id, m0, cover]]), m0, id, list) };
+}
 
 // ---- the oracle ------------------------------------------------------------------------------------------
 function shares(total, n) { const out = []; let left = total; for (let i = 0; i < n; i++) { const s = Math.ceil(left / (n - i)); out.push(s); left -= s; } return out; }
@@ -149,8 +166,9 @@ function oracle(data, month, t0) {
   const hereAdd = [];
   for (const r of rows) {
     if (W2.cats.has(r.id)) {
-      const list = W.by[r.id] || [], asks = truthAsk(data, month, r.id, list), amount = sum(Object.values(asks)), here = asks[month] || 0;
-      if (amount > 0) { out.now[r.id] = { amount, kind: 'bill', here, ahead: amount - here, asks, bills: list }; hereAdd.push([r.id, month, here]); for (const [mm, c] of Object.entries(asks)) if (mm !== month && c > 0) out.aheadBy[mm] = (out.aheadBy[mm] || 0) + c; }
+      // (payday-cover) lines: what each month's bills are short as its page reads today (truthAsk, unchanged); asks: where the amount is assigned (truthPut).
+      const list = W.by[r.id] || [], lines = truthAsk(data, month, r.id, list), amount = sum(Object.values(lines)), asks = truthPut(data, month, r.id, list, lines, r.available), here = asks[month] || 0;
+      if (amount > 0) { out.now[r.id] = { amount, kind: 'bill', here, ahead: amount - here, asks, lines, bills: list }; hereAdd.push([r.id, month, here]); for (const [mm, c] of Object.entries(asks)) if (mm !== month && c > 0) out.aheadBy[mm] = (out.aheadBy[mm] || 0) + c; }
       if (out.payday2 && (W2.by[r.id] || []).length > list.length) { const more = sum(Object.values(truthAsk(data, month, r.id, W2.by[r.id]))) - amount; if (more > 0) out.waits[r.id] = more; }
       continue;
     }
@@ -300,8 +318,11 @@ function compare(d, m, t, tag, opt = {}) {
     if (a !== b) bad(`now-amount-${kind}${kind === 'bill' ? (a > b ? '-asks-too-much' : '-asks-too-little') : ''}${rollOn(d) ? '' : ''}`, `${tag} ${brief(d, m, id)}: app ${$(a)} ${(x?.months || []).map(q => `${q.month} ${$(q.amount)} have ${$(q.have)} credit ${$(q.credit)}`).join(' / ')}; engine says ${$(b)} ${JSON.stringify(o.now[id]?.asks || {})} roll ${rollOn(d) ? 'on, through ' + d.prefs.rolled_through : 'off'}`);
     else if (kind === 'bill' && x) {
       // Month by month: each part is assigned in the month the engine needs it in.
-      const by = x.months ? Object.fromEntries(x.months.map(q => [q.month, q.amount])) : { [m]: x.amount };
+      const by = x.put ? Object.fromEntries(x.put.map(q => [q.month, q.amount])) : x.months ? Object.fromEntries(x.months.map(q => [q.month, q.amount])) : { [m]: x.amount };   // (payday-cover) put: where it is assigned
       const want = Object.fromEntries(Object.entries(o.now[id].asks).filter(([, c]) => c > 0));
+      if (sum(Object.values(want)) !== b) bad('cover-total', `${tag} ${brief(d, m, id)}: placed ${JSON.stringify(want)}, asked ${$(b)}`);
+      if ((x.cover || 0) !== (o.now[id].asks !== o.now[id].lines ? o.now[id].asks[m] : 0) || (x.cover > 0 && (x.coverOf !== -availOf(d, m, id) || !x.put[0].here || !x.put[0].cover || x.put.slice(1).some(q => q.here || !(q.month > m))))) bad('cover', `${tag} ${brief(d, m, id)}: app covers ${$(x.cover || 0)} of ${$(x.coverOf || 0)}; engine ${JSON.stringify(o.now[id].asks)}`);
+      if (x.cover > 0 && !opt.quiet) count(x.ahead > 0 ? 'bill row: covers this month\'s overspending, the rest in a later month' : 'bill row: covers this month\'s overspending only (all of it in this month)');
       if (JSON.stringify(Object.entries(by).sort()) !== JSON.stringify(Object.entries(want).sort())) bad('now-month-split', `${tag} ${brief(d, m, id)}: app ${JSON.stringify(by)} engine ${JSON.stringify(want)}`);
       if ((x.ahead || 0) !== o.now[id].ahead) bad('row-ahead', `${tag} ${x.name} ahead ${x.ahead} vs ${o.now[id].ahead}`);
     }
@@ -346,7 +367,7 @@ function compare(d, m, t, tag, opt = {}) {
           if (q.before !== before) bad('month-before', `${tag} ${x.name} ${q.month}: before ${$(q.before)} vs ${$(before)}`);
           // "$H set aside in January [after its earlier bills] (counting $C ...)": H is January's Available as its page has it, plus what
           // the earlier months of this row are given, less the earlier bills, plus C. And "needs N": N = bills - H.
-          const earlier = sum(Object.entries(ob.asks).filter(([mm]) => mm < q.month), ([, c]) => c);
+          const earlier = sum(Object.entries(ob.lines).filter(([mm]) => mm < q.month), ([, c]) => c);   // (payday-cover) the row's lines read as truthAsk has them
           if (q.have !== availOf(d, q.month, x.id) + q.credit + earlier - before) bad('month-have', `${tag} ${x.name} ${q.month}: says ${$(q.have)}; ${mname(q.month)}'s page has ${$(availOf(d, q.month, x.id))}, credit ${$(q.credit)}, earlier asks ${$(earlier)}, earlier bills ${$(before)}`);
           if (q.amount !== q.billTotal - q.have) bad('month-words', `${tag} ${x.name} ${q.month}: ${$(q.have)} of ${$(q.billTotal)} needs ${$(q.amount)}`);
           // The credit: exactly what the rolls to come raise that month's Available by, as the engine plans them today.
@@ -363,7 +384,7 @@ function compare(d, m, t, tag, opt = {}) {
           asked += q.amount;
         }
         if (x.due !== x.months[0].due || x.billsShort !== sum(x.months, q => q.billsShort)) bad('row-due', `${tag} ${x.name}`);
-        if (!(x.ahead > 0)) bad('months-without-ahead', `${tag} ${x.name}`);
+        if (!(x.ahead > 0) && !(x.cover > 0)) bad('months-without-ahead', `${tag} ${x.name}`);   // (payday-cover) a row that covers this month's overspending with all it asks has months and no ahead
       }
       const wasA = x.bills.map(b => b.was || '').sort().join(), wasO = ob.bills.filter(b => x.bills.some(y => y.date === b.date && y.sid === b.sid)).map(b => b.was || '').sort().join();
       if (wasA !== wasO) bad('overdue-since', `${tag} ${x.name}: app ${wasA} oracle ${wasO}`);
@@ -456,7 +477,18 @@ async function runSeed(seed) {
   if (o.payday2 && !closed) {
     const t2 = o.payday, m2 = t2.slice(0, 7);
     const turn = m2 > m, rollTurn = turn && rollOn(d);
-    const check = (kind, books, said, plusNow, isHard = true) => { const at = P.payFunding(books, m2, t2); for (const id of Object.keys(o.W2.by)) { const then = billAsk(at, id), want = (said.find(w => w.id === id)?.amount || 0) + (plusNow ? billAsk(p, id) : 0); count(`waits checked at the next payday (${kind}${turn ? ', payday next month' : ''})`);
+    // (QA, payday-cover, item 3) A window bill left unposted is overdue at the next payday: it is then dated that day, and when that
+    // day is in a later month it is checked against THAT month's money (its own Assigned and spending included). The note never spoke
+    // about that case (it is about the bills due after the payday, with the window's bills posted: checked hard below, 'funded, bills
+    // posted'), and the quiet tile's "has its money set aside" is about the bill in the month it is dated in. So for a category
+    // with unposted window bills and the payday in a later month the expectation is not the note: it is what the engine itself needs
+    // on that day (this file's oracle on the books of that day). Reproduced end to end in test/qa-cover-unposted.browser.mjs.
+    const unposted = (kind, books) => (kind === 'funded, not posted' && turn ? oracle(books, m2, t2) : null);
+    const check = (kind, books, said, plusNow, isHard = true) => { const at = P.payFunding(books, m2, t2), o2 = unposted(kind, books); for (const id of Object.keys(o.W2.by)) { const then = billAsk(at, id), want = (said.find(w => w.id === id)?.amount || 0) + (plusNow ? billAsk(p, id) : 0); count(`waits checked at the next payday (${kind}${turn ? ', payday next month' : ''})`);
+      if (o2 && (o.W.by[id] || []).length) { const truth = o2.now[id]?.kind === 'bill' ? o2.now[id].amount : 0; count('unposted window bills at a payday in a later month: the list then, against the engine on that day');
+        if (then !== truth) bad('unposted-at-payday: the list is not what the engine needs on that day', `${tag} ${brief(d, m, id)}: on ${t2} the list asks ${$(then)}, the engine needs ${$(truth)}`);
+        else if (then !== want) count('  ... of them asking another amount than the note (that month\'s own Assigned or spending; no sentence claimed otherwise)');
+        continue; }
       if (then !== want) { const nx = addMonth(m, 1), why = [assignedOf(d, nx, id) < 0 && 'next month Assigned below zero', d.txs.some(x => x.category_id === id && x.date > t) && 'future-dated spending', availOf(d, m, id) < 0 && 'overspent now', (o.W.by[id] || []).some(b => b.was) && 'an overdue bill', (o.W.by[id] || []).some(b => b.date.slice(0, 7) === m) && turn && 'a bill of this month in the window'].filter(Boolean).join(' + ') || 'none of these';
         bad(`waits-at-payday (${kind})${turn ? ', payday next month' : ''} [${why}]`, `${tag} ${brief(d, m, id)}: note said ${$(said.find(w => w.id === id)?.amount || 0)}${plusNow ? ` + listed ${$(billAsk(p, id))}` : ''}; on ${t2} (payday; the one after ${o.payday2}) it asks ${$(then)}; txs ${d.txs.filter(x => x.category_id === id).map(x => `${x.date} ${x.account_id} ${$(x.amount)}`).join(', ')}`, isHard); } } };
     check('nothing changed', rollTurn ? rolled(d, m, m2) : d, p.waits, true, !turn);
@@ -556,7 +588,7 @@ async function runSeed(seed) {
       const less = applied(rich, f1.writes.map((w, k) => (k === i ? [w[0], w[1], w[2] - 1] : w))), q0 = P.payFunding(less, m, t), y = q0.now.find(z => z.id === x.id), left = y?.amount || 0;
       count('cent less');
       if (left !== 1) bad('cent-less', `${tag} ${brief(d, m, x.id)} needs ${$(x.amount)}; a cent less in ${f1.writes[i][1]} and it asks ${$(left)}`);
-      else { const where = y.months ? y.months.map(q => q.month).join() : m; if (where !== f1.writes[i][1]) bad('cent-less-month', `${tag} ${x.name}: a cent held back in ${f1.writes[i][1]} is asked for in ${where}`); }
+      else { const where = y.put ? y.put.map(q => q.month).join() : y.months ? y.months.map(q => q.month).join() : m; if (where !== f1.writes[i][1]) bad('cent-less-month', `${tag} ${x.name}: a cent held back in ${f1.writes[i][1]} is asked for in ${where}`); }
     }
     void label1;
   }
@@ -571,7 +603,7 @@ async function runSeed(seed) {
     for (const part of fp.plan.parts) { const g = Math.min(part.amount, free); free -= g; if (part.give !== g) bad('partial-order', tag);
       const x = pp.now.find(y => y.id === part.id), wr = fp.writes.filter(w => w[0] === part.id).map(([c, mm, a]) => [mm, a - assignedOf(poor, mm, c)]).sort();
       // earliest month's bills first
-      const ms = x.months ? x.months.map(q => [q.month, q.amount]) : [[m, x.amount]]; let g2 = g; const exp = []; for (const [mm, c] of ms) { const u = Math.min(c, g2); g2 -= u; if (u > 0) exp.push([mm, u]); }
+      const ms = x.put ? x.put.map(q => [q.month, q.amount]) : x.months ? x.months.map(q => [q.month, q.amount]) : [[m, x.amount]]; /* (payday-cover) put: this month's cover first */ let g2 = g; const exp = []; for (const [mm, c] of ms) { const u = Math.min(c, g2); g2 -= u; if (u > 0) exp.push([mm, u]); }
       if (JSON.stringify(wr) !== JSON.stringify(exp.sort())) bad('partial-months', `${tag} ${part.name}: wrote ${JSON.stringify(wr)} expected ${JSON.stringify(exp)}`); }
     const { p: q } = compare(fp.after, m, t, tag + ` after a partial Fund all (${$(want)} of ${$(p.total)}):`, { quiet: true });
     if (q.total !== fp.plan.left) bad('partial-left', `${tag} tile ${$(q.total)} vs not funded ${$(fp.plan.left)}`);

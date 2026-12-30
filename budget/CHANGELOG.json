@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.75.17",
+    "date": "2026-12-30",
+    "changes": [
+      "Before payday: when a category is overspent this month and has a bill due next month, Fund now covers the overspending in this month first and puts only the rest into the month the bill is due. Example: Rent is overspent by $50.00 in December and January's $1,200.00 bill has $650.00: Fund puts $50.00 into December and $500.00 into January. The amount asked is the same as before, and it is still one History entry and one Undo. Card overspending that moves to your card payoff category at the end of the month is left to do that: then all of it goes into the month the bill is due",
+      "The Not listed notes under the Before payday list: when a later month's money covers part of a waiting bill, the note now gives figures that add up (the bills, what the category is short, less what is already set aside in a later month). Overspending that is on a card and moves to the card payoff category is no longer said to be counted",
+      "Money check and Bank check at large text sizes: a long label no longer breaks in the middle of a word; the amount moves to a line of its own instead"
+    ]
+  },
+  {
     "version": "1.75.16",
     "date": "2026-12-29",
     "changes": [

@@ -77,10 +77,22 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
       continue; }
     // ---- parts
     const figs = [...mid.matchAll(MONEY)].map(x => ({ c: cents(x[0]), at: x.index, after: mid.slice(x.index + x[0].length, x.index + x[0].length + 60), before: mid.slice(Math.max(0, x.index - 40), x.index) }));
-    let bill = null, other = null, sign = 1, kind = [], extra = [];
+    let bill = null, other = null, sign = 1, kind = [], extra = [], held = null;
+    if (/counting what it is overspent now, less the /.test(mid)) kind.push('counting what it is overspent now');   // added (payday-cover): no overspending figure
     for (const f of figs) {
       if (/^ bill\b/.test(f.after) && /its $/.test(f.before)) { bill = f; kind.push('its $ bill'); }
+      // added (payday-cover): "less $H already set aside in a later month", and "counting the part of the $X it is overspent now that ..."
+      else if (/^ already set aside in a later month/.test(f.after) && /, less $/.test(f.before)) { held = f; kind.push('less $ set aside later'); }
+      else if (/^ it is overspent now that money set aside in later/.test(f.after) && /counting the part of the $/.test(f.before)) { kind.push('counting part of overspent now'); if (f.c !== now0 || !now0) ex('BAD "overspent now" is not the page\'s overspending', say); if (!(now0 > T)) ex('BAD counting part: the overspending is not more than the amount', say); }
       else if (/^ for its /.test(f.after)) { bill = f; kind.push(/^ for its \d+ bills/.test(f.after) ? '$ for its N bills (dated)' : '$ for its bills'); }
+      // added (payday-cover, F2): "not counting the $X it is overspent now, which is on a card and moves to <payoff> before then"
+      else if (/^ it is overspent now, which is on a card and moves to /.test(f.after) && /, not counting the $/.test(f.before)) {
+        kind.push('not counting overspent now (on a card)');
+        if (f.c !== now0 || !now0) ex('BAD "overspent now" is not the page\'s overspending', say);
+        const left = availOf(rolled(d, m, B.addMonths(m, 1)), m, w.id);
+        if (left !== 0) ex('BAD not counting: with this month\'s roll run the category is not at $0.00', say);
+        if (win.length || T > sum(aft, b => b.amount)) ex('BAD not counting: a window bill, or the amount is above the waiting bills', say);
+      }
       else if (/^ it is overspent now/.test(f.after)) { if (/counting the $/.test(f.before)) { kind.push('counting overspent now'); if (f.c !== now0 || !now0) ex('BAD "overspent now" is not the page\'s overspending', say); } else { extra.push(f); kind.push('which counts overspent now'); if (f.c !== now0 || !now0) ex('BAD "overspent now" is not the page\'s overspending', say); } }
       else if (/^ it is overspent/.test(f.after)) { other = f; kind.push('the $ it is overspent'); if (f.c !== now0 || !now0) ex('BAD "it is overspent" is not the page\'s overspending', say); }
       else if (/^ more that the category is short before (that bill|those bills)/.test(f.after)) { other = f; kind.push('$ more short before'); }
@@ -97,7 +109,8 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
     if (!(two.includes(`(${inner})`) || (other && /it is overspent$/.test(inner) && two.includes(`(with the ${$(other.c)} it is overspent)`)))) ex('BAD several-categories form does not carry the same parts', say + `\n      "${two}"`);
     if (bill && other) {
       count('notes stating two parts');
-      if (bill.c + sign * other.c !== T) ex('BAD parts do not add up to the amount', say);
+      if (bill.c + sign * other.c - (held ? held.c : 0) !== T) ex('BAD parts do not add up to the amount', say);
+      if (held && !(held.c > 0 && aft.some(b => b.date.slice(0, 7) > m))) ex('BAD "set aside in a later month" with nothing held or no later month', say);
       // which bills the part counts
       let set = hset, amb = hAmb;
       const own = bill.after.match(new RegExp(`^ for its (\\d+) bills(?: on (${DATE})| from (${DATE}) to (${DATE}))`));
@@ -119,11 +132,16 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
       if (billOk && otherOk) count(`OK ${K}: bill part = the bills it dates, other part = below $0.00 before them`);
       else if (!billOk && !otherOk) ex(`UNTRUE PART (${K}; window bills ${win.length ? 'yes' : 'no'}; page overspent ${now0 ? 'yes' : 'no'}; waiting months ${new Set(aft.map(b => b.date.slice(0, 7))).size}): bill part ${$(bill.c)} vs dated bills ${$(amb ? cTotal : setTotal)}, other ${$(other.c)} vs engine ${$(sb)}`.replace(/: bill part.*/, ''), say, 5);
       else ex(`UNTRUE PART one side only (${K}) billOk ${billOk} otherOk ${otherOk}`, say, 5);
+    } else if (kind.includes('not counting overspent now (on a card)')) {
+      count('notes "not counting the $X it is overspent now, which is on a card" (nothing of it in the amount)');
     } else if (kind.includes('counting overspent now')) {
       count('notes "counting the $X it is overspent now" (no split stated)');
       const implied = T - now0 - (extra[0]?.c || 0);
       if (implied === sum(counted, b => b.amount)) count('   counting: amount less the overspending = the dated bills'); else ex('INFO counting: amount less the overspending is not the dated bills\' total (no split is claimed)', say, 3);
       if (now0 > T) ex('BAD counting: says the amount counts overspending bigger than the amount', say);
+    } else if (kind.includes('counting part of overspent now') || kind.includes('counting what it is overspent now')) {
+      count('notes "counting the part of / what it is overspent now" (overspending more than the amount; no split stated)');
+      if (!(now0 > T)) ex('BAD counting part: the overspending is not more than the amount', say);
     } else ex('BAD parts text with no two parts', say);
   }
 }

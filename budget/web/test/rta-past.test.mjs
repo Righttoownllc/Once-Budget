@@ -1047,7 +1047,9 @@ test('an earlier month\'s check lines keep short labels, with the explanation on
   assert.ok(byCls('pastln', c.card).every(n => n.parentNode === c.card && !all(n).some(x => hasCls(x, 'money'))), 'explanations are lines of the card, without amounts');
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.ok(css.includes('.mcheck .ln > .money, .readysheet .rl > .money { flex: none; }') && css.includes('.mcheck .ln > span:first-child, .readysheet .rl > span:first-child { min-width: 0; overflow-wrap: break-word; }') && /\.pastln \{[^}]*display: block[^}]*overflow-wrap: break-word/.test(css));
+  // The amount is never squeezed; the label wraps between words (its basis is its longest word), and when the two cannot
+  // share a line the row wraps and the amount takes its own line at the right. A word is broken only when it is wider than the row.
+  assert.ok(css.includes('.mcheck .ln > .money, .readysheet .rl > .money { flex: none; margin-left: auto; }') && css.includes('.mcheck .ln, .readysheet .rl { flex-wrap: wrap; row-gap: 0; }') && css.includes('.mcheck .ln > span:first-child, .readysheet .rl > span:first-child { flex: 1 1 min-content; min-width: 0; overflow-wrap: break-word; }') && /\.pastln \{[^}]*display: block[^}]*overflow-wrap: break-word/.test(css));
   assert.ok(/^\.money \{[^}]*white-space: nowrap/m.test(css), 'an amount never breaks');
 });
 

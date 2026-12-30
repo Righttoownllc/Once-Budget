@@ -170,7 +170,7 @@ export function Budget({ data }) {
   const fillCheck = () => once(async () => {
     const rows = PF.now, total = PF.total, forThis = PF.last ? 'for this paycheck' : 'now', title = fillName(PF);
     const neg = x => (x.kind !== 'bill' && x.beyond > 0 ? `; ${fmt(x.beyond)} of it because Assigned is ${fmt(x.assigned)}` : '');
-    const why = x => (x.kind === 'share' ? ` (share ${x.no} of ${x.of} of its ${fmt(x.target)} target${neg(x)})` : x.kind === 'bill' ? ` (bill ${x.dueWas ? `overdue since ${payShortDay(x.dueWas)}` : payShortDay(x.due)}${x.available < 0 && x.amount > (x.ahead || 0) ? `, and ${fmt(-x.available)} overspent` : ''}${x.ahead > 0 ? (x.ahead === x.amount ? `, into ${payMonthNames(x.months.map(q => q.month))}` : `, ${x.months.filter(q => !q.here).map(q => `${fmt(q.amount)} of it into ${monthLabel(q.month).split(' ')[0]}`).join(', ')}`) : ''})` : neg(x) ? ` (${neg(x).slice(2)})` : '');
+    const why = x => (x.kind === 'share' ? ` (share ${x.no} of ${x.of} of its ${fmt(x.target)} target${neg(x)})` : x.kind === 'bill' ? ` (bill ${x.dueWas ? `overdue since ${payShortDay(x.dueWas)}` : payShortDay(x.due)}${x.cover > 0 ? `, ${x.cover === x.amount ? 'all' : fmt(x.cover)} of it to cover ${x.cover < x.coverOf ? 'part of ' : ''}its overspending in ${monthLabel(month).split(' ')[0]}` : x.available < 0 && x.amount > (x.ahead || 0) ? `, and ${fmt(-x.available)} overspent` : ''}${x.ahead > 0 ? (x.ahead === x.amount ? `, into ${payMonthNames(x.months.map(q => q.month))}` : `, ${(x.put || x.months).filter(q => !q.here).map(q => `${fmt(q.amount)} of it into ${monthLabel(q.month).split(' ')[0]}`).join(', ')}`) : ''})` : neg(x) ? ` (${neg(x).slice(2)})` : '');
     const list = rows.slice(0, 5).map(x => `• ${x.name}: +${fmt(x.amount)}${why(x)}`).join('\n') + (rows.length > 5 ? `\n• …and ${rows.length - 5} more` : '');
     const short = total > v.ready_to_assign ? `\n\nThat's ${fmt(total - v.ready_to_assign)} more than you have in Ready to Assign (${fmt(v.ready_to_assign)}).` : '';
     const names = [...new Set(PF.later.map(x => x.name))];
@@ -639,13 +639,39 @@ const monthWord = m => monthLabel(m).split(' ')[0];
 function AheadHave({ q, payoffName }) {
   return <>{q.have < 0 ? <><span class="money">{fmt(-q.have)}</span> overspent in {monthWord(q.month)}</> : <><span class="money">{fmt(q.have)}</span> set aside in {monthWord(q.month)}</>}{q.before > 0 && ' after its earlier bills'}{q.credit > 0 && <> (counting <span class="money">{fmt(q.credit)}</span> of card overspending that moves to {payoffName || 'your card payoff category'} before then)</>}</>;
 }
+/**
+ * How the heading speaks of covering this month's overspending first (payFunding's cover), by the rows it
+ * stands over: 'all' when every row that is overspent this month and whose bills are all in later months
+ * covers all of that overspending; 'some' when a row covers but another such row does not (card
+ * overspending moves out of it at month end, so nothing is assigned in this month), or a row covers only
+ * part; '' when no row covers.
+ */
+function coverSaid(now) {
+  if (!now.some(x => x.cover > 0)) return '';
+  const later = now.filter(x => x.kind === 'bill' && x.available < 0 && x.months && !x.months[0].here);
+  return later.every(x => x.cover > 0 && x.cover === x.coverOf) ? 'all' : 'some';
+}
 /** "Checked against January's money" for the lists' headings, '' while the window stays in the page's month. */
-const reachNote = (PF, quiet = false) => (PF.reach.length ? ` A bill due in ${payMonthNames(PF.reach)} is checked against the money its category has in ${PF.reach.length === 1 ? monthWord(PF.reach[0]) : 'that month'}${quiet ? '' : ', and what it still needs is assigned there'}.` : '');
-/** Where Fund puts a row's `give` when part of it goes into a later month, for the row's own line. */
+const reachNote = (PF, quiet = false) => {
+  if (!PF.reach.length) return '';
+  const said = quiet ? '' : coverSaid(PF.now);
+  return ` A bill due in ${payMonthNames(PF.reach)} is checked against the money its category has in ${PF.reach.length === 1 ? monthWord(PF.reach[0]) : 'that month'}${quiet ? '' : `, and what it still needs is assigned there${said === 'all' ? ', after covering what the category is overspent this month' : said === 'some' ? ', except what a row says goes into this month to cover overspending' : ''}`}.`;
+};
+/**
+ * Where Fund puts a row's `give` when part of it goes into a later month, for the row's own line. A row
+ * that covers this month's overspending first (payFunding's cover) says so: "Fund puts $50.00 into December
+ * to cover the overspending and $500.00 into January, the month the bill is due."; when all of it goes
+ * into this month, that it carries over for the bill.
+ */
 function FundInto({ x, give }) {
   const by = payPart(x, give > 0 ? give : x.amount).by || [];
-  if (!by.some(q => !q.here)) return null;
-  return <span class="sub fundinto">Fund puts {by.map((q, i) => <Fragment key={q.month}>{i > 0 && (i === by.length - 1 ? ' and ' : ', ')}<span class="money">{fmt(q.give)}</span> into {monthWord(q.month)}</Fragment>)}, {by.length > 1 ? 'each in the month its bills are due' : (x.months.find(q => q.month === by[0].month)?.bills.length || 1) > 1 ? 'the month the bills are due' : 'the month the bill is due'}.</span>;
+  const c = by.find(q => q.cover), rest = by.filter(q => !q.cover);
+  if (!c && !by.some(q => !q.here)) return null;
+  const due = rest.length > 1 ? 'each in the month its bills are due' : (x.months.find(q => q.month === rest[0]?.month)?.bills.length || 1) > 1 ? 'the month the bills are due' : 'the month the bill is due';
+  const into = (q, i, l) => <Fragment key={q.month}>{i > 0 && (i === l.length - 1 ? ' and ' : ', ')}<span class="money">{fmt(q.give)}</span> into {monthWord(q.month)}{q.cover && ` to cover ${q.give < x.coverOf ? 'part of ' : ''}the overspending`}</Fragment>;
+  if (c && !rest.length) return <span class="sub fundinto">Fund puts {into(c, 0, by)}. It carries over into {payMonthNames(x.months.map(q => q.month))}, for the {x.bills.length > 1 ? 'bills' : 'bill'} due there.</span>;
+  if (c && rest.length > 1) return <span class="sub fundinto">Fund puts {into(c, 0, by)}, and {rest.map(into)}, {due}.</span>;
+  return <span class="sub fundinto">Fund puts {by.map(into)}, {due}.</span>;
 }
 
 /**
@@ -795,7 +821,9 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
           <div class="col" role={canEdit ? 'button' : undefined} tabIndex={canEdit ? 0 : undefined} style={'flex:1;min-width:0;gap:3px' + (canEdit ? ';cursor:pointer' : '')} title={canEdit ? 'Change or remove the target' : undefined} onClick={canEdit ? toggle : undefined}>
             <span class="n"><Icon data={data} c={c} />{x.name}<span class="grp">{c.group_name}</span></span>
             {wait ? <span class="head"><b class="money">{fmt(x.amount)}</b> · {x.kind === 'bill'
-                ? (aheadOf(x) ? <>{`${mon}'s target, not needed for a bill: what its bills still need is assigned in ${payMonthNames(aheadOf(x).months.filter(q => !q.here).map(q => q.month))}`}{x.covers && <>. Assigning it in {mon} instead would cover {aheadOf(x).bills.length > 1 ? 'those bills' : 'that bill'} too (what {mon} doesn't use carries into {payMonthNames(aheadOf(x).months.filter(q => !q.here).map(q => q.month))}), so the <span class="money">{fmt(aheadOf(x).amount)}</span> asked for above would no longer be needed</>}</>
+                ? (aheadOf(x) ? <>{aheadOf(x).cover > 0
+                    ? <>{mon}'s target, not needed for a bill: what its bills still need is asked for above (<span class="money">{fmt(aheadOf(x).cover)}</span> of it in {mon}, to cover what it is overspent, the rest in {payMonthNames(aheadOf(x).put.filter(q => !q.here).map(q => q.month))})</>
+                    : `${mon}'s target, not needed for a bill: what its bills still need is assigned in ${payMonthNames(aheadOf(x).months.filter(q => !q.here).map(q => q.month))}`}{x.covers && <>. Assigning it in {mon} instead would cover {aheadOf(x).bills.length > 1 ? 'those bills' : 'that bill'} too (what {mon} doesn't use carries into {payMonthNames(aheadOf(x).months.filter(q => !q.here).map(q => q.month))}), so the <span class="money">{fmt(aheadOf(x).amount)}</span> asked for above would no longer be needed</>}</>
                   : x.nextBill ? `no bill due by ${day(PF.payday.date)} needs it (next bill ${day(x.nextBill)})` : `no bill due by ${day(PF.payday.date)} needs it`)
                 : x.parts.length === 1 ? `share ${x.parts[0].no} of ${x.of} · ${day(x.parts[0].date)}`
                 : x.parts.length === 0 ? 'later this month'
@@ -803,7 +831,7 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
               : x.months ? <span class="head">{x.months.map((q, i) => <Fragment key={q.month}>{i > 0 && ' · '}{q.here
                   ? (q.have < 0 ? <><span class="money">{fmt(-q.have)}</span> overspent · {q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span></> : <><span class="money">{fmt(q.have)}</span> set aside of <span class="money">{fmt(q.billTotal)}</span></>)
                   : q.before > 0 ? <>{q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span> due in {monthWord(q.month)}: <AheadHave q={q} payoffName={byId[data.prefs?.payoff_category_id]?.name} /></>
-                  : <><AheadHave q={q} payoffName={byId[data.prefs?.payoff_category_id]?.name} />{q.have < 0 ? <> · {q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span></> : <> of <span class="money">{fmt(q.billTotal)}</span></>}</>}{x.months.length > 1 && <> (needs <span class="money">{fmt(q.amount)}</span>)</>}</Fragment>)} · needs <b class="money">{fmt(x.amount)}</b><span class="sm billtag soon">{x.bills.length > 1 ? 'Bills' : 'Bill'} {payBillDates(x.bills)} · full amount</span><span class="sm billtag">{(payPart(x, give > 0 ? give : x.amount).by || []).filter(q => !q.here).map((q, i) => <Fragment key={q.month}>{i > 0 && ', '}<span class="money">{fmt(q.give)}</span>{i === 0 && ' goes'} into {monthWord(q.month)}</Fragment>)}</span></span>
+                  : <><AheadHave q={q} payoffName={byId[data.prefs?.payoff_category_id]?.name} />{q.have < 0 ? <> · {q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span></> : <> of <span class="money">{fmt(q.billTotal)}</span></>}</>}{x.months.length > 1 && <> (needs <span class="money">{fmt(q.amount)}</span>)</>}</Fragment>)} · needs <b class="money">{fmt(x.amount)}</b><span class="sm billtag soon">{x.bills.length > 1 ? 'Bills' : 'Bill'} {payBillDates(x.bills)} · full amount</span><span class="sm billtag">{(payPart(x, give > 0 ? give : x.amount).by || []).filter(q => q.cover || !q.here).map((q, i, l) => <Fragment key={q.month}>{i > 0 && (l[i - 1].cover ? ' · ' : ', ')}<span class="money">{fmt(q.give)}</span>{q.cover ? ` covers ${q.give < x.coverOf ? 'part of ' : ''}what it is overspent in ${monthWord(q.month)}` : <>{(i === 0 || l[i - 1].cover) && ' goes'} into {monthWord(q.month)}</>}</Fragment>)}</span></span>
               : x.kind === 'bill' ? <span class="head">{x.available < 0
                   ? <><span class="money">{fmt(-x.available)}</span> overspent · {x.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(x.billTotal)}</span></>
                   : <><span class="money">{fmt(x.available)}</span> set aside of <span class="money">{fmt(x.billTotal)}</span></>} · needs <b class="money">{fmt(x.amount)}</b><span class="sm billtag soon">{x.bills.length > 1 ? 'Bills' : 'Bill'} {payBillDates(x.bills)} · full amount</span></span>
