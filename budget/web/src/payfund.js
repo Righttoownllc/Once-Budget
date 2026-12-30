@@ -4,7 +4,7 @@
 //
 //  - Before payday (the Budget tab's fourth status tile): scheduled bills in a budget category that are due
 //    from today through the next payday (a bill due on payday counts, as in the cover-from-cash flow's
-//    'before' bucket) and whose category holds less than those bills. A bill is what coverSources
+//    'before' bucket) and whose category holds less than those bills, in the bill's own month (below). A bill is what coverSources
 //    (features.js) calls one: every scheduled outflow that carries a category, a loan payment (a transfer
 //    saved with the category it is paid from) included. Transfers without a category (card payments) and
 //    income are not bills. A posted bill has moved its schedule on, so it is not counted again.
@@ -14,12 +14,32 @@
 //  - A share each paycheck (household pref 'pay:split', off unless '1'): a monthly target in a category
 //    with no scheduled bill asks for one share per payday of the month instead of the whole month at once.
 //
+//  - A bill is checked against the money its category has in the month the bill is dated in. The window
+//    (today through the next payday) often reaches into next month, and an owner who budgets ahead has that
+//    bill's money in next month's Assigned. Per category, with the window's bills grouped by month (m0 the
+//    month we are in, then m1, ...), B(j) the bills dated in month j, A(j) the category's Available in month
+//    j as monthView has it (it adds up everything assigned and spent through that month, so A(j) already
+//    holds what carries over from the months before it, a negative Available included), and ask(j) what is
+//    asked for month j:
+//        have(j) = A(j) + credit + ask(0..j-1) - B(0..j-1)      ask(j) = B(j) > 0 ? max(0, B(j) - have(j)) : 0
+//    have(j) is what month j holds for its own bills once the window's earlier bills are funded and paid
+//    (they are paid out of the same running Available, and what is asked for them is assigned in their own
+//    month, which raises every later month's Available too). For m0 that is max(0, B(0) - A(0)), as before.
+//    ask(j) is assigned in month j: Ready to assign falls by it all the same (monthView counts what is
+//    assigned in later months against it).
+//    Overspending: monthView carries a negative Available into the next month as it is, cash or card. With
+//    "roll card overspending" on, the card part leaves the category at the end of its month (the roll is an
+//    assignment in that month), so it is not there when a later month's bill is due. credit is that part:
+//    what the month-end rolls still to run before the category's first window bill move out of it
+//    (planRoll, as autoRoll will run it), counted only while that first bill is dated after m0. (With a bill
+//    in m0 the row asks for m0's overspending itself, as before, and then nothing is left to roll.)
+//
 // "The next payday" here is the first one after today: a paycheck that arrives today is this paycheck.
 // (nextPayday in features.js, used while covering overspending, counts today's payday as still to come:
 // there the pay has not been budgeted yet. On any other day the two agree.)
 import { monthView, goalNeed, dataMemo, addDays, addMonths, fmt, monthLabel, HOLD } from './budget.js';
 import { paydaysBetween, paySchedules, payShort } from './paydays.js';
-import { advance, isClosedMonth } from './features.js';
+import { advance, isClosedMonth, rollSettings, planRoll } from './features.js';
 import { assign, beginBatch, endBatch } from './store.js';
 
 export const SPLIT_KEY = 'pay:split';
@@ -38,6 +58,7 @@ export function payShares(total, n) {
 /** "half", "a third", "a quarter", "1/5": one share of n, in words. */
 export const shareWord = n => (n === 2 ? 'half' : n === 3 ? 'a third' : n === 4 ? 'a quarter' : `1/${n}`);
 
+const monthName = m => monthLabel(m).split(' ')[0];
 const monthEnd = month => { const [y, m] = month.split('-').map(Number); return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`; };
 const sum = (l, f) => l.reduce((s, x) => s + f(x), 0);
 const planMemo = new WeakMap();
@@ -72,7 +93,15 @@ function toQuiet(ask) {
  *   targets, largest first: [{ id, name, kind, amount, toTarget, beyond, need, available, assigned, target,
  *   ...}]. kind 'bill': bills [{ date, amount, payee, was (an overdue bill counts as due today: the date it was
  *   due) }] due in the window, billTotal, dueWas (`due`'s bill is overdue: since when), due (the date of the
- *   first bill the category can't pay yet), billsShort (how many from that one on); amount = billTotal less Available. kind 'share': no (the share's
+ *   first bill the category can't pay yet), billsShort (how many from that one on); amount = billTotal less Available.
+ *   A bill dated in a later month than this one is checked against that month's money (the rule at the top
+ *   of this file). While one of them is short the row also has ahead (the part of amount that is for later
+ *   months' bills and is assigned there) and months: the row month by month, each month that asks for
+ *   something [{ month, here (it is this page's month), amount, bills, billTotal, have (what the month holds
+ *   for these bills once the window's earlier bills are funded and paid; below $0.00: overspent), before
+ *   (those earlier bills), credit (card overspending counted in have that a month-end roll moves out before
+ *   then), due, dueWas, billsShort }]; bills and billTotal are then the bills of those months, and
+ *   available stays this month's. Without ahead a row is about this month's bills only. kind 'share': no (the share's
  *   number, k), of (n), asked (the first k shares), have (max(assigned, Available), as goalNeed counts),
  *   share (share k). kind 'whole' (a monthly target in a month with fewer than two paydays) and 'goal'
  *   (save by a date: already spread by month): the whole month's need.
@@ -86,8 +115,13 @@ function toQuiet(ask) {
  * later (switch on): what goalNeed still asks for this month once `now` is funded, which can wait: [{ id,
  *   name, kind, amount, need, parts: [{ date, amount, no }] (kind 'share': the later paydays' shares),
  *   nextBill (kind 'bill': the next unpaid bill after payday, or null), allUp (kind 'bill': all of it is
- *   needed by a bill due on or before the payday after next, so the whole row moves up at the next payday) }],
+ *   needed by a bill due on or before the payday after next, so the whole row moves up at the next payday),
+ *   covers (kind 'bill', only when true: the category is also in `now` for a later month's bills, and this
+ *   amount assigned in this month would carry over and cover them: that `now` row would be gone) }],
  *   largest first.
+ * ahead: the part of total that is for later months' bills (assigned in those months; it is part of beyond,
+ *   since this month's Below target does not count it); aheadBy: { month: cents } of it.
+ * reach: the later months the window's bills are dated in (['2027-01'], mostly none).
  * total, laterTotal, beyond: the lists' sums. monthNeed: the Needs view's whole-month "Below target" total
  *   (every category's goalNeed, the payoff category left out). With the switch on, to the cent:
  *   total + laterTotal = monthNeed + beyond, and for each category now + later = need + beyond; funding
@@ -98,6 +132,16 @@ function toQuiet(ask) {
  *   what is listed now): bills (what the bills are short) + over (what the category is overspent, while no
  *   bill of its is due in the window: a row listed now asks for its overspending itself). due, last: the
  *   first and the last of the bills that are short; count: how many.
+ *   over is this page's overspending only while the waiting bills are all dated in this month, or in one
+ *   later month whose Available is this month's. Otherwise the entry has why, for the note's words:
+ *   { kind 'month' (no bill in the window, the waiting bills all in one later month: month, have (that
+ *   month's Available, plus credit), billTotal (those bills), now (what this page shows overspent), credit
+ *   (card overspending a month-end roll moves out before then), payoff (that category's name)), 'short'
+ *   (anything else with over: over is what the category is below $0.00 before the waiting bills, once the
+ *   window's are funded and paid; when some waiting bills are covered by a later month's own money, bills
+ *   is the total of the bills that are short, the ones due, last and count date, and n, from, to are those) or 'counted' (this page shows overspending, no bill in the window, over
+ *   is $0.00: the amount counts it; also when a later month's money covers part of a waiting bill, so that
+ *   the amount is not the bills plus the overspending), n, from, to (the waiting bills, covered or not) }.
  * byId: { categoryId: { now, later, need, kind, no, of } } for the category rows (switch on).
  * billCount: scheduled bills in a budget category due in the window, short or not. window: those bills by
  *   category { id: [{ date, amount, payee, sid }] }.
@@ -124,7 +168,7 @@ function compute(data, month, t0) {
   const out = {
     state: !current ? 'hidden' : !hasSchedule ? 'noschedule' : 'nopayday', current, hasSchedule, on: false, switchOn: splitOn(data),
     payday: null, payday2: null, last: null, isPayday: false, paydays: [], n: 0, k: 0, early: false, shareDay: null, schedules: paySchedules(data).length,
-    now: [], later: [], waits: [], byId: {}, total: 0, laterTotal: 0, beyond: 0, monthNeed, billCount: 0, rta: v.ready_to_assign,
+    now: [], later: [], waits: [], byId: {}, total: 0, laterTotal: 0, beyond: 0, ahead: 0, aheadBy: {}, reach: [], monthNeed, billCount: 0, rta: v.ready_to_assign,
     window: {}, unchecked: { nocat: { n: 0, total: 0 }, payoff: { n: 0, total: 0, name: '' } },
   };
   if (!current || !hasSchedule) return out;
@@ -171,7 +215,93 @@ function compute(data, month, t0) {
     if (cur && (!nextAfter[s.category_id] || cur < nextAfter[s.category_id])) nextAfter[s.category_id] = cur;
   }
 
-  const billRows = [], targetRows = [], later = [];
+  // A later month's Available by category, from that month's own view: worked out once per month the
+  // window reaches (monthView keeps it for the month's page too), never per row.
+  const views = new Map();
+  const availIn = (m, id) => {
+    let a = views.get(m);
+    if (!a) views.set(m, a = Object.fromEntries(monthView(data, m).groups.flatMap(g => g.rows).map(x => [x.id, x.available])));
+    return a[id] || 0;
+  };
+  // Card overspending that the month-end rolls still to run before month `m` move out of each category
+  // (rolling on): planned as autoRoll will run them, once per month asked about.
+  const roll = rollSettings(data), rollOn = roll.on && !!roll.payoff && data.categories.some(c => c.id === roll.payoff && !c.deleted);
+  const rolls = new Map();
+  const rolledBefore = (id, m) => {
+    if (!rollOn) return 0;
+    let by = rolls.get(m);
+    if (!by) {
+      rolls.set(m, by = {});
+      const from = roll.through ? addMonths(roll.through, 1) : addMonths(month, -1), through = addMonths(m, -1);
+      if (from <= through) for (const p of planRoll(data, from, through, roll.payoff).plan) for (const x of p.moves) by[x.id] = (by[x.id] || 0) + x.amount;
+    }
+    return by[id] || 0;
+  };
+  /**
+   * What a category's bills `list` (by date) ask for, month by month (the rule at the top of this file):
+   * [{ month, here, bills, billTotal, have, amount, before, credit }], a month with no bill left out.
+   * extra: as if that much more were assigned in this page's month (it carries into every later month).
+   */
+  const askFor = (r, list, extra = 0) => {
+    const parts = [];
+    if (!list.length) return parts;
+    const first = list[0].date.slice(0, 7), credit = first > month ? rolledBefore(r.id, first) : 0;
+    let before = 0, asked = 0;
+    for (let i = 0; i < list.length;) {
+      const m = list[i].date.slice(0, 7), bs = [];
+      while (i < list.length && list[i].date.slice(0, 7) === m) bs.push(list[i++]);
+      const billTotal = sum(bs, b => b.amount);
+      const have = (m === month ? r.available : availIn(m, r.id) + credit) + extra + asked - before;
+      const amount = billTotal > 0 ? Math.max(0, billTotal - have) : 0;
+      parts.push({ month: m, here: m === month, bills: bs, billTotal, have, amount, before, credit: m === month ? 0 : credit });
+      before += billTotal; asked += amount;
+    }
+    return parts;
+  };
+  // Why a waiting amount is not simply its bills' total, for the note's words (see `waits` above): nothing
+  // when the note's plain words are exact.
+  const payoffName = rollOn ? data.categories.find(c => c.id === roll.payoff)?.name || '' : '';
+  // What the category is below $0.00 before its waiting bills `aft`, with the window's bills `win` funded and
+  // paid and no waiting bill counted: month by month over the months the waiting bills are dated in, what an
+  // earlier month has to be given carried on.
+  const shortBefore = (r, win, aft) => {
+    const first = (win[0] || aft[0]).date.slice(0, 7), credit = first > month ? rolledBefore(r.id, first) : 0;
+    const base = sum(askFor(r, win), q => q.amount) - sum(win, b => b.amount);
+    let given = 0;
+    for (const j of new Set(aft.map(b => b.date.slice(0, 7)))) given += Math.max(0, -((j === month ? r.available : availIn(j, r.id) + credit) + base + given));
+    return given;
+  };
+  const waitWhy = (r, win, aft, over, more, counted) => {
+    const ms = [...new Set(aft.map(b => b.date.slice(0, 7)))], j = ms[0], n = aft.length, now = Math.max(0, -r.available);
+    const span = { n, from: aft[0].date, to: aft[n - 1].date };
+    const credit = !win.length && j > month ? rolledBefore(r.id, j) : 0;
+    if (!win.length && ms.length === 1) {
+      if (j === month) return {};   // over is this page's overspending
+      const have = availIn(j, r.id) + credit;
+      if (!credit && (have === r.available || (have >= 0 && !now))) return {};
+      return { why: { kind: 'month', month: j, have, billTotal: sum(aft, b => b.amount), now, credit, payoff: payoffName, ...span } };
+    }
+    // Some of the waiting bills are covered by a later month's own money (they add nothing to the amount), so
+    // the amount is not "all the bills and the rest": it is the bills that are short (the ones the note
+    // dates) and what the category is below $0.00 before them. Said so when those two are the amount. When
+    // they are not (a later month's money covers part of a bill) and that shortfall is this page's
+    // overspending, the note says only that the amount counts it ('counted'): no split is stated.
+    const sb = over > 0 ? shortBefore(r, win, aft) : 0, cTotal = sum(counted, b => b.amount);
+    if (over > 0 && sb !== over) {
+      const page = !win.length && !credit && sb === now && (j === month || availIn(j, r.id) === r.available);   // sb is this page's overspending
+      if (more - sb === cTotal) {
+        const parts = { bills: cTotal, over: sb };
+        return page ? parts : { ...parts, why: { kind: 'short', n: counted.length, from: counted[0].date, to: counted[counted.length - 1].date } };
+      }
+      if (page) return { bills: more, over: 0, why: { kind: 'counted', now, credit: 0, payoff: payoffName, ...span } };
+    }
+    // Bills in more than one month, the first of them against this page's Available: over is still this page's overspending.
+    if (!win.length && !credit && over > 0 && over === now && (j === month || availIn(j, r.id) === r.available)) return {};
+    if (over > 0) return { why: { kind: 'short', ...span } };
+    if (now > 0 && !win.length) return { why: { kind: 'counted', now, credit, payoff: payoffName, ...span } };
+    return {};
+  };
+  const billRows = [], targetRows = [], later = [], reach = new Set();
   const cum = l => { let t = 0; return l.map(x => (t += x)); };
   for (const r of rows) {
     const need = goalNeed(r, month);
@@ -179,41 +309,62 @@ function compute(data, month, t0) {
     if (hasBill.has(r.id)) {
       const list = (bills[r.id] || []).sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
       const win = list.filter(b => b.date <= payday.date), aft = list.filter(b => b.date > payday.date);
-      const billTotal = sum(win, b => b.amount);
       out.billCount += win.length;
       if (win.length) out.window[r.id] = win;
-      const amount = billTotal > 0 ? Math.max(0, billTotal - r.available) : 0;
-      // What funding the bills does for the target: goalNeed before less goalNeed after (min(amount, need)
-      // unless Assigned is below $0.00). The rest of what the target asks for can wait.
-      const rest = amount > 0 ? needAfter(r, month, amount) : need;
+      for (const b of win) if (b.date.slice(0, 7) !== month) reach.add(b.date.slice(0, 7));
+      // Month by month: this month's bills against this month's Available (as before), a later month's
+      // against that month's. `here` is assigned in this month, `ahead` in the months its bills are in.
+      const parts = askFor(r, win), asking = parts.filter(q => q.amount > 0);
+      const here = parts.find(q => q.here)?.amount || 0;
+      const amount = sum(asking, q => q.amount), ahead = amount - here;
+      // What funding this month's bills does for the target: goalNeed before less goalNeed after (min(here,
+      // need) unless Assigned is below $0.00). The rest of what the target asks for can wait. Money assigned
+      // in a later month does nothing for this month's target.
+      const rest = here > 0 ? needAfter(r, month, here) : need;
       const toTarget = need - rest;
       if (amount > 0) {
-        let left = Math.max(0, r.available), due = win[0].date, dueWas = win[0].was || null;
-        let paid = 0;
-        for (const b of win) { if (left >= b.amount) { left -= b.amount; paid++; } else { due = b.date; dueWas = b.was || null; break; } }
-        billRows.push({ ...base, kind: 'bill', amount, toTarget, beyond: amount - toTarget, bills: win, billTotal, due, dueWas, billsShort: win.length - paid });
+        for (const q of asking) {
+          let left = Math.max(0, q.have), paid = 0;
+          q.due = q.bills[0].date; q.dueWas = q.bills[0].was || null;
+          for (const b of q.bills) { if (left >= b.amount) { left -= b.amount; paid++; } else { q.due = b.date; q.dueWas = b.was || null; break; } }
+          q.billsShort = q.bills.length - paid;
+        }
+        const shown = asking.flatMap(q => q.bills);
+        billRows.push({ ...base, kind: 'bill', amount, toTarget, beyond: amount - toTarget, bills: shown, billTotal: sum(shown, b => b.amount), due: asking[0].due, dueWas: asking[0].dueWas,
+          billsShort: sum(asking, q => q.billsShort), ...(ahead > 0 ? { ahead, months: asking } : {}) });
+        for (const q of asking) if (!q.here) out.aheadBy[q.month] = (out.aheadBy[q.month] || 0) + q.amount;
       }
       const nextBill = aft[0]?.date || nextAfter[r.id] || null;
       // allUp: at the next payday the window runs to the payday after it; is all of `rest` asked for then?
+      // Only this month's bills ask for this month's money.
       let allUp = false;
       if (rest > 0 && payday2) {
-        // As `amount` above: with no bill through that payday nothing is asked for then, whatever Available is.
-        const bills2 = billTotal + sum(aft.filter(b => b.date <= payday2.date), b => b.amount);
-        const short2 = bills2 > 0 ? Math.max(0, bills2 - (r.available + amount)) : 0;
-        allUp = short2 > 0 && needAfter(r, month, amount + short2) === 0;
+        // As `here` above: with no bill of this month through that payday nothing is asked for then, whatever Available is.
+        const bills2 = sum(list.filter(b => b.date <= payday2.date && b.date.slice(0, 7) === month), b => b.amount);
+        const short2 = bills2 > 0 ? Math.max(0, bills2 - (r.available + here)) : 0;
+        allUp = short2 > 0 && needAfter(r, month, here + short2) === 0;
       }
-      if (rest > 0) later.push({ ...base, kind: 'bill', amount: rest, nextBill, allUp, parts: [] });
-      if (on) out.byId[r.id] = { kind: 'bill', now: amount, later: rest, need };
+      // covers: `rest` assigned in this month would carry into the later months and leave nothing asked for the window's bills.
+      const covers = ahead > 0 && rest > 0 && !parts.some(q => q.credit > 0) && sum(askFor(r, win, rest), q => q.amount) === 0;
+      if (rest > 0) later.push({ ...base, kind: 'bill', amount: rest, nextBill, allUp, parts: [], ...(covers ? { covers } : {}) });
+      if (on) out.byId[r.id] = { kind: 'bill', now: amount, later: rest, need, ...(ahead > 0 ? { ahead } : {}) };
       // Due after payday, through the payday after it: what this category will ask for at the next payday
-      // for those bills if nothing else changes. That is what `amount` is on that day (the window's bills
-      // less Available, a negative Available included), less what is listed now. So with no bill in the
-      // window an overspent category's note counts its overspending too (`over`): on payday it is asked for.
-      // With a bill in the window the row listed now already asks for the overspending.
+      // for those bills if nothing else changes. That is what the row's amount is with the window run to
+      // that payday (each bill against its own month's money, a negative Available included), less what is
+      // listed now. So with no bill in the window an overspent category's note counts its overspending too
+      // (`over`: what is asked for beyond the waiting bills themselves): on payday it is asked for. With a
+      // bill in the window the row listed now already asks for the overspending. A bill counts as short
+      // when it adds to what is asked.
       if (payday2 && aft.length) {
-        const over = billTotal > 0 ? 0 : Math.max(0, -r.available);
-        let left = Math.max(0, r.available - billTotal), short = 0, due = null, last = null, count = 0;
-        for (const b of aft) { const use = Math.min(left, b.amount); left -= use; if (use < b.amount) { short += b.amount - use; due ||= b.date; last = b.date; count++; } }
-        if (short > 0) out.waits.push({ id: r.id, name: r.name, amount: short + over, due, last, count, bills: short, over });
+        let was = amount, due = null, last = null, count = 0;
+        const counted = [];
+        for (let i = 0; i < aft.length; i++) {
+          const t = sum(askFor(r, [...win, ...aft.slice(0, i + 1)]), q => q.amount);
+          if (t > was) { due ||= aft[i].date; last = aft[i].date; count++; counted.push(aft[i]); }
+          was = t;
+        }
+        const more = was - amount, over = Math.max(0, more - sum(aft, b => b.amount));
+        if (more - over > 0) out.waits.push({ id: r.id, name: r.name, amount: more, due, last, count, bills: more - over, over, ...waitWhy(r, win, aft, over, more, counted) });
       }
       continue;
     }
@@ -251,39 +402,76 @@ function compute(data, month, t0) {
   out.total = sum(out.now, x => x.amount);
   out.laterTotal = sum(out.later, x => x.amount);
   out.beyond = sum(out.now, x => x.beyond);
+  out.ahead = sum(out.now, x => x.ahead || 0);
+  out.reach = [...reach].sort();
   out.state = out.total > 0 ? 'short' : 'ok';
   return out;
 }
 
 /**
- * Funding `rows` (payFunding's now, or one of them) from Ready to assign, in the order given, as far as
- * it goes and never below $0.00: { parts: [{ id, name, amount, give, left }], total, give, left, rta, after }.
+ * One row funded with `give`: { id, name, amount, give, left }, and for a row with money for later months'
+ * bills (months), by: [{ month, here, give }], the give month by month, the earliest month's bills first.
+ * Without by all of give is assigned in the page's month.
  */
-export function payFundPlan(rows, rta) {
-  let free = Math.max(0, rta);
-  const parts = rows.map(r => { const give = Math.min(r.amount, free); free -= give; return { id: r.id, name: r.name, amount: r.amount, give, left: r.amount - give }; });
-  const total = sum(parts, p => p.amount), give = sum(parts, p => p.give);
-  return { parts, total, give, left: total - give, rta, after: rta - give };
+export function payPart(x, give) {
+  const part = { id: x.id, name: x.name, amount: x.amount, give, left: x.amount - give };
+  if (!x.months) return part;
+  let free = give;
+  part.by = x.months.map(q => { const g = Math.min(q.amount, free); free -= g; return { month: q.month, here: q.here, give: g }; }).filter(q => q.give > 0);
+  return part;
 }
+/**
+ * Where an amount is assigned when not all of it goes into the page's month: " in January" (all of it in
+ * one later month), " ($80.00 in December, $250.00 in January)" (in more than one), '' (all of it in the
+ * page's month, as ever). by: a part's by (payPart) or a plan's (payFundPlan).
+ */
+export function payWhere(by) {
+  const l = (by || []).filter(q => q.give > 0);
+  if (!l.some(q => !q.here)) return '';
+  return l.length === 1 ? ` in ${monthName(l[0].month)}` : ` (${l.map(q => `${fmt(q.give)} in ${q.month ? monthName(q.month) : 'this month'}`).join(', ')})`;
+}
+/** "January" / "January and February": the later months in `by` ({ month: cents } or a list of months). */
+export const payMonthNames = months => { const l = (Array.isArray(months) ? months : Object.keys(months)).slice().sort().map(monthName); return l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1]; };
+/**
+ * Funding `rows` (payFunding's now, or one of them) from Ready to assign, in the order given, as far as
+ * it goes and never below $0.00: { parts: [{ id, name, amount, give, left, by? }], total, give, left, rta,
+ * after, ahead (the part of give that is assigned in later months), by: [{ month, here, give }] (give by
+ * month, only when some of it is assigned in a later month; `month`, the page's, names the rest) }.
+ */
+export function payFundPlan(rows, rta, month = null) {
+  let free = Math.max(0, rta);
+  const parts = rows.map(r => { const give = Math.min(r.amount, free); free -= give; return payPart(r, give); });
+  const total = sum(parts, p => p.amount), give = sum(parts, p => p.give);
+  const later = {};
+  for (const p of parts) for (const q of p.by || []) if (!q.here) later[q.month] = (later[q.month] || 0) + q.give;
+  const ahead = sum(Object.values(later), x => x);
+  const plan = { parts, total, give, left: total - give, rta, after: rta - give, ahead };
+  if (ahead > 0) plan.by = [...(give - ahead > 0 ? [{ month, here: true, give: give - ahead }] : []), ...Object.keys(later).sort().map(month => ({ month, here: false, give: later[month] }))];
+  return plan;
+}
+/** A plan's assignments: [{ category_id, month, give }], each part in the month it is assigned in. */
+const planAdds = (plan, month) => plan.parts.flatMap(p => (p.by || [{ month, give: p.give }]).filter(q => q.give > 0).map(q => ({ category_id: p.id, month: q.month, give: q.give })));
 /**
  * Ready to assign once a plan's amounts are assigned, worked out on a copy of the data (as the page will
  * show it): with money borrowed from two or more months ahead it does not always fall cent for cent.
  */
 export function payFundAfter(data, month, plan) {
-  const adds = plan.parts.filter(p => p.give > 0).map(p => ({ category_id: p.id, month, assigned: p.give }));
+  const adds = planAdds(plan, month).map(a => ({ category_id: a.category_id, month: a.month, assigned: a.give }));
   return adds.length ? monthView({ ...data, months: [...data.months, ...adds] }, month).ready_to_assign : plan.rta;
 }
 const listed = (l, f, max = 6) => l.slice(0, max).map(f).concat(l.length > max ? [`${l.length - max} more (${fmt(sum(l.slice(max), x => x.cents))})`] : []).join(', ');
-/** "Electric $45.00, Car insurance $105.00 of $112.00" / "Car insurance $7.00, Phone $55.00": what a plan funds and leaves. */
+/** "Electric $45.00, Car insurance $105.00 of $112.00, Car loan $250.00 in January" / "Car insurance $7.00, Phone $55.00": what a plan funds and leaves. */
 export function payFundLists(plan) {
   const got = plan.parts.filter(p => p.give > 0).map(p => ({ ...p, cents: p.give }));
   const not = plan.parts.filter(p => p.left > 0).map(p => ({ ...p, cents: p.left }));
+  // More rows than are named: where the money went is said once for all of it.
+  const all = got.length > 6 && plan.ahead > 0 ? `; ${fmt(plan.ahead)} of the ${fmt(plan.give)} in ${payMonthNames(plan.by.filter(q => !q.here).map(q => q.month))}` : '';
   return {
-    funded: listed(got, p => `${p.name} ${fmt(p.give)}${p.left > 0 ? ` of ${fmt(p.amount)}` : ''}`),
+    funded: listed(got, p => `${p.name} ${fmt(p.give)}${p.left > 0 ? ` of ${fmt(p.amount)}` : ''}${payWhere(p.by)}`) + all,
     unfunded: listed(not, p => `${p.name} ${fmt(p.left)}`),
   };
 }
-/** The toast after Fund all: exactly what was funded, and what was not. */
+/** The toast after Fund all: exactly what was funded (and in which month, when not this one), and what was not. */
 export function payFundToast(plan) {
   const l = payFundLists(plan);
   if (plan.closed) return `Nothing funded: ${plan.closed} is closed`;
@@ -298,19 +486,32 @@ export function payFundNote(plan) {
 }
 
 /**
- * Assigns a plan's amounts from Ready to assign as one change (one Undo): each category's Assigned in
- * `month` rises by its part's give. Returns the plan carried out (payFundPlan over `rows` and the month's
- * Ready to assign as `data` has it). A closed month's assignments are locked: nothing is written, and the
- * plan comes back with give 0 and closed (the month's name).
+ * Writes parts' gives (payPart, payFundPlan's parts): each category's Assigned rises by its give, in the
+ * page's `month`, or month by month for a part with by (money for a later month's bills is assigned in
+ * that month). No batch of its own: the caller names the change.
+ */
+export async function payAssign(data, month, parts) {
+  const views = {};
+  const assignedIn = m => (views[m] ||= Object.fromEntries(monthView(data, m).groups.flatMap(g => g.rows).map(r => [r.id, r.assigned || 0])));
+  for (const p of parts) for (const q of p.by || [{ month, give: p.give }]) if (q.give > 0) await assign(p.id, q.month || month, (assignedIn(q.month || month)[p.id] || 0) + q.give);
+}
+/**
+ * Assigns a plan's amounts from Ready to assign as one change (one Undo): each category's Assigned rises by
+ * its part's give, in `month`, or for a later month's bills in that month (payAssign). Returns the plan
+ * carried out (payFundPlan over `rows` and the month's Ready to assign as `data` has it). A closed month's
+ * assignments are locked: when the page's month, or a month some of the money would go into, is closed,
+ * nothing is written, and the plan comes back with give 0 and closed (that month's name).
+ * label: the change's name in Undo and History, or a function of the plan; without one, "Funded $X before
+ * payday" and where it went when not all of it went into `month`.
  */
 export async function fundPayday(data, month, rows, label) {
   const v = monthView(data, month);
-  if (isClosedMonth(data, month)) return { ...payFundPlan(rows, 0), rta: v.ready_to_assign, after: v.ready_to_assign, closed: monthLabel(month) };
-  const plan = payFundPlan(rows, v.ready_to_assign);
+  const shut = [month, ...rows.flatMap(r => (r.months || []).map(q => q.month))].find(m => isClosedMonth(data, m));
+  if (shut) return { ...payFundPlan(rows, 0, month), rta: v.ready_to_assign, after: v.ready_to_assign, closed: monthLabel(shut) };
+  const plan = payFundPlan(rows, v.ready_to_assign, month);
   if (!(plan.give > 0)) return plan;
-  const assigned = Object.fromEntries(v.groups.flatMap(g => g.rows).map(r => [r.id, r.assigned || 0]));
-  beginBatch(label || `Funded ${fmt(plan.give)} before payday`);
-  try { for (const p of plan.parts) if (p.give > 0) await assign(p.id, month, (assigned[p.id] || 0) + p.give); } finally { endBatch(); }
+  beginBatch((typeof label === 'function' ? label(plan) : label) || `Funded ${fmt(plan.give)} before payday${payWhere(plan.by)}`);
+  try { await payAssign(data, month, plan.parts); } finally { endBatch(); }
   return plan;
 }
 
@@ -359,35 +560,56 @@ export const payShortDay = iso => new Date(iso + 'T00:00:00Z').toLocaleDateStrin
 /** "by Wed, Jan 20" (one bill, or all on one day) / "for 3 bills from Mon, Jan 18 to Mon, Feb 1": when a waiting amount is due. */
 const waitWhen = w => (w.count > 1 && w.last !== w.due ? `for ${w.count} bills from ${payShort(w.due)} to ${payShort(w.last)}` : `by ${payShort(w.due)}`);
 /**
+ * A waiting amount that is not simply its bills' total (a wait's `why`), in figures the reader can check:
+ * "its $57.02 bill and the $37.09 its Available in January is below $0.00, which counts the $94.11 it is
+ * overspent now" / "its $57.02 bill, less its Available in January, $5.89, which counts the $94.11 it is
+ * overspent now" / "... once $80.00 of card overspending has moved to Card payoff" (kind 'month');
+ * "its $100.00 bill and $50.00 more that the category is short before that bill" ('short');
+ * "counting the $94.11 it is overspent now" ('counted').
+ */
+function waitWhyText(w) {
+  const y = w.why, payoff = y.payoff || 'your card payoff category';
+  const bills = t => (y.n === 1 ? `its ${fmt(t)} bill` : w.count === y.n ? `${fmt(t)} for its bills` : `${fmt(t)} for its ${y.n} bills${y.from === y.to ? ` on ${payShort(y.from)}` : ` from ${payShort(y.from)} to ${payShort(y.to)}`}`);
+  if (y.kind === 'month') {
+    const tail = y.credit > 0 ? ` once ${fmt(y.credit)} of card overspending has moved to ${payoff}` : y.now > 0 ? `, which counts the ${fmt(y.now)} it is overspent now` : '';
+    return y.have < 0 ? `${bills(y.billTotal)} and the ${fmt(-y.have)} its Available in ${monthName(y.month)} is below ${fmt(0)}${tail}` : `${bills(y.billTotal)}, less its Available in ${monthName(y.month)}, ${fmt(y.have)}${tail}`;
+  }
+  if (y.kind === 'short') return `${bills(w.bills)} and ${fmt(w.over)} more that the category is short before ${y.n === 1 ? 'that bill' : 'those bills'}`;
+  return `counting the ${fmt(y.now)} it is overspent now${y.credit > 0 ? ` and the ${fmt(y.credit)} of card overspending that moves to ${payoff} before then` : ''}`;
+}
+/**
  * The "Not listed: ..." note under the Before payday list (payFunding's `waits`), '' when nothing waits.
  * Each amount is what that category will ask for at the next payday if nothing else changes; a total of
- * several bills is dated by all of them, and overspending that is part of it is named.
+ * several bills is dated by all of them, and overspending that is part of it is named: as "the $X it is
+ * overspent" only when X is the overspending this page shows, otherwise by what it is (waitWhyText).
  */
 export function payWaitsText(p) {
   if (!p.waits.length || !p.payday) return '';
   const pday = `the ${payShort(p.payday.date)} payday`;
   if (p.waits.length === 1) {
     const w = p.waits[0];
-    const parts = w.over > 0 ? `: ${w.count === 1 ? `its ${fmt(w.bills)} bill` : `${fmt(w.bills)} for its bills`} and the ${fmt(w.over)} it is overspent` : '';
+    const parts = w.why ? `${w.why.kind === 'counted' ? ', ' : ': '}${waitWhyText(w)}` : w.over > 0 ? `: ${w.count === 1 ? `its ${fmt(w.bills)} bill` : `${fmt(w.bills)} for its bills`} and the ${fmt(w.over)} it is overspent` : '';
     return `Not listed: ${w.name} needs ${fmt(w.amount)} more ${waitWhen(w)}${parts}. That is after ${pday}, so it can wait for that paycheck.`;
   }
-  return `Not listed, because they are due after ${pday} and can wait for that paycheck: ${p.waits.map(w => `${w.name} ${fmt(w.amount)} ${waitWhen(w)}${w.over > 0 ? ` (with the ${fmt(w.over)} it is overspent)` : ''}`).join(' · ')}.`;
+  return `Not listed, because they are due after ${pday} and can wait for that paycheck: ${p.waits.map(w => `${w.name} ${fmt(w.amount)} ${waitWhen(w)}${w.why ? ` (${waitWhyText(w)})` : w.over > 0 ? ` (with the ${fmt(w.over)} it is overspent)` : ''}`).join(' · ')}.`;
 }
 
 /**
  * A row's `beyond` by reason: { bill (a bill bigger than what the category's target still asks for, or with
  * no target), over (overspending in a bill's category: what the row asks for on top of its bills because
  * Available is below $0.00, as far as the target doesn't count it), neg (a target row whose Assigned is
- * below $0.00) }. bill + over + neg = beyond. Without the overspending the row's beyond would be `bill`.
+ * below $0.00) }. bill + over + neg = beyond, less the row's ahead: money for a later month's bills, assigned in
+ * that month, is beyond this month's Below target for a reason of its own (payAheadWhy). Without the
+ * overspending the row's beyond would be `bill` (plus ahead).
  */
 export function payBeyondParts(x) {
   if (x.kind !== 'bill') return { bill: 0, over: 0, neg: x.beyond };
-  const over = Math.min(x.beyond, Math.max(0, -x.available));
-  return { bill: x.beyond - over, over, neg: 0 };
+  const mine = x.beyond - (x.ahead || 0), over = Math.min(mine, Math.max(0, -x.available));
+  return { bill: mine - over, over, neg: 0 };
 }
 /** Why the sum line's total is more than Below target, in words: which of the three reasons `now` has. */
 export function payBeyondWhy(now) {
-  const parts = now.filter(x => x.beyond > 0).map(payBeyondParts);
+  const parts = now.filter(x => x.beyond - (x.ahead || 0) > 0).map(payBeyondParts);
   const bill = parts.some(q => q.bill > 0), neg = parts.some(q => q.neg > 0), overN = parts.filter(q => q.over > 0).length;
   const cat = overN === 1 ? 'a bill\'s category' : 'bills\' categories';
   if (!neg) return bill && overN ? 'for bills and overspending that targets don\'t cover' : overN ? `for overspending in ${cat} that targets don\'t cover` : 'for bills that targets don\'t cover';
@@ -395,4 +617,14 @@ export function payBeyondWhy(now) {
   if (overN) return `that Below target doesn\'t count: overspending in ${cat}, and Assigned below zero`;
   if (bill) return 'that Below target doesn\'t count: bills that targets don\'t cover, and Assigned below zero';
   return 'that Below target doesn\'t count, because Assigned is below zero';
+}
+/**
+ * The sum line's other reason: money for bills dated in a later month that that month's money doesn't cover.
+ * It is assigned in that month, so this month's Below target never counts it. "for bills due in January
+ * that January's money doesn't cover" / "for bills due in January and February that those months' money
+ * doesn't cover".
+ */
+export function payAheadWhy(aheadBy) {
+  const months = Object.keys(aheadBy);
+  return `for bills due in ${payMonthNames(months)} that ${months.length === 1 ? `${monthName(months[0])}'s` : 'those months\''} money doesn't cover`;
 }

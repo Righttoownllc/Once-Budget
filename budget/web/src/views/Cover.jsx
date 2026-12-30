@@ -2,8 +2,8 @@ import { Fragment } from 'preact';
 import { createPortal } from 'preact/compat';
 import { useState } from 'preact/hooks';
 import { useModal, nav } from '../main.jsx';
-import { monthView, addMonths, monthLabel, fmt, today } from '../budget.js';
-import { coverSources, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollsBefore, coverableLedger, rollWhenPhrase, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
+import { readyToAssign, monthView, addMonths, monthLabel, fmt, today } from '../budget.js';
+import { coverSources, coverSourcesPast, suggestCover, shortAfter, daysFrom, coverFrom, coverFromMany, cardPartOfOverspend, rollsBefore, coverableLedger, rollWhenPhrase, rollSettings, confirmTakes, coverToast, isClosedMonth } from '../features.js';
 import { uuid } from '../store.js';
 import { catIcon } from '../icons.jsx';
 import { Help } from './Info.jsx';
@@ -113,8 +113,12 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
   const doneToast = (names, then) => (fund ? coverToast(what, names, then).replace(/^Covered /, `Funded ${fmt(left)} into `) : coverToast(what, names, then));
   const payoffName = payoffCat?.name || 'your payoff category';
   const t0 = today();
-  const src = coverSources(data, month, v, { exclude: ids, t0 });
-  const rta = v.ready_to_assign;
+  // An earlier month's page: today's sources, each limited to what the category has kept since that month
+  // (coverSourcesPast), so a take never leaves a later month below $0.00. A source cut that way says so
+  // beside what the category has today (`only`).
+  const pastPage = month < t0.slice(0, 7), pageMon = monthLabel(month).split(' ')[0];
+  const src = pastPage ? coverSourcesPast(data, month, { exclude: ids, t0 }) : coverSources(data, month, v, { exclude: ids, t0 });
+  const rta = readyToAssign(data, month);   // an earlier month's overspending is covered from today's Ready to assign
   const rtaCovers = rta >= left;
   const sug = !rtaCovers ? suggestCover(src, left, rta) : null;
   const showSug = sug && (sug.parts.length > 1 || sug.item);
@@ -188,7 +192,7 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
       return sheet(`Take from ${g.name}`, <>
         {head(`Take ${fmt(t)} from ${g.name}?`)}
         <span class="short">It's saved toward <span class="money">{fmt(g.target)}</span>{g.goal_date ? ` by ${monYear(g.goal_date)}` : ''}. Taking it sets the goal back <span class="money">{fmt(t)}</span>.</span>
-        {box(g.id, g.name, g.amount, t)}
+        {box(g.id, g.name, g.had ?? g.amount, t)}
         {still(t)}
         <div class="btns"><button class="primary" disabled={busy} onClick={() => takeMany([{ src: g.id, name: g.name, amount: t }], doneToast([g.name]))}>Take <span class="money">{fmt(t)}</span> from {g.name}</button></div>
       </>);
@@ -318,7 +322,7 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
       <div class="tl">
         {rta > 0 && <CoverRow ctx={rowCtx} when="Free" name="Ready to assign" sub={`${fmt(rta)} not given a job yet`} have={rta} onClick={() => take('rta', rta, 'Ready to assign')} />}
         {!rtaCovers && <>
-          {src.free.map(f => <CoverRow ctx={rowCtx} key={'f' + f.id} when="Free" id={f.id} name={f.name} have={f.amount} sub={f.split ? `${fmt(f.amount)} of ${fmt(f.available)} is free` : `${fmt(f.amount)} · nothing planned`} onClick={() => take(f.id, f.amount, f.name)} />)}
+          {src.free.map(f => <CoverRow ctx={rowCtx} key={'f' + f.id} when="Free" id={f.id} name={f.name} have={f.amount} sub={f.only ? `Only ${fmt(f.amount)} of its ${fmt(f.available)} can be taken in ${pageMon}` : f.split ? `${fmt(f.amount)} of ${fmt(f.available)} is free` : `${fmt(f.amount)} · nothing planned`} onClick={() => take(f.id, f.amount, f.name)} />)}
 
           {/* Paydays set: before payday folded away, then the payday line, then what can wait. */}
           {pd && before.length > 0 && (unfold ? (
@@ -360,15 +364,15 @@ export function CoverSheet({ data, month, ids, ui, onClose, onDone, part: only =
           {!pd && src.items.map(it => <CoverRow ctx={rowCtx} key={'s' + it.id + (it.due || '')} when={it.due ? <When iso={it.due} /> : <>Day to<br />day</>} id={it.id} name={it.name} have={it.amount} sub={itemSub(it)} onClick={() => pickItem(it)} />)}
 
           {src.goals.map(g => <CoverRow ctx={rowCtx} key={'g' + g.id} when={<>Savings{g.goal_date && <><br />{monYear(g.goal_date)}</>}</>} id={g.id} name={g.name} have={g.amount}
-            sub={`${fmt(g.amount)} toward ${fmt(g.target)}`} onClick={() => setConfirm({ goal: g })} />)}
-          {nothing && <span class="head">No category has money to spare this month.</span>}
+            sub={g.only ? `Only ${fmt(g.amount)} of its ${fmt(g.had)} can be taken in ${pageMon}` : `${fmt(g.amount)} toward ${fmt(g.target)}`} onClick={() => setConfirm({ goal: g })} />)}
+          {nothing && <span class="head">{pastPage ? `No category has money that can be taken in ${pageMon}.` : 'No category has money to spare this month.'}</span>}
         </>}
       </div>
       {!rtaCovers && <div class="coverlast">
         <button class="pick coverpick" disabled={busy} onClick={() => take('next', left, `${nextName}'s money`)}>
           <span class="col" style="min-width:0"><b>Take from {nextName}'s money</b>{/* Funding: no figure for next month's Ready to assign. With a payment dated next month that goes beyond
                 what is set aside then, that page can fall by a different amount; this month's figures are exact. */}
-            <span class="head">{fund ? <>Funds it now; it comes out of {nextName}'s money</> : <>Covers it all now; <span class="money">{fmt(left)}</span> comes off {nextName}'s Ready to assign</>}</span></span>
+            <span class="head">{fund ? <>Funds it now; it comes out of {nextName}'s money</> : pastPage && addMonths(month, 1) < t0.slice(0, 7) ? <>Covers it all now; <span class="money">{fmt(left)}</span> comes out of {nextName}'s money</> : <>Covers it all now; <span class="money">{fmt(left)}</span> comes off {nextName}'s Ready to assign</>}</span></span>
           <span class="money" style="font-weight:600;flex:none">{Verb} {fmt(left)}</span>
         </button>
       </div>}

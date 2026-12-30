@@ -3,7 +3,7 @@ import { Fragment } from 'preact';
 import { PaydayCheck } from './Forecast.jsx';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Shell, useUI, useModal, useSheetFocus, nav } from '../main.jsx';
-import { monthView, ym, today, addDays, addMonths, monthLabel, fmt, parseMoney, readMoney, HOLD, dayLabel, goalNeed, goalProgress, monthsUntil, balances, coverageAll, newestFirst } from '../budget.js';
+import { monthView, readyView, readyToAssign, ym, today, addDays, addMonths, monthLabel, fmt, parseMoney, readMoney, HOLD, dayLabel, goalNeed, goalProgress, monthsUntil, balances, coverageAll, coverageAsOf, newestFirst } from '../budget.js';
 import { assign, put, remove, restore, beginBatch, endBatch, haptic, canChangeAll, setPref } from '../store.js';
 import { SearchResults } from './Search.jsx';
 import { CoverSheet, PaidSince } from './Cover.jsx';
@@ -25,7 +25,7 @@ import { staleTips, TIP_REMIND_DAYS } from '../tips.js';
 import { TipClear } from './TipClear.jsx';
 import { Select } from './Pick.jsx';
 import { moneyMask, moneyText } from '../money.jsx';
-import { payFunding, payFundPlan, payFundAfter, payFundToast, payFundNote, fundPayday, payAhead, payDatesText, payBillDates, payShortDay, payWaitsText, payBeyondWhy, SPLIT_KEY, AHEAD_KEY } from '../payfund.js';
+import { payFunding, payFundPlan, payFundAfter, payFundToast, payFundNote, fundPayday, payAhead, payDatesText, payBillDates, payShortDay, payWaitsText, payBeyondWhy, payAheadWhy, payPart, payWhere, payAssign, payMonthNames, SPLIT_KEY, AHEAD_KEY } from '../payfund.js';
 import { payShort } from '../paydays.js';
 import { PaySheet } from './PaySchedule.jsx';
 
@@ -127,12 +127,18 @@ export function Budget({ data }) {
   const minLeft = minP ? minP.fundAll : 0;
   useEffect(() => { if (covering?.minimums && !minLeft) setCovering(null); }, [covering, minLeft]);
   const v = monthView(data, month);
+  // Ready to assign as this page shows it: an earlier month's page shows today's (readyView), with the
+  // held and borrowed notes that belong to that figure. This month and later: rv is v.
+  const rv = readyView(data, month), rta = rv.ready_to_assign, past = rv.month !== month;
+  const rtaNext = monthLabel(addMonths(rv.month, 1)).split(' ')[0], rtaPrev = monthLabel(addMonths(rv.month, -1)).split(' ')[0];
   const anyUsed = v.groups.some(g => g.rows.some(r => r.assigned || r.activity || r.available));
   const sort = anyUsed || sortPref === 'needs' ? sortPref : 'groups';
   const mc = moneyCheck(data, month);
   // The status tiles: cash to cover, what's on cards, bookkeeping to check (statusTiles).
   const T = statusTiles(data, month, mc);
   const fixN = moneyCheckFixes(mc, T);
+  // Money check's list: what later months took ahead (counted in this month's Ready to assign), and what the list leaves.
+  const takenLater = mc.view.ready_to_assign - mc.view.rta_raw - mc.view.borrowed_from_next, left = moneyCheckLeft(mc);
   const setTile = k => { setTileS(k); setPin(null); setDone(null); if (!side) setOpenCat(null); setQ(''); };
   const next = addMonths(month, 1);
   const nextName = monthLabel(next).split(' ')[0];
@@ -140,7 +146,9 @@ export function Budget({ data }) {
   const isCurrent = month === ym();
   const closed = isClosedMonth(data, month);
   const due = isCurrent ? dueScheduled(data) : [];
-  const fills = fillToTargets(data, month);
+  // An earlier month's page leaves the card payoff category out of Fill to targets and Assign like (as its
+  // sheet does: money isn't moved into it there), so what they state is what today's Ready to assign falls by.
+  const fills = fillToTargets(data, month).filter(f => !past || f.id !== data.prefs?.payoff_category_id);
   const fillTotal = fills.reduce((s, f) => s + f.add, 0);
   // Payday funding (payfund.js): what needs money before the next payday (the fourth tile), and with the
   // share-per-paycheck switch on (PF.on, this month's page only), what this paycheck has to cover.
@@ -148,12 +156,12 @@ export function Budget({ data }) {
   const [paySheet, setPaySheet] = useState(false);   // "When do you get paid?", from the tile with no pay schedule
   const once = useOnce(data);   // Fund and Fill: one activation at a time, none on figures the page hasn't redrawn yet
   const needN = PF.on ? PF.now.length : fills.filter(f => f.id !== data.prefs?.payoff_category_id).length;   // Needs leaves out the card payoff category
-  const copyLast = assignLikeLastMonth(data, month);
+  const copyLast = assignLikeLastMonth(data, month).filter(c => !past || c.id !== data.prefs?.payoff_category_id);
   // "Fill to targets": every category up to its whole-month target.
   const askWhole = async () => {
             const total = fills.reduce((t, f) => t + f.add, 0);
             const list = fills.slice(0, 5).map(f => `• ${f.name}: +${fmt(f.add)}`).join('\n') + (fills.length > 5 ? `\n• …and ${fills.length - 5} more` : '');
-            const short = total > v.ready_to_assign ? `\n\nThat's ${fmt(total - v.ready_to_assign)} more than you have in Ready to Assign (${fmt(v.ready_to_assign)}).` : '';
+            const short = total > rta ? `\n\nThat's ${fmt(total - rta)} more than you have in Ready to Assign (${fmt(rta)}).` : '';
             if (!(await ask(`Assign ${fmt(total)} to ${fills.length} categor${fills.length === 1 ? 'y' : 'ies'} to reach their targets?\n\n${list}${short}`, { title: 'Fill to targets', ok: 'Fill' }))) return false;
             beginBatch('Fill to targets'); try { for (const f of fills) await assign(f.id, month, f.assigned); } finally { endBatch(); } ui.toast(`Filled ${fills.length} categories to target`); return true; };
   const fillWhole = () => once(askWhole);
@@ -162,17 +170,23 @@ export function Budget({ data }) {
   const fillCheck = () => once(async () => {
     const rows = PF.now, total = PF.total, forThis = PF.last ? 'for this paycheck' : 'now', title = fillName(PF);
     const neg = x => (x.kind !== 'bill' && x.beyond > 0 ? `; ${fmt(x.beyond)} of it because Assigned is ${fmt(x.assigned)}` : '');
-    const why = x => (x.kind === 'share' ? ` (share ${x.no} of ${x.of} of its ${fmt(x.target)} target${neg(x)})` : x.kind === 'bill' ? ` (bill ${x.dueWas ? `overdue since ${payShortDay(x.dueWas)}` : payShortDay(x.due)}${x.available < 0 ? `, and ${fmt(-x.available)} overspent` : ''})` : neg(x) ? ` (${neg(x).slice(2)})` : '');
+    const why = x => (x.kind === 'share' ? ` (share ${x.no} of ${x.of} of its ${fmt(x.target)} target${neg(x)})` : x.kind === 'bill' ? ` (bill ${x.dueWas ? `overdue since ${payShortDay(x.dueWas)}` : payShortDay(x.due)}${x.available < 0 && x.amount > (x.ahead || 0) ? `, and ${fmt(-x.available)} overspent` : ''}${x.ahead > 0 ? (x.ahead === x.amount ? `, into ${payMonthNames(x.months.map(q => q.month))}` : `, ${x.months.filter(q => !q.here).map(q => `${fmt(q.amount)} of it into ${monthLabel(q.month).split(' ')[0]}`).join(', ')}`) : ''})` : neg(x) ? ` (${neg(x).slice(2)})` : '');
     const list = rows.slice(0, 5).map(x => `• ${x.name}: +${fmt(x.amount)}${why(x)}`).join('\n') + (rows.length > 5 ? `\n• …and ${rows.length - 5} more` : '');
     const short = total > v.ready_to_assign ? `\n\nThat's ${fmt(total - v.ready_to_assign)} more than you have in Ready to Assign (${fmt(v.ready_to_assign)}).` : '';
     const names = [...new Set(PF.later.map(x => x.name))];
     const note = PF.laterTotal > 0 ? `Can wait for a later paycheck: ${fmt(PF.laterTotal)} (${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}).` : '';
-    const a = await ask(`Assign ${fmt(total)} to ${rows.length} categor${rows.length === 1 ? 'y' : 'ies'} ${forThis}?\n\n${list}${short}`, { title, ok: 'Fill', note, alt: fills.length > 0 ? `Whole month instead · ${fmt(fillTotal)}` : null });
+    // Money for a bill dated in a later month is assigned in that month: said once for the whole dialog.
+    const aheadNames = payMonthNames(PF.aheadBy);
+    const into = PF.ahead > 0 ? `\n\n${fmt(PF.ahead)} of this is for bills due in ${aheadNames}: it goes into ${Object.keys(PF.aheadBy).length === 1 ? `${aheadNames}'s` : 'those months\''} Assigned, and comes out of Ready to Assign all the same.` : '';
+    // "Whole month instead" fills this month's targets and nothing else: what the Before payday list would still ask for after it is said here.
+    const wholePF = fills.length > 0 ? payFunding({ ...data, months: [...data.months.filter(b => !(b.month === month && fills.some(f => f.id === b.category_id))), ...fills.map(f => ({ category_id: f.id, month, assigned: f.assigned }))] }, month, today()) : null;
+    const wholeNames = wholePF ? wholePF.now.map(x => x.name) : [];
+    const whole = wholePF && wholePF.total > 0 ? `\n\nWhole month instead fills ${monthLabel(month).split(' ')[0]}'s targets only: ${wholePF.ahead === wholePF.total ? `${fmt(wholePF.total)} for bills due in ${payMonthNames(wholePF.aheadBy)} would still need funding` : `the Before payday list would still ask for ${fmt(wholePF.total)}`} (${wholeNames.slice(0, 4).join(', ')}${wholeNames.length > 4 ? ` and ${wholeNames.length - 4} more` : ''}).` : '';
+    const a = await ask(`Assign ${fmt(total)} to ${rows.length} categor${rows.length === 1 ? 'y' : 'ies'} ${forThis}?\n\n${list}${short}${into}${whole}`, { title, ok: 'Fill', note, alt: fills.length > 0 ? `Whole month instead · ${fmt(fillTotal)}` : null });
     if (a === 'alt') return askWhole();
     if (!a) return false;
-    const assigned = Object.fromEntries(v.groups.flatMap(g => g.rows).map(r => [r.id, r.assigned || 0]));
-    beginBatch(title); try { for (const x of rows) await assign(x.id, month, (assigned[x.id] || 0) + x.amount); } finally { endBatch(); }
-    ui.toast(`Filled ${rows.length} categor${rows.length === 1 ? 'y' : 'ies'} ${forThis}`);
+    beginBatch(title); try { await payAssign(data, month, rows.map(x => payPart(x, x.amount))); } finally { endBatch(); }
+    ui.toast(`Filled ${rows.length} categor${rows.length === 1 ? 'y' : 'ies'} ${forThis}${PF.ahead > 0 ? ` · ${fmt(PF.ahead)} of it in ${aheadNames}` : ''}`);
     return true;
   });
   // The Fill chip. Switch on: "Fill this check" while this paycheck still has something to cover ("Fill
@@ -193,14 +207,14 @@ export function Budget({ data }) {
       </div>
       <div class="row between rtarow" style="align-items:flex-end">
         <div class="col">
-          <span class="eyebrow">Ready to assign <Help k="rta" /></span>
-          <button type="button" class="rtabtn" onClick={() => setHoldOpen(true)} aria-label="Ready to assign: money in your budget, and hold for next month">
-            <Roll class={'rta money ' + (v.ready_to_assign < 0 ? 'bad' : 'ok')} value={v.ready_to_assign} ms={900} /><span class="rtainfo" aria-hidden="true">›</span>
+          <span class="eyebrow">Ready to assign{past && ' · today'} <Help k="rta" /></span>
+          <button type="button" class="rtabtn" onClick={() => setHoldOpen(true)} aria-label={past ? `Ready to assign today: the bank check for the end of ${monthLabel(month).split(' ')[0]}` : 'Ready to assign: money in your budget, and hold for next month'}>
+            <Roll class={'rta money ' + (rta < 0 ? 'bad' : 'ok')} value={rta} ms={900} /><span class="rtainfo" aria-hidden="true">›</span>
           </button>
-          {v.held_from_prev > 0 && <span class="head" style="color:var(--head-muted)">includes <span class="money">{fmt(v.held_from_prev)}</span> held from {prevName}</span>}
-          {v.held_for_next > 0 && <span class="head" style="color:var(--head-muted)">holding <span class="money">{fmt(v.held_for_next)}</span> for {nextName}</span>}
-          {v.borrowed_by_prev > 0 && <span class="head" style="color:var(--head-muted)">after <span class="money">{fmt(v.borrowed_by_prev)}</span> that covered {prevName}'s overspending</span>}
-          {v.borrowed_from_next > 0 && <span class="head" style="color:var(--head-muted)"><span class="money">{fmt(v.borrowed_from_next)}</span> of {nextName}'s money covered overspending</span>}
+          {rv.held_from_prev > 0 && <span class="head" style="color:var(--head-muted)">includes <span class="money">{fmt(rv.held_from_prev)}</span> held from {rtaPrev}</span>}
+          {rv.held_for_next > 0 && <span class="head" style="color:var(--head-muted)">holding <span class="money">{fmt(rv.held_for_next)}</span> for {rtaNext}</span>}
+          {rv.borrowed_by_prev > 0 && <span class="head" style="color:var(--head-muted)">after <span class="money">{fmt(rv.borrowed_by_prev)}</span> that covered {rtaPrev}'s overspending</span>}
+          {rv.borrowed_from_next > 0 && <span class="head" style="color:var(--head-muted)"><span class="money">{fmt(rv.borrowed_from_next)}</span> of {rtaNext}'s money covered overspending</span>}
           <AomLine data={data} ui={ui} />
         </div>
         {month < ym() ? <button class="white" onClick={() => setReview(month)}>Review</button> : <button class="white" onClick={() => setHoldOpen('hold')}>Hold for {nextName}</button>}
@@ -221,7 +235,7 @@ export function Budget({ data }) {
           ))}
         </div>
       </div>}
-      {q.trim() ? <BudgetSearch view={view} data={data} q={q} v={v} month={month} rta={v.ready_to_assign} openCat={openCat} setOpenCat={setOpenCat} ui={ui} /> : tile ? <>
+      {q.trim() ? <BudgetSearch view={view} data={data} q={q} v={v} month={month} rta={rta} openCat={openCat} setOpenCat={setOpenCat} ui={ui} /> : tile ? <>
       {closed && <div class="lock"><span style="font-size:18px">🔒</span><div class="col" style="flex:1"><b>{monthLabel(month)} is closed</b><span>{tile === 'pay' ? 'Assignments are locked, so nothing here can be funded.' : 'Its overspending can\'t be covered.'} Reopen it under Settings › Budget rules if you need to.</span></div></div>}
       {tile === 'pay' ? <PayFilter PF={PF} data={data} v={v} month={month} ui={ui} closed={closed} setTile={setTile} />
       : <FilterView tile={tile} T={T} data={data} v={v} month={month} mc={mc} ui={ui} closed={closed} side={side} wide={wide}
@@ -258,9 +272,28 @@ export function Budget({ data }) {
           <div>
             <div class="ln"><span>Cash in budget accounts</span><b class="money">{fmt(mc.cash)}</b></div>
             <div class="ln"><span>− In categories</span><span class="money">{fmt(mc.inCats)}</span></div>
+            {/* An earlier month: its own Ready to assign is never shown (the header's is today's). The cash that
+                was in no category is the whole rest (the Bank check's first line, the same figure), so the
+                three lines are the sum. Money this month took from the next one to cover overspending is in
+                that figure already (it was assigned to the categories, the cash was not there): said in words
+                under it, never as a term of the sum. What later months took from the months after them is no part of
+                this month's cash or categories, and is not shown here.
+                This month or a later one: Ready to assign counts money taken from later months to cover
+                overspending (monthView: rta_raw + borrowed_from_next + what later months took), which is in
+                no account yet. Those are the "+" lines; with them the list closes (moneyCheckLeft). */}
+            {past ? <>
+            <div class="ln"><span>− Not in a category</span><span class="money">{fmt(mc.cash - mc.inCats)}</span></div>
+            <div class="head pastln">Cash in budget accounts at the end of {monthLabel(month).split(' ')[0]} that was in no category.</div>
+            {v.borrowed_from_next !== 0 && <div class="head pastln">{monthLabel(month).split(' ')[0]} took <span class="money">{fmt(v.borrowed_from_next)}</span> of {nextName}'s money to cover overspending.</div>}
+            </> : <>
             <div class="ln"><span>− Held for future months</span><span class="money">{fmt(mc.held)}</span></div>
             <div class="ln"><span>− Ready to assign</span><span class="money">{fmt(mc.rta)}</span></div>
-            <div class="ln tot"><span>= Unaccounted</span><span class={'money ' + (mc.unaccounted === 0 ? 'pos' : 'neg')}>{fmt(mc.unaccounted)} {mc.unaccounted === 0 ? '✓' : ''}</span></div>
+            {v.borrowed_from_next !== 0 && <><div class="ln"><span>+ Taken from {nextName}'s money</span><span class="money">{fmt(v.borrowed_from_next)}</span></div>
+            <div class="head pastln">Covers overspending and is counted in Ready to assign; it is not in an account yet.</div></>}
+            {takenLater !== 0 && <><div class="ln"><span>+ Taken ahead by later months</span><span class="money">{fmt(takenLater)}</span></div>
+            <div class="head pastln">What months after {monthLabel(month).split(' ')[0]} took from the month after them to cover overspending. Counted in Ready to assign; not in an account yet.</div></>}
+            </>}
+            <div class="ln tot"><span>= Unaccounted</span><span class={'money ' + (left === 0 ? 'pos' : 'neg')}>{fmt(left)} {left === 0 ? '✓' : ''}</span></div>
           </div>
         )}
         <CheckItems data={data} mc={mc} ui={ui} />
@@ -283,7 +316,7 @@ export function Budget({ data }) {
       <Glance data={data} />
 
       {/* 2. Assign helpers */}
-      {(fillChip || copyLast.length > 0) && v.ready_to_assign > 0 && (
+      {(fillChip || copyLast.length > 0) && rta > 0 && (
         <div class="row" style="flex-wrap:wrap">
           {fillChip}
           {copyLast.length > 0 && <button class="chip" onClick={async () => { beginBatch('Assign like last month'); try { for (const c of copyLast) await assign(c.id, month, c.assigned); } finally { endBatch(); } ui.toast(`Assigned like ${prevName}`); }}>Assign like {prevName}</button>}
@@ -326,7 +359,7 @@ export function Budget({ data }) {
         // The card payoff category is money you spend down, not a target to fill: not listed here.
         const list = [...fills].filter(f => f.id !== data.prefs?.payoff_category_id).sort((a, b) => b.add - a.add);
         const total = list.reduce((s, f) => s + f.add, 0);
-        const free = Math.max(0, v.ready_to_assign);
+        const free = Math.max(0, rta);
         const editing = needEdit && (PF.on ? [...PF.now, ...PF.later] : list).some(f => f.id === needEdit.id) ? needEdit : null;
         const saveTarget = async (f, remove) => {
           const cat = data.categories.find(x => x.id === f.id);
@@ -417,7 +450,7 @@ export function Budget({ data }) {
               <span class="eyebrow money">{fmt(v.totals.available)} left</span>
             </div>
             <div class="clist">
-              {rows.map(c => <CategoryRow key={c.id} view={view} c={c} showGroup month={month} open={openCat === c.id && !side} picked={side && openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />)}
+              {rows.map(c => <CategoryRow key={c.id} view={view} c={c} showGroup month={month} open={openCat === c.id && !side} picked={side && openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={rta} ui={ui} data={data} closed={closed} />)}
             </div>
             {hidden > 0 && <button class="link" style="align-self:flex-start;font-size:12px" onClick={() => setSort('groups')}>{hidden} unused categor{hidden === 1 ? 'y' : 'ies'} hidden · show all groups</button>}
           </div>
@@ -443,7 +476,7 @@ export function Budget({ data }) {
             </form>
           )}
           <div class="clist">
-            {g.rows.map(c => <CategoryRow key={c.id} view={view} c={c} month={month} open={openCat === c.id && !side} picked={side && openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />)}
+            {g.rows.map(c => <CategoryRow key={c.id} view={view} c={c} month={month} open={openCat === c.id && !side} picked={side && openCat === c.id} onToggle={() => setOpenCat(openCat === c.id ? null : c.id)} rta={rta} ui={ui} data={data} closed={closed} />)}
           </div>
         </div>
       ))}
@@ -461,7 +494,7 @@ export function Budget({ data }) {
   return (
     <Shell route="budget" top={top}>
       <SetupCard data={data} />
-      {wide ? <Dashboard data={data} month={month} onLayout={setHasDetail} body={<div class="card budgetw">{budgetBody()}</div>} detail={() => <CategoryDetail c={v.groups.flatMap(g => g.rows).find(c => c.id === openCat)} view="list" month={month} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />} /> : budgetBody()}
+      {wide ? <Dashboard data={data} month={month} onLayout={setHasDetail} body={<div class="card budgetw">{budgetBody()}</div>} detail={() => <CategoryDetail c={v.groups.flatMap(g => g.rows).find(c => c.id === openCat)} view="list" month={month} rta={rta} ui={ui} data={data} closed={closed} />} /> : budgetBody()}
       {holdOpen && <ReadySheet start={holdOpen === 'hold' ? 'hold' : 'check'} data={data} v={v} month={month} nextName={nextName} closed={closed} onClose={() => setHoldOpen(false)} />}
       {review && <Review data={data} month={review} onClose={() => setReview(null)} />}
       {paySheet && <PaySheet data={data} s={{}} many={false} onClose={() => setPaySheet(false)} />}
@@ -526,9 +559,16 @@ export function payTileSub(PF) {
   return bills.length === PF.now.length ? `${n} bill${n === 1 ? '' : 's'}` : `${PF.now.length} to fund`;
 }
 
+/**
+ * What Money check's list leaves ("= Unaccounted"): cash less what is in categories, held for future months
+ * and Ready to assign, plus the money taken from later months to cover overspending that Ready to assign
+ * counts (it is in no account yet; moneyCheck's own `unaccounted` leaves it out, so it is below $0.00 by
+ * exactly that while a borrow stands). $0.00 unless the figures themselves are off.
+ */
+export const moneyCheckLeft = mc => mc.unaccounted + (mc.view ? mc.view.ready_to_assign - mc.view.rta_raw : 0);
 /** Money check's pill count: its bookkeeping items, plus the Unaccounted line when that isn't $0.00 (so it
  * never says "0 to fix" while something is off). 0: "✓ All accounted for". */
-export const moneyCheckFixes = (mc, T) => T.check.count + (mc.unaccounted !== 0 ? 1 : 0);
+export const moneyCheckFixes = (mc, T) => T.check.count + (moneyCheckLeft(mc) !== 0 ? 1 : 0);
 
 /** What the filtered list shows, for the live region ('' with no filter). Agrees with FilterView's headings. */
 export function filterSummary(T, tile, PF = null) {
@@ -590,6 +630,24 @@ const paydayToday = PF => (PF.isPayday ? 'Today is payday. ' : '');
 /** "$50.00 of it because Assigned is -$80.00": a target row that needs more than Below target counts. */
 const negNote = x => (x.kind !== 'bill' && x.beyond > 0 ? <><span class="money">{fmt(x.beyond)}</span> of it because Assigned is <span class="money">{fmt(x.assigned)}</span></> : null);
 
+const monthWord = m => monthLabel(m).split(' ')[0];
+/**
+ * What a later month holds for a row's bills there (payFunding's months, not the page's month): "$150.00
+ * set aside in January", "$80.00 overspent in January"; "after its earlier bills" once the window's earlier
+ * bills of the category are counted off it, and the card overspending a month-end roll moves out first.
+ */
+function AheadHave({ q, payoffName }) {
+  return <>{q.have < 0 ? <><span class="money">{fmt(-q.have)}</span> overspent in {monthWord(q.month)}</> : <><span class="money">{fmt(q.have)}</span> set aside in {monthWord(q.month)}</>}{q.before > 0 && ' after its earlier bills'}{q.credit > 0 && <> (counting <span class="money">{fmt(q.credit)}</span> of card overspending that moves to {payoffName || 'your card payoff category'} before then)</>}</>;
+}
+/** "Checked against January's money" for the lists' headings, '' while the window stays in the page's month. */
+const reachNote = (PF, quiet = false) => (PF.reach.length ? ` A bill due in ${payMonthNames(PF.reach)} is checked against the money its category has in ${PF.reach.length === 1 ? monthWord(PF.reach[0]) : 'that month'}${quiet ? '' : ', and what it still needs is assigned there'}.` : '');
+/** Where Fund puts a row's `give` when part of it goes into a later month, for the row's own line. */
+function FundInto({ x, give }) {
+  const by = payPart(x, give > 0 ? give : x.amount).by || [];
+  if (!by.some(q => !q.here)) return null;
+  return <span class="sub fundinto">Fund puts {by.map((q, i) => <Fragment key={q.month}>{i > 0 && (i === by.length - 1 ? ' and ' : ', ')}<span class="money">{fmt(q.give)}</span> into {monthWord(q.month)}</Fragment>)}, {by.length > 1 ? 'each in the month its bills are due' : (x.months.find(q => q.month === by[0].month)?.bills.length || 1) > 1 ? 'the month the bills are due' : 'the month the bill is due'}.</span>;
+}
+
 /**
  * Scheduled bills due in the window that the Before payday list does not look at (payFunding's
  * `unchecked`): said in so many words, so that "every bill ... has its money set aside" stays true.
@@ -623,10 +681,11 @@ function PayFilter({ PF, data, v, month, ui, closed, setTile }) {
   // Funded: the list is gone, so focus goes to the ✓ line (TalkBack reads it) instead of dropping to the page.
   useEffect(() => { if (was.current === 'short' && PF.state === 'ok') { const t = setTimeout(() => emptyRef.current?.focus?.(), 80); was.current = PF.state; return () => clearTimeout(t); } was.current = PF.state; }, [PF.state]);
   const rta = v.ready_to_assign;
-  const plan = payFundPlan(PF.now, rta);
+  const plan = payFundPlan(PF.now, rta, month);
   // Ready to assign after Fund all, as the page will show it (worked out on a copy: see payFundAfter).
-  const after = useMemo(() => (PF.state === 'short' && !closed ? payFundAfter(data, month, payFundPlan(PF.now, rta)) : rta), [data, month, PF, rta, closed]);
+  const after = useMemo(() => (PF.state === 'short' && !closed ? payFundAfter(data, month, payFundPlan(PF.now, rta, month)) : rta), [data, month, PF, rta, closed]);
   const cats = Object.fromEntries(v.groups.flatMap(g => g.rows).map(r => [r.id, r]));
+  const payoffName = cats[data.prefs?.payoff_category_id]?.name || '';
   const settings = <a class="link paylink" href="#/forecast">Paydays and the share-per-paycheck switch<span aria-hidden="true">{' '}›</span></a>;
   const waits = PF.waits.length > 0 && <span class="head fnote">{moneyText(payWaitsText(PF))}</span>;
   if (PF.state !== 'short') {
@@ -637,7 +696,7 @@ function PayFilter({ PF, data, v, month, ui, closed, setTile }) {
         <FilterEmpty titleRef={emptyRef} title={none ? 'No payday to plan for' : 'Nothing to fund before payday'} onAll={() => setTile(null)}
           text={PF.state === 'nopayday' ? 'Your pay schedule has no payday in the next 2 months, so there is no "before payday" to check.'
             : none ? 'This list is for the month you are in, with your paydays set.'
-            : <>{paydayToday(PF)}{PF.billCount ? `Every ${kind} due on or before ${payBy(PF)}, has its money set aside.` : `No ${kind} is due on or before ${payBy(PF)}.`}{PF.on && ` What your targets ask for ${fromThis(PF)} is funded too.`}</>} />
+            : <>{paydayToday(PF)}{PF.billCount ? `Every ${kind} due on or before ${payBy(PF)}, has its money set aside.` : `No ${kind} is due on or before ${payBy(PF)}.`}{PF.on && ` What your targets ask for ${fromThis(PF)} is funded too.`}{reachNote(PF, true)}</>} />
         {!none && <PayUnchecked PF={PF} />}
         {waits}
         <div class="fnote">{settings}</div>
@@ -649,17 +708,17 @@ function PayFilter({ PF, data, v, month, ui, closed, setTile }) {
     setBusy(true);
     try { const done = await fundPayday(data, month, rows, label); if (done.give > 0) haptic('success'); ui.toast(say(done)); return done.give > 0; } finally { setBusy(false); }
   });
-  const fundOne = x => fundRun([x], `Funded ${x.name} before payday`, d => (d.give > 0 ? `${x.name} +${fmt(d.give)}${d.left > 0 ? ` (${fmt(d.left)} still needed${x.kind === 'bill' ? ' before payday' : ''})` : ''}` : payFundToast(d)));
+  const fundOne = x => fundRun([x], d => `Funded ${x.name} before payday${payWhere(d.parts[0].by)}`, d => (d.give > 0 ? `${x.name} +${fmt(d.give)}${payWhere(d.parts[0].by)}${d.left > 0 ? ` (${fmt(d.left)} still needed${x.kind === 'bill' ? ' before payday' : ''})` : ''}` : payFundToast(d)));
   return (
     <>
       <div class="fhead fh-pay"><b class="ft">{onlyBills ? `${payTileSub(PF)} to fund before payday` : `${PF.now.length} to fund ${fromThis(PF)}`} <Help k="beforepayday" /></b>
         <button class="ghost showall" onClick={() => setTile(null)}>Show all</button>
-        <span class="fs">{paydayToday(PF)}{onlyBills ? `Due on or before ${payBy(PF)}, and not fully funded. Earliest first.` : `Bills due on or before ${payBy(PF)}, that are not fully funded, earliest first. Then what your targets ask for ${fromThis(PF)}.`}</span>
+        <span class="fs">{paydayToday(PF)}{onlyBills ? `Due on or before ${payBy(PF)}, and not fully funded. Earliest first.` : `Bills due on or before ${payBy(PF)}, that are not fully funded, earliest first. Then what your targets ask for ${fromThis(PF)}.`}{reachNote(PF)}</span>
         <button class="primary fundall" disabled={closed || busy || plan.give <= 0} onClick={() => fundRun(PF.now, null, payFundToast)}>{plan.left > 0 && plan.give > 0 ? <>Fund <span class="money">{fmt(plan.give)}</span> of <span class="money">{fmt(plan.total)}</span></> : <>Fund all · <span class="money">{fmt(plan.total)}</span></>}</button>
         <span class="fs">{closed ? `${monthLabel(month)} is closed, so nothing can be funded.`
           : plan.give <= 0 ? <>Ready to assign is <span class="money">{fmt(rta)}</span>, so there is nothing to fund these with yet.</>
           : plan.left > 0 ? moneyText(payFundNote(plan))
-          : <>Ready to assign <span class="money">{fmt(rta)}</span> · after funding these <span class="money">{fmt(after)}</span></>}</span>
+          : <>Ready to assign <span class="money">{fmt(rta)}</span> · after funding these <span class="money">{fmt(after)}</span>{plan.ahead > 0 && <> · {plan.ahead === plan.give ? 'all of it' : <><span class="money">{fmt(plan.ahead)}</span> of the <span class="money">{fmt(plan.give)}</span></>} goes into {payMonthNames(plan.by.filter(q => !q.here).map(q => q.month))}</>}</>}</span>
       </div>
       <div class="card paylist">
         <div>
@@ -668,7 +727,13 @@ function PayFilter({ PF, data, v, month, ui, closed, setTile }) {
             return (
               <div class="frow2" key={x.id}>
                 <div class="col"><span class="t"><Icon data={data} c={cats[x.id] || x} />{x.name}</span>
-                  {x.kind === 'bill' ? <>
+                  {x.kind === 'bill' && x.months ? <>
+                    {x.months.map(q => <Fragment key={q.month}>
+                      <span class="sub"><span class="bdue">{q.bills.some(b => b.was) ? cap(payBillDates(q.bills)) : `Due ${payBillDates(q.bills)}`}</span> · <span class="money">{fmt(q.billTotal)}</span> {q.bills.length > 1 ? `in ${q.bills.length} bills` : 'bill'}</span>
+                      <span class="sub">{q.here ? (q.have < 0 ? <><span class="money">{fmt(-q.have)}</span> overspent</> : <><span class="money">{fmt(q.have)}</span> set aside</>) : <AheadHave q={q} payoffName={payoffName} />} · needs <b class="money">{fmt(q.amount)}</b></span>
+                    </Fragment>)}
+                    <FundInto x={x} give={give} />
+                  </> : x.kind === 'bill' ? <>
                     <span class="sub"><span class="bdue">{x.bills.some(b => b.was) ? cap(payBillDates(x.bills)) : `Due ${payBillDates(x.bills)}`}</span> · <span class="money">{fmt(x.billTotal)}</span> {x.bills.length > 1 ? `in ${x.bills.length} bills` : 'bill'}</span>
                     <span class="sub">{x.available < 0 ? <><span class="money">{fmt(-x.available)}</span> overspent</> : <><span class="money">{fmt(x.available)}</span> set aside</>} · needs <b class="money">{fmt(x.amount)}</b></span>
                   </> : x.kind === 'share' ? <>
@@ -680,7 +745,7 @@ function PayFilter({ PF, data, v, month, ui, closed, setTile }) {
                   </>}
                   {negNote(x) && <span class="sub">{negNote(x)}</span>}
                 </div>
-                <button class="fundbtn" disabled={closed || busy || give <= 0} aria-label={`Fund ${x.name}: ${fmt(give > 0 ? give : x.amount)}`} onClick={() => fundOne(x)}>Fund <span class="money">{fmt(give > 0 ? give : x.amount)}</span></button>
+                <button class="fundbtn" disabled={closed || busy || give <= 0} aria-label={`Fund ${x.name}: ${fmt(give > 0 ? give : x.amount)}${payWhere(payPart(x, give > 0 ? give : x.amount).by)}`} onClick={() => fundOne(x)}>Fund <span class="money">{fmt(give > 0 ? give : x.amount)}</span></button>
               </div>
             );
           })}
@@ -706,18 +771,22 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
   const mon = monthLabel(month).split(' ')[0];
   const day = payShort;
   const fund = (x, give) => once(async () => {
-    const c = byId[x.id];
-    await assign(x.id, month, (c?.assigned || 0) + give);
+    const part = payPart(x, give), many = (part.by || []).length > 1;
+    // Money that goes into more than one month is still one change: one History entry and one Undo, named as the list's Fund names it.
+    if (many) beginBatch(`Funded ${x.name} before payday${payWhere(part.by)}`);
+    try { await payAssign(data, month, [part]); } finally { if (many) endBatch(); }
     haptic('success');
-    ui.toast(`${x.name} +${fmt(give)}${give < x.amount ? ` (${fmt(x.amount - give)} still needed ${fromThis(PF)})` : x.kind === 'share' ? ` · share ${x.no} of ${x.of} funded` : x.kind === 'bill' ? ' · funded for its bill' : x.kind === 'goal' ? ' · this month\'s part funded' : ' · funded to target'}`);
+    ui.toast(`${x.name} +${fmt(give)}${payWhere(part.by)}${give < x.amount ? ` (${fmt(x.amount - give)} still needed ${fromThis(PF)})` : x.kind === 'share' ? ` · share ${x.no} of ${x.of} funded` : x.kind === 'bill' ? (x.bills.length > 1 ? ' · funded for its bills' : ' · funded for its bill') : x.kind === 'goal' ? ' · this month\'s part funded' : ' · funded to target'}`);
     return true;
   });
+  // A waiting bill row whose category is also asked, above, for money that goes into a later month.
+  const aheadOf = x => PF.now.find(y => y.id === x.id && y.ahead > 0) || null;
   const item = (x, sec) => {
     const c = byId[x.id] || {}, wait = sec === 'later';
     const open = editing?.id === x.id && editing.sec === sec;
     const canEdit = c.target > 0;
     const give = Math.min(x.amount, free);
-    const pct = wait ? 0 : Math.round(Math.max(0, Math.min(1, x.kind === 'bill' ? x.available / x.billTotal : x.kind === 'share' ? x.have / x.asked : goalProgress(c, month))) * 100);
+    const pct = wait ? 0 : Math.round(Math.max(0, Math.min(1, x.months ? (x.billTotal - x.amount) / x.billTotal : x.kind === 'bill' ? x.available / x.billTotal : x.kind === 'share' ? x.have / x.asked : goalProgress(c, month))) * 100);
     const toggle = () => setNeedEdit(open ? null : { id: x.id, sec, amount: (c.target / 100).toFixed(2), type: c.goal_type === 'by_date' ? 'by_date' : 'monthly', date: c.goal_date || '' });
     const neg = negNote(x);
     return (
@@ -726,10 +795,15 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
           <div class="col" role={canEdit ? 'button' : undefined} tabIndex={canEdit ? 0 : undefined} style={'flex:1;min-width:0;gap:3px' + (canEdit ? ';cursor:pointer' : '')} title={canEdit ? 'Change or remove the target' : undefined} onClick={canEdit ? toggle : undefined}>
             <span class="n"><Icon data={data} c={c} />{x.name}<span class="grp">{c.group_name}</span></span>
             {wait ? <span class="head"><b class="money">{fmt(x.amount)}</b> · {x.kind === 'bill'
-                ? (x.nextBill ? `no bill due by ${day(PF.payday.date)} needs it (next bill ${day(x.nextBill)})` : `no bill due by ${day(PF.payday.date)} needs it`)
+                ? (aheadOf(x) ? <>{`${mon}'s target, not needed for a bill: what its bills still need is assigned in ${payMonthNames(aheadOf(x).months.filter(q => !q.here).map(q => q.month))}`}{x.covers && <>. Assigning it in {mon} instead would cover {aheadOf(x).bills.length > 1 ? 'those bills' : 'that bill'} too (what {mon} doesn't use carries into {payMonthNames(aheadOf(x).months.filter(q => !q.here).map(q => q.month))}), so the <span class="money">{fmt(aheadOf(x).amount)}</span> asked for above would no longer be needed</>}</>
+                  : x.nextBill ? `no bill due by ${day(PF.payday.date)} needs it (next bill ${day(x.nextBill)})` : `no bill due by ${day(PF.payday.date)} needs it`)
                 : x.parts.length === 1 ? `share ${x.parts[0].no} of ${x.of} · ${day(x.parts[0].date)}`
                 : x.parts.length === 0 ? 'later this month'
                 : x.parts.map((p, i) => <Fragment key={p.date}>{i > 0 && ' · '}{payShortDay(p.date)} (share {p.no} of {x.of}) <span class="money">{fmt(p.amount)}</span></Fragment>)}</span>
+              : x.months ? <span class="head">{x.months.map((q, i) => <Fragment key={q.month}>{i > 0 && ' · '}{q.here
+                  ? (q.have < 0 ? <><span class="money">{fmt(-q.have)}</span> overspent · {q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span></> : <><span class="money">{fmt(q.have)}</span> set aside of <span class="money">{fmt(q.billTotal)}</span></>)
+                  : q.before > 0 ? <>{q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span> due in {monthWord(q.month)}: <AheadHave q={q} payoffName={byId[data.prefs?.payoff_category_id]?.name} /></>
+                  : <><AheadHave q={q} payoffName={byId[data.prefs?.payoff_category_id]?.name} />{q.have < 0 ? <> · {q.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(q.billTotal)}</span></> : <> of <span class="money">{fmt(q.billTotal)}</span></>}</>}{x.months.length > 1 && <> (needs <span class="money">{fmt(q.amount)}</span>)</>}</Fragment>)} · needs <b class="money">{fmt(x.amount)}</b><span class="sm billtag soon">{x.bills.length > 1 ? 'Bills' : 'Bill'} {payBillDates(x.bills)} · full amount</span><span class="sm billtag">{(payPart(x, give > 0 ? give : x.amount).by || []).filter(q => !q.here).map((q, i) => <Fragment key={q.month}>{i > 0 && ', '}<span class="money">{fmt(q.give)}</span>{i === 0 && ' goes'} into {monthWord(q.month)}</Fragment>)}</span></span>
               : x.kind === 'bill' ? <span class="head">{x.available < 0
                   ? <><span class="money">{fmt(-x.available)}</span> overspent · {x.bills.length > 1 ? 'bills' : 'bill'} <span class="money">{fmt(x.billTotal)}</span></>
                   : <><span class="money">{fmt(x.available)}</span> set aside of <span class="money">{fmt(x.billTotal)}</span></>} · needs <b class="money">{fmt(x.amount)}</b><span class="sm billtag soon">{x.bills.length > 1 ? 'Bills' : 'Bill'} {payBillDates(x.bills)} · full amount</span></span>
@@ -738,7 +812,7 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
             {!wait && <div class="thin"><i style={`width:${pct}%`} /></div>}
           </div>
           {wait ? <span class="waittag">{x.kind === 'bill' ? 'can wait' : 'waits for payday'}</span>
-            : <button class="primary needfund" disabled={closed || give <= 0} onClick={() => fund(x, give)} aria-label={`Add ${fmt(give)} to ${x.name}`}>+<span class="money">{fmt(give)}</span></button>}
+            : <button class="primary needfund" disabled={closed || give <= 0} onClick={() => fund(x, give)} aria-label={`Add ${fmt(give)} to ${x.name}${payWhere(payPart(x, give).by)}`}>+<span class="money">{fmt(give)}</span></button>}
         </div>
         {open && editForm({ id: x.id, name: x.name }, c)}
       </div>
@@ -749,10 +823,14 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
   const sameMonth = PF.payday.date.slice(0, 7) === month;
   const allNext = sameMonth && PF.later.every(x => (x.kind === 'bill' ? x.allUp : x.parts.length === 1 && x.parts[0].date === PF.payday.date));
   const laterShares = PF.later.some(x => x.kind !== 'bill'), laterBills = PF.later.some(x => x.kind === 'bill');
-  const beyond = PF.now.filter(x => x.beyond > 0);
+  // Beyond this month's Below target, by reason: what payBeyondWhy names (`own`), and money for a later
+  // month's bills, which is assigned in that month (PF.ahead). own + PF.ahead = PF.beyond.
+  const own = PF.beyond - PF.ahead;
+  const beyond = PF.now.filter(x => x.beyond - (x.ahead || 0) > 0), aheadRows = PF.now.filter(x => x.ahead > 0);
+  const names = (l, f) => <>({l.map((x, i) => <Fragment key={x.id}>{i > 0 && ', '}{x.name} <span class="money">{fmt(f(x))}</span></Fragment>)})</>;
   const sumLine = (
     <span class="head latersum"><span class="money">{fmt(PF.total)}</span> {fromThis(PF)} + <span class="money">{fmt(PF.laterTotal)}</span> later = {PF.beyond > 0
-      ? <><span class="money">{fmt(PF.total + PF.laterTotal)}</span>: the <span class="money">{fmt(PF.monthNeed)}</span> below target this month, plus <span class="money">{fmt(PF.beyond)}</span> {payBeyondWhy(PF.now)} ({beyond.map((x, i) => <Fragment key={x.id}>{i > 0 && ', '}{x.name} <span class="money">{fmt(x.beyond)}</span></Fragment>)}).</>
+      ? <><span class="money">{fmt(PF.total + PF.laterTotal)}</span>: the <span class="money">{fmt(PF.monthNeed)}</span> below target this month{own > 0 && <>, plus <span class="money">{fmt(own)}</span> {payBeyondWhy(PF.now)} {names(beyond, x => x.beyond - (x.ahead || 0))}</>}{PF.ahead > 0 && <>, plus <span class="money">{fmt(PF.ahead)}</span> {payAheadWhy(PF.aheadBy)} {names(aheadRows, x => x.ahead)}</>}.</>
       : <><span class="money">{fmt(PF.monthNeed)}</span> below target this month.</>}</span>
   );
   // Which share is asked for, in words that name one payday only.
@@ -773,7 +851,7 @@ function SplitNeeds({ PF, data, month, byId, free, closed, ui, once, editing, se
         {!PF.now.length && <span class="head">Nothing more is needed {fromThis(PF)} ✓</span>}
         {PF.now.map(x => item(x, 'now'))}
         {PF.now.length > 0 && free < PF.total && <span class="head">{moneyText(free > 0 ? `Ready to Assign has ${fmt(free)}: buttons fund what they can.` : 'Ready to Assign is empty, so there\'s nothing to fund these with yet.')}</span>}
-        <span class="head paydiv">{shareText} {!saidToday && paydayToday(PF)}Scheduled bills in a budget category that are due on or before {payBy(PF)}, are asked for in full.{PF.schedules > 1 && PF.n >= 2 && ' Every payday counts the same, whichever paycheck it is, because Once Budget knows payday dates but not amounts.'}</span>
+        <span class="head paydiv">{shareText} {!saidToday && paydayToday(PF)}Scheduled bills in a budget category that are due on or before {payBy(PF)}, are asked for in full.{reachNote(PF)}{PF.schedules > 1 && PF.n >= 2 && ' Every payday counts the same, whichever paycheck it is, because Once Budget knows payday dates but not amounts.'}</span>
         <a class="link paysetlink" href="#/forecast">Payday settings<span aria-hidden="true">{' '}›</span></a>
         {!PF.later.length && sumLine}
       </div>
@@ -959,7 +1037,7 @@ function FilterView({ tile, T, data, v, month, mc, ui, closed, side, wide, openC
               const c = rowOf(id);
               return <CategoryRow key={id} c={c} showGroup month={month} mode={tile} parts={partsOf(id)} when={T.when}
                 open={openCat === id && !side} picked={side && openCat === id} onToggle={() => toggle(id, at)}
-                onCoverPart={part => coverPart(id, at, part)} onTile={setTile} rta={v.ready_to_assign} ui={ui} data={data} closed={closed} />;
+                onCoverPart={part => coverPart(id, at, part)} onTile={setTile} rta={readyToAssign(data, month)} ui={ui} data={data} closed={closed} />;
             })}
           </div>
         </div>
@@ -1503,7 +1581,12 @@ function CategoryRow({ view = 'list', showGroup = false, c, month, open, picked,
  */
 function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
   useModal(onClose);
-  const [tab, setTab] = useState(start || 'check');   // two tabs, so each fits on a phone screen without scrolling
+  const [tabS, setTab] = useState(start || 'check');   // two tabs, so each fits on a phone screen without scrolling
+  // An earlier month's page: the header's Ready to assign is today's (readyToAssign), and this check is of
+  // the month's end, so it has no Ready to assign line (see `outside`). Nothing more is held from a month
+  // that is over; a hold it made can still be released.
+  const past = month < ym(), mon = monthLabel(month).split(' ')[0];
+  const tab = past && !(v.held_for_next > 0) ? 'check' : tabS;
   const [val, setVal] = useState((v.held_for_next / 100).toFixed(2));
   const next = addMonths(month, 1);
   const cents = readMoney(val);   // null: not an amount, so Hold waits for one
@@ -1517,11 +1600,17 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
   const bank = balances(live.filter(a => a.on_budget && !isDebt(a)), txsTo);
   const bankTotal = bank.reduce((s, a) => s + a.balance, 0);
   const debts = balances(live.filter(isDebt), txsTo).filter(a => a.balance !== 0);
-  const cov = coverageAll(data, month);
+  // An earlier month: what was set aside for cards, and each card's figures, at that month's end
+  // (coverageAsOf): purchases, payments and take-backs made since are no part of it.
+  const cov = past ? coverageAsOf(data, month) : coverageAll(data, month);
   const forCards = debts.filter(a => a.type === 'credit').reduce((s, a) => s + (cov[a.id]?.ready || 0), 0);
   const later = v.assigned_future;   // held for next month and any assigned to later months
   const borrowed = v.borrowed_from_next;   // next month's money already used here: not in the bank
-  const sum = v.ready_to_assign + inCats + later + forCards - borrowed;
+  // An earlier month: cash in the budget accounts at its end, less its categories' Available (overspending
+  // taken off). That is what the month's own Ready to assign, what later months assigned and the borrow line
+  // add up to, without counting anything that happened after the month.
+  const outside = v.cash - v.totals.available;
+  const sum = past ? outside + inCats + forCards : v.ready_to_assign + inCats + later + forCards - borrowed;
   const mc = moneyCheck(data, month);
   const ui = useUI();
   const diff = bankTotal - sum;
@@ -1533,16 +1622,18 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
         <div class="row between"><b>Money in your budget</b><button class="ghost" onClick={onClose}>Close</button></div>
         <div class="seg" role="tablist">
           <button role="tab" aria-selected={tab === 'check'} class={tab === 'check' ? 'on' : ''} onClick={() => setTab('check')}>Bank check</button>
-          <button role="tab" aria-selected={tab === 'hold'} class={tab === 'hold' ? 'on' : ''} onClick={() => setTab('hold')}>Hold for {nextName}{moneyText(v.held_for_next ? ` · ${fmt(v.held_for_next)}` : '')}</button>
+          {(!past || v.held_for_next > 0) && <button role="tab" aria-selected={tab === 'hold'} class={tab === 'hold' ? 'on' : ''} onClick={() => setTab('hold')}>{past ? 'Held' : 'Hold'} for {nextName}{moneyText(v.held_for_next ? ` · ${fmt(v.held_for_next)}` : '')}</button>}
         </div>
         {tab === 'check' && <>
         <div class="card inner">
           <span class="eyebrow">Bank check{month < ym() ? ` · end of ${monthLabel(month).split(' ')[0]}` : ''} <Help k="bankcheck" /></span>
-          <L l="Ready to assign" val={v.ready_to_assign} cls={v.ready_to_assign < 0 ? 'neg' : 'pos'} />
+          {past ? <><L l="Not in a category" val={outside} cls={outside < 0 ? 'neg' : 'pos'} />
+            <span class="head pastln">Cash in budget accounts at the end of {mon}, less the categories' Available then (overspending taken off).</span></>
+            : <L l="Ready to assign" val={v.ready_to_assign} cls={v.ready_to_assign < 0 ? 'neg' : 'pos'} />}
           <L l="In categories" val={inCats} />
-          {later > 0 && <L l={`Held for ${nextName}`} sub={later > v.held_for_next ? '(and later months)' : ''} val={later} />}
-          {forCards > 0 && <L l="Set aside to pay cards" sub="(spent on a card, still in the bank)" val={forCards} />}
-          {borrowed > 0 && <L l={`Taken from ${nextName}'s money`} sub="(covered overspending; not in the bank yet)" val={-borrowed} cls="neg" />}
+          {!past && later > 0 && <L l={`Held for ${nextName}`} sub={later > v.held_for_next ? '(and later months)' : ''} val={later} />}
+          {forCards > 0 && <L l="Set aside to pay cards" sub={past ? '(spent on a card, in the bank then)' : '(spent on a card, still in the bank)'} val={forCards} />}
+          {!past && borrowed > 0 && <L l={`Taken from ${nextName}'s money`} sub="(covered overspending; not in the bank yet)" val={-borrowed} cls="neg" />}
           <div class="rl total"><span>Should be in the bank</span><b class="money">{fmt(sum)}</b></div>
           <div class="banklist">
             {bank.map(a => <L l={a.name} val={a.balance} cls={a.balance < 0 ? 'neg' : ''} />)}
@@ -1557,7 +1648,8 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
           {diff === 0
             ? <span class="matchok">✓ Matches your bank accounts</span>
             : <span class="matchoff">{moneyText(diff > 0 ? `${fmt(diff)} more in the bank than budgeted` : `${fmt(-diff)} less in the bank than budgeted`)}: usually overspending on a card, card debt not budgeted yet, or uncategorized money. On cards and To check, under Ready to assign, show which.</span>}
-          <span class="head">Compare "Your bank accounts" with what your bank's app shows. Overspending isn't taken off the categories here.</span>
+          <span class="head">{past ? `Compare "Your bank accounts" with what your bank showed at the end of ${mon}. Overspending isn't taken off the In categories line.` : 'Compare "Your bank accounts" with what your bank\'s app shows. Overspending isn\'t taken off the categories here.'}</span>
+          {past && <span class="head pastrta">Ready to assign at the top of the page is today's figure, <span class="money">{fmt(readyToAssign(data, month))}</span>. This check stops at the end of {mon}, so it has no Ready to assign line.</span>}
           {bank.some(a => a.tips_pending > 0) && <span class="head tipnote">💵 Your bank's app may show <span class="money">{fmt(bank.reduce((s, a) => s + a.tips_pending, 0))}</span> more for now: tips it hasn't posted yet. They're already counted here.</span>}
         </div>
         {debts.length > 0 && (
@@ -1569,11 +1661,15 @@ function ReadySheet({ start, data, v, month, nextName, closed, onClose }) {
                 <b class="money neg">{fmt(a.balance)}</b>
               </div>
             ))}
-            <span class="head">What you owe. Card spending you've budgeted for is the "set aside" line above; loans are paid from their categories.</span>
+            <span class="head">{past ? `What you owed at the end of ${mon}.` : 'What you owe.'} Card spending you've budgeted for is the "set aside" line above; loans are paid from their categories.</span>
           </div>
         )}
         </>}
-        {tab === 'hold' && <>
+        {tab === 'hold' && past && <>
+        <p class="head" style="margin:0">{mon} held <span class="money">{fmt(v.held_for_next)}</span> for {nextName}. A hold keeps money out of Ready to assign only until the month it is held for begins, so releasing this one does not change today's Ready to assign.</p>
+        <div class="row"><button class="primary" style="flex:1" disabled={closed} onClick={async () => { await assign(HOLD, next, 0); onClose(); }}>Release the hold</button></div>
+        </>}
+        {tab === 'hold' && !past && <>
         <p class="head" style="margin:0">Money you hold leaves this month's Ready to Assign and reappears in {nextName}'s. Use it for next month's rent when you get paid at the end of this one.</p>
         <label class="field"><span class="lbl">Amount to hold</span><input class="num money" inputMode="decimal" value={val} onInput={e => setVal(e.target.value)} onFocus={e => e.target.select()} disabled={closed} /></label>
         <div class="row" style="flex-wrap:wrap">
@@ -1673,7 +1769,9 @@ function BorrowSheet({ data, month, ui, onClose }) {
       <div class="sheet" role="dialog" aria-modal="true" aria-label={`Owed to ${shortMonth(next)}`}>
         <div class="handle" />
         <div class="row between"><b>{shortMonth(month)} owes {shortMonth(next)} <span class="money">{fmt(b.owed)}</span></b><button class="ghost" onClick={onClose}>Close</button></div>
-        <span class="head">Overspending in {shortMonth(month)} was covered with {shortMonth(next)}'s money. {shortMonth(next)}'s Ready to assign starts <span class="money">{fmt(b.owed)}</span> lower to pay it back.{moneyText(total > b.owed ? ` Money that came in during ${shortMonth(month)} has already paid back ${fmt(total - b.owed)}.` : ` Money that comes in during ${shortMonth(month)} pays it back first, by itself.`)}</span>
+        {/* A next month that is over too: no page shows its own Ready to assign any more (readyToAssign), so
+            the sentence names the money, not that figure. */}
+        <span class="head">Overspending in {shortMonth(month)} was covered with {shortMonth(next)}'s money. {next < ym() ? <><span class="money">{fmt(b.owed)}</span> of {shortMonth(next)}'s money is covering it.</> : <>{shortMonth(next)}'s Ready to assign starts <span class="money">{fmt(b.owed)}</span> lower to pay it back.</>}{moneyText(total > b.owed ? ` Money that came in during ${shortMonth(month)} has already paid back ${fmt(total - b.owed)}.` : ` Money that comes in during ${shortMonth(month)} pays it back first, by itself.`)}</span>
         <div class="col" style="gap:6px">
           {b.items.filter(x => x.owed > 0).map(x => (
             <div class="borrowitem row between">

@@ -490,8 +490,14 @@ test('M3: on a payday the window runs to the payday after it, and the plan says 
 // ---- L2: what moves up at the next payday -----------------------------------------------------------------
 test('L2: a bill\'s waiting money is marked allUp only when a bill due by the payday after next needs all of it', () => {
   // Rent: $500.00 waits, and the Feb 1 bill ($1,100.00, $600.00 there) needs exactly that at the Jan 15 payday.
+  // Its bill is dated in February, so from Jan 15 it is checked against February's money and what it needs is
+  // assigned there: January's $500.00 keeps waiting, and is not said to move up. (With the bill on Jan 31 it is.)
   let p = checkPlan(budget({ split: true }), M, T);
-  assert.ok(p.later.find(x => x.id === 'rent').allUp === true);
+  assert.ok(p.later.find(x => x.id === 'rent').allUp === false);
+  let jan15 = checkPlan(budget({ split: true }), M, '2027-01-15').now.find(x => x.id === 'rent');
+  assert.ok(jan15.amount === 50000 && jan15.ahead === 50000 && jan15.toTarget === 0 && jan15.months.length === 1 && jan15.months[0].month === '2027-02' && jan15.months[0].have === 60000);
+  p = checkPlan(budget({ split: true, pay: [{ id: 'p', name: '', freq: 'semimonthly', days: [1, 15], weekend: 'same' }], scheduled: [...BILLS.filter(b => b.id !== 's-rent'), bill('s-rent', 'rent', 110000, '2027-01-31')] }), M, T);
+  assert.ok(p.payday2.date === '2027-02-01' && p.later.find(x => x.id === 'rent').allUp === true);
   // Internet: target $60.00, nothing assigned, its bill is $25.00 on Jan 22: only $25.00 of the $60.00 moves up on Jan 15.
   p = checkPlan(budget({ split: true, assigned: { ...ASSIGNED, net: 0 }, scheduled: [...BILLS.filter(b => b.id !== 's-net'), bill('s-net', 'net', 2500, '2027-01-22')] }), M, T);
   const net = p.later.find(x => x.id === 'net');
@@ -568,7 +574,7 @@ const viewKey = v => [v.ready_to_assign, v.rta_raw, v.cash, v.assigned_future, v
   v.groups.map(g => `${g.id}:${g.assigned}/${g.activity}/${g.available}:` + g.rows.map(r => `${r.id}=${r.assigned}/${r.activity}/${r.available}`).join(',')).join(';')].join('|');
 
 test('400 generated budgets: the lists add up, this check + later is the whole month, Fund all does what it says', async () => {
-  let short = 0, onN = 0, partial = 0, beyondN = 0, negN = 0, loanN = 0, farOff = 0, states = {};
+  let short = 0, onN = 0, partial = 0, beyondN = 0, negN = 0, loanN = 0, farOff = 0, aheadN = 0, states = {};
   for (let seed = 1; seed <= 400; seed++) {
     const { d, t, m, far } = generated(seed), tag = `seed ${seed}: `;
     const p = checkPlan(d, m, t, tag);
@@ -600,22 +606,31 @@ test('400 generated budgets: the lists add up, this check + later is the whole m
     // less leaves one cent. What can wait does not move.
     const asg = Object.fromEntries(rowsOf(d, m).map(r => [r.id, r.assigned || 0]));
     for (const x of p.now) {
-      const q1 = payFunding(applied(d, [[x.id, m, asg[x.id] + x.amount]]), m, t);
+      // Its own Fund: this month's part into this month, a later month's bills' part into that month.
+      const writes = (P.payPart(x, x.amount).by || [{ month: m, give: x.amount }]).map(w => [x.id, w.month, (rowsOf(d, w.month).find(r => r.id === x.id).assigned || 0) + w.give]);
+      assert.ok(writes.reduce((a, w) => a + w[2] - (rowsOf(d, w[1]).find(r => r.id === x.id).assigned || 0), 0) === x.amount && (x.ahead || 0) === writes.filter(w => w[1] !== m).reduce((a, w) => a + w[2] - (rowsOf(d, w[1]).find(r => r.id === x.id).assigned || 0), 0), tag + x.name + ': the parts by month are the amount');
+      if (x.ahead > 0) aheadN++;
+      const q1 = payFunding(applied(d, writes), m, t);
       assert.ok(!q1.now.some(y => y.id === x.id) && q1.total === p.total - x.amount, `${tag}${x.name}: one Fund of ${x.amount} and the row is gone`);
       assert.ok(q1.laterTotal === p.laterTotal, `${tag}${x.name}: funding it leaves what can wait as it was (${p.laterTotal} -> ${q1.laterTotal})`);
-      const q0 = payFunding(applied(d, [[x.id, m, asg[x.id] + x.amount - 1]]), m, t);
+      const q0 = payFunding(applied(d, writes.map((w, i) => (i === writes.length - 1 ? [w[0], w[1], w[2] - 1] : w))), m, t);
       assert.ok(q0.now.find(y => y.id === x.id)?.amount === 1, `${tag}${x.name}: one cent less leaves one cent`);
     }
     // Nothing else changed: every category's figures moved by its own part, the others not at all.
     const before = rowsOf(d, m), now = rowsOf(after, m);
-    for (const r of before) { const x = now.find(y => y.id === r.id), give = done.parts.find(z => z.id === r.id)?.give || 0; assert.ok(x.assigned === r.assigned + give && x.available === r.available + give && x.activity === r.activity, tag + r.name + ' moved by its own part only'); }
+    const hereGive = z => (z ? (z.by ? z.by.filter(w => w.here).reduce((a, w) => a + w.give, 0) : z.give) : 0);
+    for (const mm of [B.addMonths(m, 1), B.addMonths(m, 2)]) for (const r of rowsOf(d, mm)) {
+      const z = done.parts.find(y => y.id === r.id), g = (z?.by || []).filter(w => w.month === mm).reduce((a, w) => a + w.give, 0);
+      assert.ok(rowsOf(after, mm).find(y => y.id === r.id).assigned === (r.assigned || 0) + g, `${tag}${r.name}: ${mm} Assigned rose by its part for that month's bills only`);
+    }
+    for (const r of before) { const x = now.find(y => y.id === r.id), give = hereGive(done.parts.find(z => z.id === r.id)); assert.ok(x.assigned === r.assigned + give && x.available === r.available + give && x.activity === r.activity, tag + r.name + ' moved by its own part only'); }
     const q = checkPlan(after, m, t, tag + 'after Fund all: ');
     if (plan.left === 0) assert.ok(q.state === 'ok' && q.total === 0, tag + 'funded in full, the tile is quiet');
     else { partial++; assert.ok(q.total === plan.left, `${tag}what is left on the tile is exactly what was not funded (${q.total} / ${plan.left})`); }
     // What waits is untouched by funding this check.
     if (p.on && plan.left === 0) assert.ok(q.laterTotal === p.laterTotal && q.monthNeed === p.laterTotal, tag + 'what can wait is what is still below target');
   }
-  assert.ok(short >= 150 && onN >= 150 && partial >= 20 && beyondN >= 20 && negN >= 10 && loanN >= 10 && states.noschedule >= 10 && states.ok >= 20, `coverage: ${short} short, ${onN} on, ${partial} partial, ${beyondN} beyond, ${negN} with a negative Assigned, ${loanN} loan payments, ${farOff} far borrows, ${JSON.stringify(states)}`);
+  assert.ok(short >= 150 && onN >= 150 && partial >= 20 && beyondN >= 20 && negN >= 10 && loanN >= 10 && aheadN >= 10 && states.noschedule >= 10 && states.ok >= 20, `coverage: ${short} short, ${aheadN} rows with money for a later month, ${onN} on, ${partial} partial, ${beyondN} beyond, ${negN} with a negative Assigned, ${loanN} loan payments, ${farOff} far borrows, ${JSON.stringify(states)}`);
 });
 
 test('400 generated budgets, switch off: every monthView figure, need and Fill to targets line equals the previous release\'s', { skip: !base && 'set PF_BASE to a copy of the previous release\'s src/ to compare' }, () => {
@@ -651,8 +666,11 @@ test('N1: allUp needs a bill by the payday after next; a negative Available alon
   // Due Feb 1 (on that payday) or Jan 20: on Jan 15 the bill is in the window and asks for all of it and more.
   for (const due of ['2027-02-01', '2027-01-20']) {
     p = at(due); then = at(due, '2027-01-15');
-    assert.ok(p.now.length === 0 && p.later[0].amount === 9000 && p.later[0].allUp === true, due);
-    assert.ok(then.later.length === 0 && then.now.length === 1 && then.now[0].amount === 19000, `${due}: on Jan 15 ${brief(then.now)}`);
+    // Due Jan 20: January's bill, January's money, so all that waits moves up. Due Feb 1: checked against
+    // February's money (the overspending carries into it) and assigned there; January's $90.00 keeps waiting.
+    const feb = due > '2027-01-31';
+    assert.ok(p.now.length === 0 && p.later[0].amount === 9000 && p.later[0].allUp === !feb, due);
+    assert.ok(then.later.length === (feb ? 1 : 0) && then.now.length === 1 && then.now[0].amount === 19000 && (then.now[0].ahead || 0) === (feb ? 19000 : 0), `${due}: on Jan 15 ${brief(then.now)}`);
   }
   // No amount is changed by this: the lists still add up.
   assert.ok(p.total + p.laterTotal === p.monthNeed + p.beyond);
@@ -799,4 +817,455 @@ test('D3: the sum line names overspending in a bill\'s category as that, apart f
   const two = budget({ split: true, cats: [['elec', 'Electric', 'Bills', 9000], ['net', 'Internet', 'Bills', 6000], ['pay', 'Card payoff', 'Cards', 0]], assigned: {}, txs: [PAYIN, spent('elec', 10000), spent('net', 700)],
     scheduled: [bill('s-elec', 'elec', 9000, '2027-01-20'), bill('s-net', 'net', 6000, '2027-01-22')] });
   assert.ok(payBeyondWhy(checkPlan(two, M, T15).now) === "for overspending in bills' categories that targets don't cover");
+});
+
+// ---- A bill dated in next month is checked against next month's money (1.75.15) -------------------------------
+// The owner's case: paid every other Friday (Dec 25, Jan 8), today Tuesday December 29, 2026, the page is December.
+// Rent $2,200.00 is due Jan 1 and Car loan $400.00 Jan 5; December's bills are paid (Available $0.00), and
+// January is already budgeted.
+const DEC = '2026-12', JAN = '2027-01', D29 = '2026-12-29';
+const BIWEEKLY = [{ id: 'p', name: '', freq: 'biweekly', start: '2026-12-25', weekend: 'before' }];
+const AHEADCATS = [['rent', 'Rent', 'Bills', 220000], ['car', 'Car loan', 'Bills', 40000], ['elec', 'Electric', 'Bills', 0], ['groc', 'Groceries', 'Everyday', 40000], ['pay', 'Card payoff', 'Cards', 0]];
+/** o.jan: January's Assigned by category; o.dec: December's; o.txs: more transactions; o.scheduled; o.income. */
+function decBudget(o = {}) {
+  const d = budget({ pay: BIWEEKLY, split: o.split, cats: o.cats || AHEADCATS, assigned: {}, prefs: o.prefs,
+    txs: [{ id: 'in', account_id: 'chk', amount: o.income ?? 900000, date: '2026-12-01', category_id: null, payee: 'Paycheck' },
+      { id: 'r', account_id: 'chk', amount: -220000, date: '2026-12-01', category_id: 'rent', payee: 'Maple Court' }, { id: 'c', account_id: 'chk', amount: -40000, date: '2026-12-05', category_id: 'car', payee: 'Demo Auto Finance' }, ...(o.txs || [])],
+    scheduled: o.scheduled || [bill('s-rent', 'rent', 220000, '2027-01-01'), bill('s-car', 'car', 40000, '2027-01-05')] });
+  d.months = [...Object.entries({ rent: 220000, car: 40000, groc: 40000, ...(o.dec || {}) }).map(([category_id, assigned]) => ({ category_id, month: DEC, assigned })),
+    ...Object.entries(o.jan || {}).map(([category_id, assigned]) => ({ category_id, month: JAN, assigned }))];
+  return d;
+}
+const avail = (d, m, id) => rowsOf(d, m).find(r => r.id === id).available;
+const asgIn = (d, m, id) => rowsOf(d, m).find(r => r.id === id).assigned || 0;
+const fundDec = async (d, rows, label) => { globalThis.__assigns = []; globalThis.__batch = null; const plan = await fundPayday(d, DEC, rows || payFunding(d, DEC, D29).now, label); return { plan, writes: globalThis.__assigns.map(w => w.join(' ')), after: applied(d, globalThis.__assigns), label: globalThis.__batch }; };
+// PF_OLD=<a copy of release 1.75.14's src/> (the release this rule replaced): its lists are compared with the new ones.
+const OLD = process.env.PF_OLD ? pathToFileURL(process.env.PF_OLD.replace(/\/?$/, '/')).href : null;
+const oldP = OLD ? await import(OLD + 'payfund.js') : null;
+
+test('next month: the owner\'s case. Rent and Car loan are due in January and January has their money: nothing is listed', () => {
+  const d = decBudget({ jan: { rent: 220000, car: 70000 } });
+  assert.ok(avail(d, DEC, 'rent') === 0 && avail(d, DEC, 'car') === 0 && avail(d, JAN, 'rent') === 220000 && avail(d, JAN, 'car') === 70000);
+  const p = checkPlan(d, DEC, D29);
+  assert.ok(p.payday.date === '2027-01-08' && p.last.date === '2026-12-25' && p.billCount === 2 && p.reach.join() === JAN);
+  assert.ok(p.state === 'ok' && p.now.length === 0 && p.total === 0 && p.ahead === 0 && p.waits.length === 0, brief(p.now));
+  // The previous release compared both with December's Available and asked for all of it.
+  if (oldP) assert.ok(brief(oldP.payFunding(d, DEC, D29).now) === 'Rent $2,200.00 | Car loan $400.00', 'the defect, as reported');
+  // With the switch on nothing is asked for them either, and December's targets (funded) are not touched.
+  const on = checkPlan(decBudget({ split: true, jan: { rent: 220000, car: 70000 } }), DEC, D29);
+  assert.ok(on.now.every(x => x.kind !== 'bill') && on.ahead === 0 && on.beyond === 0);
+  // Budgeted exactly, to the cent; one cent short is one cent.
+  assert.ok(payFunding(decBudget({ jan: { rent: 220000, car: 40000 } }), DEC, D29).state === 'ok');
+  const cent = payFunding(decBudget({ jan: { rent: 220000, car: 39999 } }), DEC, D29);
+  assert.ok(brief(cent.now) === 'Car loan $0.01' && cent.ahead === 1);
+});
+
+test('next month: January has $150.00 of the $400.00: the row asks for $250.00, Fund assigns it in January, Ready to assign falls by it, and the tile is quiet', async () => {
+  const d = decBudget({ jan: { rent: 220000, car: 15000 } });
+  const p = checkPlan(d, DEC, D29), rta = monthView(d, DEC).ready_to_assign;
+  assert.ok(brief(p.now) === 'Car loan $250.00' && p.total === 25000 && p.ahead === 25000 && JSON.stringify(p.aheadBy) === '{"2027-01":25000}');
+  const x = p.now[0], q = x.months[0];
+  assert.ok(x.kind === 'bill' && x.ahead === 25000 && x.toTarget === 0 && x.beyond === 25000 && x.due === '2027-01-05' && x.billsShort === 1 && x.billTotal === 40000 && x.available === 0);
+  assert.ok(x.months.length === 1 && q.month === JAN && q.here === false && q.have === 15000 && q.billTotal === 40000 && q.amount === 25000 && q.before === 0 && q.credit === 0);
+  assert.ok(JSON.stringify(P.payBeyondParts(x)) === '{"bill":0,"over":0,"neg":0}' && P.payAheadWhy(p.aheadBy) === "for bills due in January that January's money doesn't cover");
+  // The plan, the words and the write.
+  const plan = payFundPlan(p.now, rta, DEC);
+  assert.ok(plan.give === 25000 && plan.ahead === 25000 && P.payWhere(plan.parts[0].by) === ' in January' && P.payWhere(plan.by) === ' in January');
+  assert.ok(payFundToast(plan) === 'Funded $250.00 before payday: Car loan $250.00 in January', payFundToast(plan));
+  assert.ok(payFundAfter(d, DEC, plan) === rta - 25000);
+  const { writes, after, label } = await fundDec(d);
+  assert.ok(writes.join() === 'car 2027-01 40000' && label === 'Funded $250.00 before payday in January', writes.join() + ' / ' + label);
+  assert.ok(asgIn(after, DEC, 'car') === 40000 && avail(after, DEC, 'car') === 0 && asgIn(after, JAN, 'car') === 40000 && avail(after, JAN, 'car') === 40000, 'December is untouched; January holds the bill');
+  assert.ok(monthView(after, DEC).ready_to_assign === rta - 25000 && monthView(after, JAN).ready_to_assign === monthView(d, JAN).ready_to_assign - 25000, 'Ready to assign falls by $250.00 on both pages');
+  const again = checkPlan(after, DEC, D29);
+  assert.ok(again.state === 'ok' && again.now.length === 0 && again.waits.length === 0);
+  // On Jan 8, January's page: both bills (not posted, so overdue) are still paid for.
+  const jan8 = payFunding(after, JAN, '2027-01-08');
+  assert.ok(!jan8.now.some(y => y.id === 'car' || y.id === 'rent'), brief(jan8.now));
+  // Not enough in Ready to assign: it funds what there is, in January, and says what is left.
+  const poor = decBudget({ jan: { rent: 220000, car: 15000 }, income: 545000 });   // Ready to assign $100.00: $5,450.00 less December's $3,000.00 and January's $2,350.00
+  assert.ok(monthView(poor, DEC).ready_to_assign === 10000, String(monthView(poor, DEC).ready_to_assign));
+  const part = await fundDec(poor);
+  assert.ok(part.writes.join() === 'car 2027-01 25000' && payFundToast(part.plan) === 'Funded $100.00 of $250.00: Car loan $100.00 of $250.00 in January. Not funded: Car loan $150.00', payFundToast(part.plan));
+  assert.ok(brief(payFunding(part.after, DEC, D29).now) === 'Car loan $150.00');
+});
+
+test('next month: a bill this month and one next month in one category are not counted twice; each part is assigned in its own month', async () => {
+  // Electric: $100.00 due Dec 30 and $400.00 due Jan 5. December holds $20.00, January has $150.00 assigned.
+  const sched2 = [bill('e1', 'elec', 10000, '2026-12-30'), bill('e2', 'elec', 40000, '2027-01-05')];
+  const d = decBudget({ scheduled: sched2, dec: { elec: 2000 }, jan: { elec: 15000 } });
+  assert.ok(avail(d, DEC, 'elec') === 2000 && avail(d, JAN, 'elec') === 17000);
+  const p = checkPlan(d, DEC, D29), x = p.now[0];
+  // December: $100.00 less $20.00. January: $170.00 + the $80.00 asked for December - the $100.00 bill paid = $150.00 of $400.00.
+  assert.ok(brief(p.now) === 'Electric $330.00' && x.ahead === 25000 && x.billTotal === 50000 && x.bills.length === 2 && x.due === '2026-12-30' && x.billsShort === 2);
+  assert.ok(x.months.map(q => `${q.month} ${q.here} have ${q.have} of ${q.billTotal} needs ${q.amount} before ${q.before}`).join(' | ') === '2026-12 true have 2000 of 10000 needs 8000 before 0 | 2027-01 false have 15000 of 40000 needs 25000 before 10000');
+  if (oldP) assert.ok(brief(oldP.payFunding(d, DEC, D29).now) === 'Electric $480.00', 'the previous release: all of it from December');
+  const rta = monthView(d, DEC).ready_to_assign;
+  const plan = payFundPlan(p.now, rta, DEC);
+  assert.ok(P.payWhere(plan.parts[0].by) === ' ($80.00 in December, $250.00 in January)' && plan.ahead === 25000 && P.payWhere(plan.by) === ' ($80.00 in December, $250.00 in January)');
+  assert.ok(payFundToast(plan) === 'Funded $330.00 before payday: Electric $330.00 ($80.00 in December, $250.00 in January)', payFundToast(plan));
+  const { writes, after, label } = await fundDec(d);
+  assert.ok(writes.join() === 'elec 2026-12 10000,elec 2027-01 40000' && label === 'Funded $330.00 before payday ($80.00 in December, $250.00 in January)', writes.join() + ' / ' + label);
+  assert.ok(monthView(after, DEC).ready_to_assign === rta - 33000 && avail(after, DEC, 'elec') === 10000 && avail(after, JAN, 'elec') === 50000);
+  assert.ok(checkPlan(after, DEC, D29).state === 'ok');
+  // Ready to assign has $100.00: December's bill first ($80.00), then $20.00 of January's.
+  const poor = decBudget({ scheduled: sched2, dec: { elec: 2000 }, jan: { elec: 15000 }, income: 327000 });
+  assert.ok(monthView(poor, DEC).ready_to_assign === 10000);
+  const part = await fundDec(poor);
+  assert.ok(part.writes.join() === 'elec 2026-12 10000,elec 2027-01 17000' && payFundToast(part.plan) === 'Funded $100.00 of $330.00: Electric $100.00 of $330.00 ($80.00 in December, $20.00 in January). Not funded: Electric $230.00', payFundToast(part.plan));
+  const left = checkPlan(part.after, DEC, D29);
+  assert.ok(brief(left.now) === 'Electric $230.00' && left.now[0].months.length === 1 && left.now[0].months[0].have === 17000 && left.now[0].months[0].before === 10000);
+  // December covers its own bill exactly: only January's is asked for, and what January holds is counted after December's bill.
+  const exact = checkPlan(decBudget({ scheduled: sched2, dec: { elec: 10000 }, jan: { elec: 15000 } }), DEC, D29);
+  assert.ok(brief(exact.now) === 'Electric $250.00' && exact.now[0].ahead === 25000 && exact.now[0].bills.length === 1 && exact.now[0].due === '2027-01-05');
+  // December's leftover pays part of January's bill: $180.00 there, $100.00 bill, the other $80.00 carries.
+  const carry = checkPlan(decBudget({ scheduled: sched2, dec: { elec: 18000 } }), DEC, D29);
+  assert.ok(brief(carry.now) === 'Electric $320.00' && carry.now[0].months[0].have === 8000);
+  // January has all of it: only December's own bill is listed, and the row is the plain kind (no months).
+  const dec = checkPlan(decBudget({ scheduled: sched2, dec: { elec: 2000 }, jan: { elec: 40000 } }), DEC, D29);
+  assert.ok(brief(dec.now) === 'Electric $80.00' && !dec.now[0].months && !dec.now[0].ahead && dec.now[0].billTotal === 10000 && dec.now[0].bills.length === 1);
+});
+
+test('next month: overspending carries into the bill\'s month as it is; card overspending that rolls at month end is left out', async () => {
+  const jan5 = [bill('e2', 'elec', 40000, '2027-01-05')];
+  // Cash: Electric is $80.00 overspent in December (debit), its $400.00 bill is due Jan 5, nothing assigned in January.
+  const cash = decBudget({ scheduled: jan5, txs: [{ id: 'o', account_id: 'chk', amount: -8000, date: '2026-12-20', category_id: 'elec', payee: 'Corner Shop' }] });
+  assert.ok(avail(cash, DEC, 'elec') === -8000 && avail(cash, JAN, 'elec') === -8000, 'monthView carries the negative Available into January');
+  let p = checkPlan(cash, DEC, D29), q = p.now[0].months[0];
+  assert.ok(brief(p.now) === 'Electric $480.00' && q.have === -8000 && q.credit === 0 && p.ahead === 48000);
+  let f = await fundDec(cash);
+  assert.ok(f.writes.join() === 'elec 2027-01 48000' && avail(f.after, JAN, 'elec') === 40000 && avail(f.after, DEC, 'elec') === -8000 && checkPlan(f.after, DEC, D29).state === 'ok');
+  // Overspent with a bill this month too: December's row asks for the overspending (as before), January's bill for itself.
+  const both = decBudget({ scheduled: [bill('e1', 'elec', 10000, '2026-12-30'), ...jan5], txs: [{ id: 'o', account_id: 'chk', amount: -8000, date: '2026-12-20', category_id: 'elec', payee: 'Corner Shop' }] });
+  p = checkPlan(both, DEC, D29);
+  assert.ok(brief(p.now) === 'Electric $580.00' && p.now[0].months.map(m => `${m.amount}/${m.have}`).join() === '18000/-8000,40000/0' && JSON.stringify(P.payBeyondParts(p.now[0])) === '{"bill":10000,"over":8000,"neg":0}');
+  f = await fundDec(both);
+  assert.ok(f.writes.join() === 'elec 2026-12 18000,elec 2027-01 40000' && checkPlan(f.after, DEC, D29).state === 'ok');
+  // On a card, with "roll card overspending" on: the $80.00 moves to Card payoff when December ends, so it is not
+  // there on Jan 5. The bill needs its $400.00, not $480.00.
+  const cardTx = [{ id: 'o', account_id: 'visa', amount: -8000, date: '2026-12-20', category_id: 'elec', payee: 'Corner Shop' }];
+  const rollPrefs = { roll_card_overspending: '1', rolled_through: '2026-11' };
+  const card = decBudget({ scheduled: jan5, txs: cardTx, prefs: rollPrefs });
+  assert.ok(avail(card, JAN, 'elec') === -8000 && F.planRoll(card, DEC, DEC, 'pay').plan[0].moves.map(m => `${m.id} ${m.amount}`).join() === 'elec 8000');
+  p = checkPlan(card, DEC, D29); q = p.now[0].months[0];
+  assert.ok(brief(p.now) === 'Electric $400.00' && q.have === 0 && q.credit === 8000, `${brief(p.now)} ${q.have} ${q.credit}`);
+  f = await fundDec(card);
+  assert.ok(f.writes.join() === 'elec 2027-01 40000' && checkPlan(f.after, DEC, D29).state === 'ok');
+  // The roll runs (as autoRoll will): on Jan 5 January holds exactly the bill.
+  const rolled = F.planRoll(f.after, DEC, DEC, 'pay').after;
+  assert.ok(avail(rolled, JAN, 'elec') === 40000 && !payFunding({ ...rolled, prefs: { ...rolled.prefs, rolled_through: DEC } }, JAN, '2027-01-05').now.some(x => x.id === 'elec'));
+  // The same card purchase with rolling off stays in the category: asked for, as cash is.
+  const noRoll = checkPlan(decBudget({ scheduled: jan5, txs: cardTx }), DEC, D29);
+  assert.ok(brief(noRoll.now) === 'Electric $480.00' && noRoll.now[0].months[0].credit === 0);
+  // With a December bill in the window the row asks for December's overspending itself, so nothing is left to roll.
+  const cardBoth = checkPlan(decBudget({ scheduled: [bill('e1', 'elec', 10000, '2026-12-30'), ...jan5], txs: cardTx, prefs: rollPrefs }), DEC, D29);
+  assert.ok(brief(cardBoth.now) === 'Electric $580.00' && cardBoth.now[0].months.every(m => m.credit === 0));
+  f = await fundDec(decBudget({ scheduled: [bill('e1', 'elec', 10000, '2026-12-30'), ...jan5], txs: cardTx, prefs: rollPrefs }));
+  assert.ok(F.planRoll(f.after, DEC, DEC, 'pay').plan.length === 0 && checkPlan(f.after, DEC, D29).state === 'ok');
+});
+
+test('next month: the Needs sum has a third term for money assigned in January; the "Not listed" note and "You\'re ahead" follow the same rule', () => {
+  // Switch on. Car loan: January has $150.00 of its $400.00. Groceries: $400.00 target, $200.00 assigned; December has
+  // one payday (Dec 25), so it asks for the whole month's other $200.00.
+  const d = decBudget({ split: true, dec: { groc: 20000 }, jan: { rent: 220000, car: 15000 } });
+  const p = checkPlan(d, DEC, D29);
+  assert.ok(p.n === 1 && brief(p.now) === 'Car loan $250.00 | Groceries $200.00', `${p.n} ${brief(p.now)}`);
+  // $450.00 + $0.00 later = the $200.00 below target this month + $250.00 for January's bill.
+  assert.ok(p.total === 45000 && p.laterTotal === 0 && p.monthNeed === 20000 && p.beyond === 25000 && p.ahead === 25000 && p.total + p.laterTotal === p.monthNeed + (p.beyond - p.ahead) + p.ahead);
+  assert.ok(P.payBeyondWhy(p.now) === "for bills that targets don't cover", 'not used on screen while only the January term is there (beyond - ahead is $0.00)');
+  // The note: a bill after the Jan 8 payday, due Jan 20, with January's money counted. Electric $90.00, January has $30.00.
+  const sched3 = [bill('s-rent', 'rent', 220000, '2027-01-01'), bill('s-car', 'car', 40000, '2027-01-05'), bill('e3', 'elec', 9000, '2027-01-20')];
+  let w = checkPlan(decBudget({ scheduled: sched3, jan: { rent: 220000, car: 40000, elec: 3000 } }), DEC, D29);
+  assert.ok(w.state === 'ok' && w.waits.length === 1 && w.waits[0].amount === 6000 && w.waits[0].over === 0 && w.waits[0].due === '2027-01-20');
+  assert.ok(P.payWaitsText(w) === 'Not listed: Electric needs $60.00 more by Wed, Jan 20. That is after the Fri, Jan 8 payday, so it can wait for that paycheck.', P.payWaitsText(w));
+  // January has the $90.00: no note (the previous release noted $90.00, from December's $0.00).
+  w = checkPlan(decBudget({ scheduled: sched3, jan: { rent: 220000, car: 40000, elec: 9000 } }), DEC, D29);
+  assert.ok(w.waits.length === 0);
+  if (oldP) assert.ok(oldP.payFunding(decBudget({ scheduled: sched3, jan: { rent: 220000, car: 40000, elec: 9000 } }), DEC, D29).waits.length === 1);
+  // "You're ahead" (payday still to come this month): a bill of next month that next month covers does not stop it; one it does not cover does.
+  const mk = jan => { const x = decBudget({ split: true, jan, scheduled: [bill('s-car', 'car', 40000, '2027-01-02')] }); x.prefs = { ...x.prefs, 'pay:schedule': JSON.stringify([{ id: 'p', name: '', freq: 'semimonthly', days: [15, 31], weekend: 'same' }]) }; return x; };
+  const t30 = '2026-12-30';   // paydays Dec 15 and Dec 31, then Jan 15: Car loan's Jan 2 bill is after the Dec 31 payday (a note), not in the window
+  assert.ok(payFunding(mk({ car: 40000 }), DEC, t30).payday.date === '2026-12-31' && payFunding(mk({ car: 40000 }), DEC, t30).waits.length === 0 && payAhead(mk({ car: 40000 }), DEC, t30) !== null);
+  assert.ok(payFunding(mk({ car: 15000 }), DEC, t30).waits[0].amount === 25000 && payAhead(mk({ car: 15000 }), DEC, t30) === null);
+  if (oldP) assert.ok(oldP.payAhead(mk({ car: 40000 }), DEC, t30) === null, 'the previous release: not ahead, for a bill January pays');
+});
+
+test('next month: viewing January on Dec 29 still says nothing about paychecks; December\'s share 2 of 2 still asks for December\'s targets', () => {
+  const d = decBudget({ split: true, dec: { groc: 10000 }, jan: { rent: 220000, car: 70000 } });
+  d.prefs = { ...d.prefs, 'pay:schedule': JSON.stringify([{ id: 'p', name: '', freq: 'biweekly', start: '2026-12-11', weekend: 'before' }]) };   // Dec 11, Dec 25, Jan 8
+  assert.ok(payFunding(d, JAN, D29).state === 'hidden' && payFunding(d, JAN, D29).now.length === 0);
+  const p = checkPlan(d, DEC, D29), g = p.now.find(x => x.id === 'groc');
+  assert.ok(p.n === 2 && p.k === 2 && g.kind === 'share' && g.no === 2 && g.of === 2 && g.amount === 30000 && p.now.length === 1);
+});
+
+/** Scheduled occurrences from `t` through `end` dated after `month` (in a budget category): does the window leave the month? */
+const leavesMonth = (d, m, t, end) => { const last = B.addMonths(m, 1) + '-01'; return d.scheduled.some(s => { if (!(s.amount < 0) || !s.category_id) return false; let cur = s.next_date < t ? t : s.next_date, raw = s.next_date, i = 0; while (raw <= end && i++ < 400) { if ((raw < t ? t : raw) >= last) return true; const nx = F.advance(raw, s.frequency); if (!(nx > raw)) break; raw = nx; } return false; }); };
+
+test('600 generated budgets: while no bill of the window is dated after the month, every list equals the previous release\'s', { skip: !oldP && 'set PF_OLD to a copy of release 1.75.14\'s src/ to compare' }, tt => {
+  let same = 0, sameAll = 0, crossed = 0, differ = 0;
+  const strip = p => JSON.stringify({ ...p, ahead: undefined, aheadBy: undefined, reach: undefined });
+  for (let seed = 1; seed <= 600; seed++) {
+    const { d, t, m } = generated(seed), tag = `seed ${seed}: `;
+    // Half of them budget ahead: next month's Assigned for some categories.
+    if (seed % 2) d.months = [...d.months, ...d.categories.filter((c, i) => (seed + i) % 3 === 0).map(c => ({ category_id: c.id, month: B.addMonths(m, 1), assigned: ((seed * 37 + c.sort * 1300) % 900) * 100 }))];
+    const p = payFunding(d, m, t), o = oldP.payFunding(d, m, t);
+    if (!p.payday) { assert.ok(strip(p) === JSON.stringify(o), tag + 'no payday: as before'); continue; }
+    const far = (p.payday2 || p.payday).date;
+    if (!leavesMonth(d, m, t, p.payday.date)) {
+      // Rows, totals, the tile: the same object, key for key.
+      assert.ok(p.reach.length === 0 && p.ahead === 0 && JSON.stringify(p.now) === JSON.stringify(o.now) && p.total === o.total && p.beyond === o.beyond && p.state === o.state && JSON.stringify(p.byId) === JSON.stringify(o.byId), tag + 'the window stays in the month: rows as before');
+      same++;
+      if (!leavesMonth(d, m, t, far)) { assert.ok(strip(p) === JSON.stringify(o), tag + 'no bill through the payday after next leaves the month: everything as before'); sameAll++; }
+    } else {
+      crossed++;
+      if (JSON.stringify(p.now) !== JSON.stringify(o.now)) differ++;
+      // Share, whole-month and goal rows never depend on it.
+      assert.ok(JSON.stringify(p.now.filter(x => x.kind !== 'bill')) === JSON.stringify(o.now.filter(x => x.kind !== 'bill')), tag + 'target rows as before');
+      checkPlan(d, m, t, tag);
+    }
+  }
+  tt.diagnostic(`${same} with the window in the month (${sameAll} through the payday after next), ${crossed} crossing, ${differ} of them differ`);
+  assert.ok(same >= 150 && sameAll >= 80 && crossed >= 80 && differ >= 20, `coverage: ${same} with the window in the month (${sameAll} through the payday after next), ${crossed} crossing, ${differ} of them differ`);
+});
+
+test('a grid of budgets that are budgeted ahead: Fund all leaves nothing to fund, every cent lands in its bill\'s month, and at the next payday those bills are still paid for', async tt => {
+  let n = 0, aheadRuns = 0, mixed = 0, paydayChecks = 0, janRows = 0;
+  for (let seed = 1; seed <= 500; seed++) {
+    const g = generated(seed), { t, m } = g, tag = `seed ${seed}: `;
+    const r = rng(seed * 7919), next = B.addMonths(m, 1);
+    // Plenty of money, and next month partly budgeted (never below $0.00, so a later month never holds less than this one).
+    const d = { ...g.d, txs: [...g.d.txs, { id: 'rich', account_id: 'chk', amount: 90000000, date: m + '-01', category_id: null, payee: 'Paycheck' }],
+      months: [...g.d.months.filter(b => b.category_id !== B.BORROW), ...g.d.categories.filter(() => r() < 0.6).map(c => ({ category_id: c.id, month: next, assigned: Math.floor(r() * 900) * 100 + (r() < 0.3 ? 37 : 0) }))] };
+    const p = checkPlan(d, m, t, tag);
+    if (p.state !== 'short' && p.state !== 'ok') continue;
+    n++;
+    const rta = monthView(d, m).ready_to_assign;
+    assert.ok(rta >= p.total, tag + 'enough Ready to assign');
+    globalThis.__assigns = [];
+    const plan = p.total > 0 ? await fundPayday(d, m, p.now) : payFundPlan([], rta, m);
+    const writes = globalThis.__assigns.slice(), after = applied(d, writes);
+    // What was written is what was shown, month by month.
+    const rose = writes.reduce((a, [c, mm, v]) => a + v - asgIn(d, mm, c), 0);
+    const roseLater = writes.filter(w => w[1] !== m).reduce((a, [c, mm, v]) => a + v - asgIn(d, mm, c), 0);
+    assert.ok(rose === p.total && plan.give === p.total && roseLater === p.ahead && plan.ahead === p.ahead, `${tag}assigned ${rose} of ${p.total}, ${roseLater} of ${p.ahead} in later months`);
+    for (const [c, mm, v] of writes) { const x = p.now.find(y => y.id === c); assert.ok(mm === m ? v - asgIn(d, mm, c) === x.amount - (x.ahead || 0) : x.months.find(q => q.month === mm).amount === v - asgIn(d, mm, c), tag + x.name + ': each part in its month'); }
+    for (const [mm, c] of Object.entries(p.aheadBy)) assert.ok(writes.filter(w => w[1] === mm).reduce((a, [id, , v]) => a + v - asgIn(d, mm, id), 0) === c, tag + mm + ' gets what the list said');
+    assert.ok(monthView(after, m).ready_to_assign === rta - p.total, tag + 'Ready to assign falls by the total, whichever month the money went into');
+    if (p.ahead > 0) { aheadRuns++; janRows += p.now.filter(x => x.ahead > 0).length; if (p.now.some(x => x.ahead > 0 && x.ahead < x.amount)) mixed++; }
+    const q = checkPlan(after, m, t, tag + 'after Fund all: ');
+    assert.ok(q.state === 'ok' && q.total === 0 && q.now.length === 0, tag + 'nothing left to fund: ' + brief(q.now));
+    assert.ok(JSON.stringify(q.waits) === JSON.stringify(payFunding(after, m, t).waits));
+    // Today is the next payday, the same books: a bill category asks for exactly what the "Not listed" note said
+    // it would, so nothing that was in today's window is short again. (On the page of the month that payday is in.)
+    const t2 = p.payday.date, m2 = t2.slice(0, 7), at = payFunding(after, m2, t2);
+    for (const c of d.categories) {
+      const then = at.now.find(x => x.id === c.id && x.kind === 'bill')?.amount || 0, said = q.waits.find(w => w.id === c.id)?.amount || 0;
+      if (at.window[c.id] || said) { paydayChecks++; assert.ok(then === said, `${tag}${c.name}: on ${t2} it asks for ${then}; the note said ${said}`); }
+    }
+  }
+  tt.diagnostic(`${n} budgets, ${aheadRuns} with money for a later month (${janRows} rows, ${mixed} budgets with a row in two months), ${paydayChecks} categories checked at the next payday`);
+  assert.ok(n >= 400 && aheadRuns >= 60 && mixed >= 5 && paydayChecks >= 300, `coverage: ${n} budgets, ${aheadRuns} with money for a later month (${janRows} rows, ${mixed} budgets with a row in two months), ${paydayChecks} categories checked at the next payday`);
+});
+
+test('next month: more rows than a toast names: where the money went is said once for all of it', () => {
+  const names = ['Rent', 'Car loan', 'Electric', 'Internet', 'Phone', 'Water', 'Gym', 'Car insurance'];
+  const cats = [...names.map((n, i) => ['k' + i, n, 'Bills', 0]), ['pay', 'Card payoff', 'Cards', 0]];
+  const d = decBudget({ cats, scheduled: names.map((n, i) => bill('s' + i, 'k' + i, 1000 * (i + 1), i < 2 ? '2026-12-30' : '2027-01-0' + i)) });
+  d.months = []; d.txs = d.txs.filter(x => x.id === 'in');
+  const p = checkPlan(d, DEC, D29), plan = payFundPlan(p.now, monthView(d, DEC).ready_to_assign, DEC);
+  assert.ok(p.now.length === 8 && p.total === 36000 && p.ahead === 33000 && plan.ahead === 33000);
+  assert.ok(payFundToast(plan) === 'Funded $360.00 before payday: Car loan $20.00, Rent $10.00, Electric $30.00 in January, Internet $40.00 in January, Phone $50.00 in January, Water $60.00 in January, 2 more ($150.00); $330.00 of the $360.00 in January', payFundToast(plan));
+});
+
+test('a closed month: money for January\'s bill is not written either, and the plan says which month is closed', async () => {
+  const d = decBudget({ jan: { rent: 220000, car: 15000 }, prefs: { closed_through: DEC } });
+  const f = await fundDec(d);
+  assert.ok(f.writes.length === 0 && f.plan.give === 0 && f.plan.closed === B.monthLabel(DEC) && payFundToast(f.plan) === `Nothing funded: ${B.monthLabel(DEC)} is closed`);
+});
+
+// ---- QA round on the next-month rule: words around it, and the holes a mutation run found ---------------------
+const cardSpend = (amount, date, id = 'o') => ({ id, account_id: 'visa', amount: -amount, date, category_id: 'elec', payee: 'Corner Shop' });
+const cashSpend = (amount, date, id = 'o') => ({ id, account_id: 'chk', amount: -amount, date, category_id: 'elec', payee: 'Corner Shop' });
+const ROLL = { roll_card_overspending: '1', rolled_through: '2026-11' };
+const RENTCAR = [bill('s-rent', 'rent', 220000, '2027-01-01'), bill('s-car', 'car', 40000, '2027-01-05')], RENTCARJAN = { rent: 220000, car: 40000 };
+
+test('hole #10: card overspending dated in the bill\'s own month is not counted as rolled out before the bill', () => {
+  const jan5 = [bill('e2', 'elec', 40000, '2027-01-05')];
+  // Rolling on. A card purchase dated Jan 2 (already entered) overspends January: January's roll runs when January ends, after the Jan 5 bill.
+  const own = decBudget({ scheduled: jan5, txs: [cardSpend(8000, '2027-01-02')], prefs: ROLL });
+  assert.ok(F.planRoll(own, DEC, JAN, 'pay').plan.map(x => `${x.month} ${x.moves.map(m => m.amount)}`).join() === '2027-01 8000', 'the engine would roll it at the end of January');
+  let p = checkPlan(own, DEC, D29), q = p.now[0].months[0];
+  assert.ok(brief(p.now) === 'Electric $480.00' && q.have === -8000 && q.credit === 0, `${brief(p.now)} have ${q.have} credit ${q.credit}`);
+  // December's $80.00 rolls before the bill, January's $30.00 does not.
+  const both = decBudget({ scheduled: jan5, txs: [cardSpend(8000, '2026-12-20'), cardSpend(3000, '2027-01-02', 'o2')], prefs: ROLL });
+  p = checkPlan(both, DEC, D29); q = p.now[0].months[0];
+  assert.ok(brief(p.now) === 'Electric $430.00' && q.have === -3000 && q.credit === 8000, `${brief(p.now)} have ${q.have} credit ${q.credit}`);
+  // The same for a bill that waits for the next paycheck (the note's amount).
+  const waits = checkPlan(decBudget({ scheduled: [...RENTCAR, bill('e3', 'elec', 40000, '2027-01-20')], jan: RENTCARJAN, txs: [cardSpend(8000, '2026-12-20'), cardSpend(3000, '2027-01-02', 'o2')], prefs: ROLL }), DEC, D29);
+  assert.ok(waits.waits[0].amount === 43000 && waits.waits[0].over === 3000 && waits.waits[0].why.credit === 8000 && waits.waits[0].why.have === -3000);
+});
+
+test('hole #21: "after funding these" is the page\'s Ready to assign once each part is assigned in its own month, borrows included', async tt => {
+  let n = 0, aheadN = 0, borrowed = 0, off = 0;
+  for (let seed = 1; seed <= 400; seed++) {
+    const g = generated(seed), { t, m } = g, r = rng(seed * 104729), next = B.addMonths(m, 1);
+    // Next month partly budgeted, and (every third) money borrowed from the two months after this one.
+    const d = { ...g.d, months: [...g.d.months, ...g.d.categories.filter(() => r() < 0.5).map(c => ({ category_id: c.id, month: next, assigned: Math.floor(r() * 600) * 100 })),
+      ...(seed % 3 === 0 && !g.far ? [{ category_id: B.BORROW, month: next, assigned: -20000 }, { category_id: B.BORROW, month: B.addMonths(m, 2), assigned: -30000 }] : [])] };
+    const p = payFunding(d, m, t);
+    if (p.state !== 'short') continue;
+    const rta = monthView(d, m).ready_to_assign, plan = payFundPlan(p.now, rta, m);
+    if (!(plan.give > 0)) continue;
+    n++;
+    globalThis.__assigns = [];
+    await fundPayday(d, m, p.now);
+    const writes = globalThis.__assigns.slice(), after = applied(d, writes);
+    // Each write is in the month the plan names for it, and the figure shown before is the figure the page has after.
+    const want = plan.parts.flatMap(q => (q.by || [{ month: m, give: q.give }]).filter(b => b.give > 0).map(b => `${q.id} ${b.month || m} ${asgIn(d, b.month || m, q.id) + b.give}`));
+    assert.ok(writes.map(w => w.join(' ')).join() === want.join(), `seed ${seed}: writes ${writes.map(w => w.join(' ')).join()} / plan ${want.join()}`);
+    assert.ok(payFundAfter(d, m, plan) === monthView(after, m).ready_to_assign, `seed ${seed}: shown ${payFundAfter(d, m, plan)}, the page then has ${monthView(after, m).ready_to_assign}`);
+    if (plan.ahead > 0) { aheadN++; if (d.months.some(b => b.category_id === B.BORROW)) borrowed++; if (monthView(after, m).ready_to_assign !== rta - plan.give) off++; }
+  }
+  tt.diagnostic(`${n} plans, ${aheadN} with money for a later month, ${borrowed} of them with borrowed money, ${off} where Ready to assign does not fall cent for cent`);
+  assert.ok(n >= 150 && aheadN >= 25 && borrowed >= 5, `coverage: ${n} plans, ${aheadN} ahead, ${borrowed} with borrows`);
+});
+
+// ---- The "Not listed" note says what an amount beyond the bills is (QA D3) ------------------------------------
+const noteOf = o => { const p = checkPlan(decBudget({ scheduled: [...RENTCAR, ...(o.scheduled || [bill('e3', 'elec', o.bill ?? 5702, '2027-01-20')])], ...o, jan: { ...RENTCARJAN, ...(o.jan || {}) } }), DEC, o.t || D29); return { p, w: p.waits[0], text: P.payWaitsText(p) }; };
+const TAIL = ' That is after the Fri, Jan 8 payday, so it can wait for that paycheck.';
+test('D3: an amount beyond the waiting bill is named as the overspending this page shows only when it is that', () => {
+  // Nothing overspent in December, January's Assigned is -$236.75: the page shows no overspending, and none is named.
+  let x = noteOf({ bill: 71800, jan: { elec: -23675 } });
+  assert.ok(avail(decBudget({ jan: { elec: -23675 } }), DEC, 'elec') === 0 && x.w.amount === 95475 && x.w.over === 23675);
+  assert.ok(x.text === 'Not listed: Electric needs $954.75 more by Wed, Jan 20: its $718.00 bill and the $236.75 its Available in January is below $0.00.' + TAIL, x.text);
+  // $94.11 overspent in December (cash), January has the bill's $57.02 assigned: January's Available is -$37.09.
+  x = noteOf({ txs: [cashSpend(9411, '2026-12-20')], jan: { elec: 5702 } });
+  assert.ok(x.w.amount === 9411 && x.w.over === 3709 && x.w.why.now === 9411);
+  assert.ok(x.text === 'Not listed: Electric needs $94.11 more by Wed, Jan 20: its $57.02 bill and the $37.09 its Available in January is below $0.00, which counts the $94.11 it is overspent now.' + TAIL, x.text);
+  // January has $100.00 assigned: Available $5.89 there. Less than the bill is asked for, and the overspending is in it.
+  x = noteOf({ txs: [cashSpend(9411, '2026-12-20')], jan: { elec: 10000 } });
+  assert.ok(x.w.amount === 5113 && x.w.over === 0);
+  assert.ok(x.text === 'Not listed: Electric needs $51.13 more by Wed, Jan 20: its $57.02 bill, less its Available in January, $5.89, which counts the $94.11 it is overspent now.' + TAIL, x.text);
+  // Nothing in January: its Available there is December's, so the overspending is the one on this page (as in 1.75.14).
+  x = noteOf({ txs: [cashSpend(9411, '2026-12-20')] });
+  assert.ok(!x.w.why && x.text === 'Not listed: Electric needs $151.13 more by Wed, Jan 20: its $57.02 bill and the $94.11 it is overspent.' + TAIL, x.text);
+  // Not overspent, partly budgeted: the plain note.
+  x = noteOf({ jan: { elec: 2000 } });
+  assert.ok(!x.w.why && x.text === 'Not listed: Electric needs $37.02 more by Wed, Jan 20.' + TAIL, x.text);
+  // On a card with rolling on: the $80.00 leaves the category when December ends. January's Assigned is -$30.00, or $50.00.
+  x = noteOf({ bill: 40000, txs: [cardSpend(8000, '2026-12-20')], prefs: ROLL, jan: { elec: -3000 } });
+  assert.ok(x.text === 'Not listed: Electric needs $430.00 more by Wed, Jan 20: its $400.00 bill and the $30.00 its Available in January is below $0.00 once $80.00 of card overspending has moved to Card payoff.' + TAIL, x.text);
+  x = noteOf({ bill: 40000, txs: [cardSpend(8000, '2026-12-20')], prefs: ROLL, jan: { elec: 5000 } });
+  assert.ok(x.text === 'Not listed: Electric needs $350.00 more by Wed, Jan 20: its $400.00 bill, less its Available in January, $50.00 once $80.00 of card overspending has moved to Card payoff.' + TAIL, x.text);
+  // A bill in the window too (Dec 30, listed now): what January is short before the waiting bill, once December's is funded and paid.
+  x = noteOf({ scheduled: [bill('e1', 'elec', 10000, '2026-12-30'), bill('e3', 'elec', 10000, '2027-01-20')], dec: { elec: 2000 }, jan: { elec: -5000 } });
+  assert.ok(brief(x.p.now) === 'Electric $80.00' && x.w.amount === 15000 && x.w.over === 5000 && x.w.why.kind === 'short');
+  assert.ok(x.text === 'Not listed: Electric needs $150.00 more by Wed, Jan 20: its $100.00 bill and $50.00 more that the category is short before that bill.' + TAIL, x.text);
+  // Two notes: the same words in brackets.
+  x = noteOf({ scheduled: [bill('e3', 'elec', 5702, '2027-01-20'), bill('g3', 'groc', 3000, '2027-01-21')], txs: [cashSpend(9411, '2026-12-20')], jan: { elec: 5702, groc: -45000 } });   // Groceries: December holds $400.00, January's Assigned is -$450.00
+  assert.ok(x.text === 'Not listed, because they are due after the Fri, Jan 8 payday and can wait for that paycheck: Electric $94.11 by Wed, Jan 20 (its $57.02 bill and the $37.09 its Available in January is below $0.00, which counts the $94.11 it is overspent now) · Groceries $80.00 by Thu, Jan 21 (its $30.00 bill and the $50.00 its Available in January is below $0.00).', x.text);
+  // Waiting bills in two months (today Dec 20: payday Dec 25, then Jan 8), the category $50.00 overspent, January has the rest.
+  const two = decBudget({ scheduled: [...RENTCAR, bill('e1', 'elec', 10000, '2026-12-28'), bill('e2', 'elec', 10000, '2027-01-07')], jan: { ...RENTCARJAN, elec: 20000 }, txs: [cashSpend(5000, '2026-12-10')] });
+  const p2 = checkPlan(two, DEC, '2026-12-20');
+  assert.ok(p2.payday.date === '2026-12-25' && p2.waits[0].amount === 15000 && p2.waits[0].over === 0 && p2.waits[0].why.kind === 'counted');
+  assert.ok(P.payWaitsText(p2) === 'Not listed: Electric needs $150.00 more by Mon, Dec 28, counting the $50.00 it is overspent now. That is after the Fri, Dec 25 payday, so it can wait for that paycheck.', P.payWaitsText(p2));
+});
+
+test('N2: waiting bills in two months, the later one covered by its own month: the note names only the bill that is short and the overspending the page shows', () => {
+  // Today Dec 20 (payday Dec 25, then Jan 8). Phone is $253.58 overspent; $61.50 bills on Dec 28 and Jan 7; January has its bill's $61.50.
+  const cats = AHEADCATS.map(c => (c[0] === 'elec' ? ['elec', 'Phone', 'Bills', 0] : c));
+  const mk = jan => decBudget({ cats, scheduled: [...RENTCAR, bill('e1', 'elec', 6150, '2026-12-28'), bill('e2', 'elec', 6150, '2027-01-07')], jan: { ...RENTCARJAN, elec: jan }, txs: [cashSpend(25358, '2026-12-10')] });
+  const TAIL25 = ' That is after the Fri, Dec 25 payday, so it can wait for that paycheck.';
+  let d = mk(6150), p = checkPlan(d, DEC, '2026-12-20'), w = p.waits[0];
+  assert.ok(avail(d, DEC, 'elec') === -25358 && avail(d, JAN, 'elec') === -25358 + 6150 && p.waits.length === 1);
+  assert.ok(w.amount === 31508 && w.bills === 6150 && w.over === 25358 && w.count === 1 && w.due === '2026-12-28' && w.last === '2026-12-28' && !w.why, JSON.stringify(w));
+  assert.ok(P.payWaitsText(p) === 'Not listed: Phone needs $315.08 more by Mon, Dec 28: its $61.50 bill and the $253.58 it is overspent.' + TAIL25, P.payWaitsText(p));
+  // In a list of several: the same figure.
+  assert.ok(P.payWaitsText({ ...p, waits: [w, { ...w, name: 'Zzz' }] }).includes('Phone $315.08 by Mon, Dec 28 (with the $253.58 it is overspent)'));
+  // Carried out: with $315.08 assigned in December and the Dec 28 bill paid, January's bill is covered by January's money.
+  const paid = { ...d, months: [...d.months.filter(b => !(b.category_id === 'elec' && b.month === DEC)), { category_id: 'elec', month: DEC, assigned: 31508 }], txs: [...d.txs, cashSpend(6150, '2026-12-28', 'paid')] };
+  assert.ok(avail(paid, DEC, 'elec') === 0 && avail(paid, JAN, 'elec') === 6150);
+  // January has only $20.00 of its bill: both bills are short, the second by $41.50, so no two parts make the
+  // amount ($61.50 + $41.50 + $253.58). The note states no split, only that the overspending is counted.
+  d = mk(2000); p = checkPlan(d, DEC, '2026-12-20'); w = p.waits[0];
+  assert.ok(w.amount === 35658 && w.bills + w.over === w.amount && w.count === 2 && w.why.kind === 'counted', JSON.stringify(w));
+  assert.ok(P.payWaitsText(p) === 'Not listed: Phone needs $356.58 more for 2 bills from Mon, Dec 28 to Thu, Jan 7, counting the $253.58 it is overspent now.' + TAIL25, P.payWaitsText(p));
+  // January has nothing: every bill is short in full, and the note is as before.
+  d = mk(0); p = checkPlan(d, DEC, '2026-12-20');
+  assert.ok(P.payWaitsText(p) === 'Not listed: Phone needs $376.58 more for 2 bills from Mon, Dec 28 to Thu, Jan 7: $123.00 for its bills and the $253.58 it is overspent.' + TAIL25, P.payWaitsText(p));
+});
+
+/** The scheduled bills of a category dated after `from` through `to` (an overdue one counts as today, never here). */
+const billsBetween = (d, id, from, to) => { let total = 0, n = 0; for (const s of d.scheduled) { if (s.category_id !== id || !(s.amount < 0) || s.transfer_to && !s.category_id) continue; let cur = s.next_date, i = 0; while (cur <= to && i++ < 400) { if (cur > from) { total += -s.amount; n++; } const nx = F.advance(cur, s.frequency); if (!(nx > cur)) break; cur = nx; } } return { total, n }; };
+test('D3 over generated budgets: every note beyond its bills says why; "it is overspent" is only ever this page\'s overspending', tt => {
+  const C = { notes: 0, page: 0, month: 0, short: 0, counted: 0, plain: 0, credit: 0 };
+  for (let seed = 1; seed <= 1500; seed++) {
+    const g = generated(seed), { t, m } = g, r = rng(seed * 31337), next = B.addMonths(m, 1);
+    const d = { ...g.d, prefs: { ...g.d.prefs, ...(seed % 4 === 0 ? { roll_card_overspending: '1', rolled_through: B.addMonths(m, -1) } : {}) },
+      months: [...g.d.months, ...g.d.categories.filter(() => r() < 0.6).map(c => ({ category_id: c.id, month: next, assigned: r() < 0.25 ? -Math.floor(r() * 300) * 100 - 25 : Math.floor(r() * 700) * 100 + (r() < 0.3 ? 37 : 0) }))] };
+    const p = payFunding(d, m, t);
+    for (const w of p.waits) {
+      C.notes++;
+      const tag = `seed ${seed} ${w.name}: `, text = P.payWaitsText({ ...p, waits: [w] }), a0 = avail(d, m, w.id), win = p.window[w.id] || [];
+      const aft = billsBetween(d, w.id, p.payday.date, p.payday2.date), y = w.why;
+      assert.ok(w.bills + w.over === w.amount && w.bills > 0 && w.over >= 0, tag + 'parts');
+      const names = / it is overspent\./.test(text), says = names || /its Available in |more that the category is short|counting the /.test(text);
+      // "the $X it is overspent" (no "now"): X is exactly what this page shows.
+      if (names) { C.page++; assert.ok(!y && a0 < 0 && w.over === -a0 && text.includes(`and the ${$(-a0)} it is overspent.`), tag + text); }
+      // More than the bills, or an overspent category with nothing listed now: the note says why.
+      if (w.amount > aft.total || (a0 < 0 && !win.length)) assert.ok(says, tag + 'no reason given: ' + text);
+      if (!says) { C.plain++; assert.ok(w.over === 0 && w.amount <= aft.total, tag + text); }
+      if (!y) continue;
+      assert.ok(y.n === aft.n, tag + 'the waiting bills are counted');
+      if (y.kind === 'month') {
+        C.month++; if (y.credit > 0) C.credit++;
+        // Every figure of the sentence, from the engine: that month's Available (what a roll moves out before then added), the bills, the sum.
+        assert.ok(!win.length && y.month > m && y.have === avail(d, y.month, w.id) + y.credit && y.billTotal === aft.total && y.now === Math.max(0, -a0), tag + 'figures');
+        assert.ok(w.amount === y.billTotal - y.have && w.over === Math.max(0, -y.have), tag + 'adds up');
+        if (y.credit > 0) assert.ok(d.prefs.roll_card_overspending === '1' && text.includes(`once ${$(y.credit)} of card overspending has moved to Card payoff`), tag + text);
+        else if (y.now > 0) {
+          // "which counts the $X it is overspent now": that month's Available is this month's plus what is assigned and spent in between.
+          const between = d.months.filter(b => b.category_id === w.id && b.month > m && b.month <= y.month).reduce((s, b) => s + b.assigned, 0) + d.txs.filter(x => x.category_id === w.id && x.date.slice(0, 7) > m && x.date.slice(0, 7) <= y.month).reduce((s, x) => s + x.amount, 0);
+          assert.ok(y.have === a0 + between && text.includes(`, which counts the ${$(y.now)} it is overspent now`), tag + text);
+        }
+        assert.ok(text.includes(y.have < 0 ? `and the ${$(-y.have)} its Available in ${B.monthLabel(y.month).split(' ')[0]} is below $0.00` : `, less its Available in ${B.monthLabel(y.month).split(' ')[0]}, ${$(y.have)}`), tag + text);
+      } else if (y.kind === 'short') { C.short++; assert.ok(w.over > 0 && w.bills === aft.total && text.includes(`and ${$(w.over)} more that the category is short before`), tag + text); }
+      else { C.counted++; assert.ok(w.over === 0 && a0 < 0 && !win.length && text.includes(`counting the ${$(-a0)} it is overspent now`), tag + text); }
+    }
+  }
+  tt.diagnostic(JSON.stringify(C));
+  assert.ok(C.notes >= 300 && C.page >= 20 && C.month >= 40 && C.short >= 3 && C.plain >= 100 && C.credit >= 1, 'coverage: ' + JSON.stringify(C));
+});
+
+// ---- A monthly target and a next-month bill in one category (QA D5) -------------------------------------------
+test('D5: a waiting target that would cover the category\'s next-month bill says so only when it would', async tt => {
+  // Car loan: target $400.00, December Assigned $0.00 (nothing spent), January Assigned $150.00, bill $400.00 Jan 5.
+  const mk = (jan, dec = 0, sched = [bill('s-rent', 'rent', 220000, '2027-01-01'), bill('s-car', 'car', 40000, '2027-01-05')]) => { const d = decBudget({ split: true, jan: { rent: 220000, car: jan }, dec: { car: dec }, scheduled: sched }); d.txs = d.txs.filter(x => x.id !== 'c'); return d; };
+  let d = mk(15000), p = checkPlan(d, DEC, D29);
+  const lat = () => p.later.find(x => x.id === 'car'), now = () => p.now.find(x => x.id === 'car');
+  assert.ok(now().amount === 25000 && now().ahead === 25000 && lat().amount === 40000 && lat().covers === true && p.total + p.laterTotal === 65000);
+  // Assigning December's $400.00 alone: the row for January's bill is gone.
+  assert.ok(!payFunding(setAssigned(d, 'car', 40000, DEC), DEC, D29).now.some(x => x.id === 'car'));
+  // December already has $300.00 of the target and January is $150.00 overspent by a negative Assigned: the other $100.00 would not cover the $250.00.
+  d = mk(-15000, 30000); p = checkPlan(d, DEC, D29);
+  assert.ok(now().amount === 25000 && lat().amount === 10000 && !('covers' in lat()));
+  assert.ok(payFunding(setAssigned(d, 'car', 40000, DEC), DEC, D29).now.find(x => x.id === 'car').amount === 15000);
+  // Generated budgets: `covers` is exactly "this amount assigned in this month alone, and the category's row above is gone".
+  let yes = 0, no = 0, rolled = 0;
+  for (let seed = 1; seed <= 2500; seed++) {
+    const g = generated(seed), { t, m } = g, r = rng(seed * 2741), next = B.addMonths(m, 1);
+    const g2 = { ...g.d, prefs: { ...g.d.prefs, 'pay:split': '1', ...(seed % 3 === 0 ? { roll_card_overspending: '1', rolled_through: B.addMonths(m, -1) } : {}) },
+      txs: [...g.d.txs, { id: 'rich', account_id: 'chk', amount: 90000000, date: m + '-01', category_id: null, payee: 'Paycheck' }],
+      months: [...g.d.months, ...g.d.categories.filter(() => r() < 0.6).map(c => ({ category_id: c.id, month: next, assigned: r() < 0.15 ? -Math.floor(r() * 200) * 100 : Math.floor(r() * 700) * 100 }))] };
+    const q = payFunding(g2, m, t);
+    for (const x of q.later) {
+      const row = q.now.find(y => y.id === x.id && y.ahead > 0);
+      if (!row) { assert.ok(!x.covers, `seed ${seed} ${x.name}: covers without a row for a later month`); continue; }
+      const after = payFunding(setAssigned(g2, x.id, asgIn(g2, m, x.id) + x.amount, m), m, t), still = after.now.find(y => y.id === x.id && y.kind === 'bill');
+      if (x.covers) { yes++; if (g2.prefs.roll_card_overspending) rolled++; assert.ok(!still, `seed ${seed} ${x.name}: said to cover, and ${$(still?.amount)} is still asked`); }
+      else { no++; if (!row.months.some(k => k.credit > 0)) assert.ok(still, `seed ${seed} ${x.name}: not said to cover, and the row is gone`); }
+    }
+  }
+  tt.diagnostic(`${yes} waiting targets that would cover their later bills (${rolled} with rolling on), ${no} that would not`);
+  assert.ok(yes >= 15 && no >= 15 && rolled >= 2, `coverage: ${yes} cover, ${no} do not, ${rolled} with rolling on`);
 });

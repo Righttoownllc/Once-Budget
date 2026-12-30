@@ -31,7 +31,9 @@ class Node {
   removeAttribute(k) { delete this.attributes[k]; }
   addEventListener(t, f) { this.listeners[t] = f; }
   removeEventListener(t) { delete this.listeners[t]; }
-  focus() { doc.activeElement = this; }
+  // As a browser does it: focusing scrolls every scrolling ancestor until the element shows (here: to "the
+  // end", 500), unless preventScroll is given, which an old WebView ignores (doc.oldWebView).
+  focus(o) { doc.activeElement = this; this.focusOpts = o; if (!o?.preventScroll || doc.oldWebView) for (let n = this.parentNode; n; n = n.parentNode) n.scrollTop = 500; }
   get textContent() { return this.data ?? this.childNodes.map(c => c.textContent).join(''); }
 }
 const doc = {
@@ -67,5 +69,25 @@ test('a second dialog straight after the first (same card, new question) moves t
   assert.equal(doc.activeElement, button('Cancel'));
   await show({ message: 'Saved.', cancel: null, ok: 'OK', safe: true });   // tell(): only OK to focus
   assert.equal(doc.activeElement, button('OK'));
+  await show(null);
+});
+
+test('N1: a dialog opens scrolled to its top: focusing the default button does not scroll the card to its end', async () => {
+  const card = () => find(root, n => n.attributes.class === 'dialog');
+  const long = { title: 'Fill this check', message: 'Assign $1,180.00 to 8 categories for this paycheck?\n\n' + ['Rent', 'Electric', 'Internet', 'Phone', 'Groceries'].map(n => `• ${n}: +$10.00`).join('\n'), cancel: 'Cancel', ok: 'Fill', alt: 'Whole month instead · $2,000.00', note: 'Can wait for a later paycheck: $500.00 (Fuel).' };
+  for (const oldWebView of [false, true]) {
+    doc.oldWebView = oldWebView;
+    await show(null);
+    doc.activeElement = null;
+    await show(long);
+    assert.ok(doc.activeElement === button('Fill'), 'the confirm button still has the focus');
+    assert.ok(button('Fill').focusOpts?.preventScroll === true, 'focused without scrolling');
+    assert.ok(card().scrollTop === 0, `the card is at its top (old WebView: ${oldWebView}), scrollTop ${card().scrollTop}`);
+    // The same card asked again (a second question straight after): at its top again.
+    card().scrollTop = 300;
+    await show({ ...long, message: 'Again?', safe: true });
+    assert.ok(doc.activeElement === button('Cancel') && card().scrollTop === 0, 'second question: Cancel focused, card at its top');
+  }
+  doc.oldWebView = false;
   await show(null);
 });

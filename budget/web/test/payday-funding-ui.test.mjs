@@ -242,14 +242,15 @@ test('switch on: Needs is cut per paycheck ($272.00 + $800.00 = $1,072.00); badg
   const cards = byCls('needs');
   assert.ok(cards.length === 2);
   const head = c => text(c.childNodes[0]);
-  assert.ok(head(cards[0]) === 'From this paycheck · paid Fri, Jan 1 $272.00 needed' && head(cards[1]) === 'From the next paycheck · Fri, Jan 15$800.00', head(cards[0]) + ' / ' + head(cards[1]));
+  assert.ok(head(cards[0]) === 'From this paycheck · paid Fri, Jan 1 $272.00 needed' && head(cards[1]) === 'From later paychecks · next Fri, Jan 15$800.00', head(cards[0]) + ' / ' + head(cards[1]));
   const rows = c => all(c).filter(n => hasCls(n, 'needrow')).map(text).map(noIcons);
   assert.ok(rows(cards[0]).join(' | ') === 'ElectricBills$50.00 set aside of $95.00 · needs $45.00Bill Tue, Jan 12 · full amount+$45.00 | Car insuranceBills$0.00 set aside of $112.00 · needs $112.00Bill Wed, Jan 13 · full amount+$112.00 | PhoneBills$0.00 set aside of $55.00 · needs $55.00Bill Thu, Jan 14 · full amount+$55.00 | Fun moneyEverydayShare 1 of 2: $0.00 of $40.00 · needs $40.00+$40.00 | FuelEverydayShare 1 of 2: $40.00 of $60.00 · needs $20.00+$20.00', rows(cards[0]).join(' | '));
   assert.ok(rows(cards[1]).join(' | ') === 'RentBills$500.00 · no bill due by Fri, Jan 15 needs it (next bill Mon, Feb 1)can wait | GroceriesEveryday$200.00 · share 2 of 2 · Fri, Jan 15waits for payday | FuelEveryday$60.00 · share 2 of 2 · Fri, Jan 15waits for payday | Fun moneyEveryday$40.00 · share 2 of 2 · Fri, Jan 15waits for payday', rows(cards[1]).join(' | '));
   assert.ok(screenText().includes('$272.00 from this paycheck + $800.00 later = $1,072.00 below target this month.'));
   assert.ok(screenText().includes('January has 2 paydays (Fri, Jan 1 and Fri, Jan 15): a monthly target with no scheduled bill is asked for in 2 equal shares, one for each payday. This is share 1 of 2, for the Fri, Jan 1 payday. Scheduled bills in a budget category that are due on or before Fri, Jan 15, your next payday, are asked for in full.Payday settings ›'), text(cards[0]).slice(-400));
-  // Everything that waits is asked for at the Jan 15 payday (the shares are its, and Rent's Feb 1 bill needs all $500.00): said so.
-  assert.ok(text(cards[1]).includes('Nothing to do here yet. On Jan 15 this list moves up.'));
+  // The shares are the Jan 15 payday's. Rent's bill is due Feb 1: from Jan 15 it is checked against February's money
+  // and what it needs is assigned in February, so January's $500.00 is not said to move up.
+  assert.ok(text(cards[1]).includes('Nothing to do here yet. Each share moves up at its payday; the bill money is not needed by a bill due on or before Fri, Jan 15.') && !text(cards[1]).includes('this list moves up'), text(cards[1]).slice(-300));
   assert.ok(!/[Cc]heck \d of \d/.test(screenText()), 'shares are numbered, not checks');
   assert.ok(cards.every(moneyHidden), 'every amount blurs with Hide balances');
   // Fill this check: Cancel writes nothing; "Whole month instead" asks the whole-month question; Fill fills $272.00.
@@ -360,7 +361,7 @@ test('B1: no bill in a budget category in the window, two without one and one in
 test('B2: Help says what the two lists add up to, when a paid bill stops being counted, and numbers shares', async () => {
   const body = async k => { await act(() => render(null, root)); await act(() => render(h('div', null, HELP[k].body), root)); return screenText(); };
   const split = await body('paysplit');
-  assert.ok(split.includes("The two lists add up to the whole month's Below target total, plus whatever that total does not count: a bill that needs more than its category's target still asks for (or that has no target), and the extra a category needs while its Assigned is below $0.00."), split);
+  assert.ok(split.includes("The two lists add up to the whole month's Below target total, plus whatever that total does not count: a bill that needs more than its category's target still asks for (or that has no target), the extra a category needs while its Assigned is below $0.00, and money for a bill due next month that next month's money doesn't cover (it is assigned in that month, so this month's Below target never counts it)."), split);
   assert.ok(!split.includes("the two add up to the whole month's Below target total.") && split.includes('share 1 of 2 and share 2 of 2') && split.includes('Before the month\'s first payday, share 1 is already asked for, ahead of that payday, so the month starts funded'));
   const bp = await body('beforepayday');
   assert.ok(bp.includes('A bill you already paid stops being counted when its scheduled entry moves on: when the entry is posted, when you enter the payment and confirm it is that bill, or when you skip the entry. If you entered the payment yourself and the bill still shows here, skip its scheduled entry or move its next date (Scheduled).'), bp);
@@ -446,11 +447,11 @@ test('M3: on a payday (Jan 15) the tile list and Needs say "Today is payday" and
   assert.ok(!screenText().includes('your next payday'), 'Feb 1 is never called the next payday on Jan 15');
   // The bills of Jan 12, 13 and 14 were not posted: they count as due today, and the rows say since when they are overdue.
   const m3rows = byCls('frow2').map(text).map(noIcons);
-  assert.ok(m3rows[0] === 'Car insuranceOverdue since Wed, Jan 13 · $112.00 bill$0.00 set aside · needs $112.00Fund $112.00' && m3rows[3] === 'RentDue Mon, Feb 1 · $1,100.00 bill$600.00 set aside · needs $500.00Fund $500.00', m3rows.join(' | '));
+  assert.ok(m3rows[0] === 'Car insuranceOverdue since Wed, Jan 13 · $112.00 bill$0.00 set aside · needs $112.00Fund $112.00' && m3rows[3] === 'RentDue Mon, Feb 1 · $1,100.00 bill$600.00 set aside in February · needs $500.00Fund puts $500.00 into February, the month the bill is due.Fund $500.00', m3rows.join(' | '));
   assert.ok(!screenText().includes('Due Fri, Jan 15'), 'an overdue bill is not said to be due today');
   await click(fundAllBtn());
   d = await again();
-  assert.ok(text(byCls('fempty')[0]) === '✓Nothing to fund before paydayToday is payday. Every scheduled bill in a budget category due on or before Mon, Feb 1, the payday after this one, has its money set aside.Show all categories', text(byCls('fempty')[0]));
+  assert.ok(text(byCls('fempty')[0]) === '✓Nothing to fund before paydayToday is payday. Every scheduled bill in a budget category due on or before Mon, Feb 1, the payday after this one, has its money set aside. A bill due in February is checked against the money its category has in February.Show all categories', text(byCls('fempty')[0]));
   // Needs, switch on.
   d = await setup({ day: 15, split: true, view: 'needs' });
   await show(d);
@@ -459,6 +460,9 @@ test('M3: on a payday (Jan 15) the tile list and Needs say "Today is payday" and
   assert.ok(needRows(c[0])[0] === 'Car insuranceBills$0.00 set aside of $112.00 · needs $112.00Bill overdue since Wed, Jan 13 · full amount+$112.00', needRows(c[0])[0]);
   assert.ok(text(c[0]).includes("This is share 2 of 2, for today's payday (Fri, Jan 15). Scheduled bills in a budget category that are due on or before Mon, Feb 1, the payday after this one, are asked for in full."), text(c[0]).slice(-300));
   assert.ok(!screenText().includes('your next payday') && !screenText().includes('From the next paycheck'));
+  // Rent's Feb 1 bill is asked for in February; the $500.00 January's target still asks for waits, and says why no bill needs it.
+  assert.ok(needRows(c[0]).find(r => r.startsWith('Rent')) === 'RentBills$600.00 set aside in February of $1,100.00 · needs $500.00Bill Mon, Feb 1 · full amount$310.00 goes into February+$310.00', needRows(c[0]).find(r => r.startsWith('Rent')));   // Ready to assign has $310.00: the + funds what it can
+  assert.ok(needRows(c[1]).find(r => r.startsWith('Rent')) === "RentBills$500.00 · January's target, not needed for a bill: what its bills still need is assigned in February. Assigning it in January instead would cover that bill too (what January doesn't use carries into February), so the $500.00 asked for above would no longer be neededcan wait", needRows(c[1]).find(r => r.startsWith('Rent')));
   await click(payTile());
   assert.ok(text(byCls('fhead')[0]).includes('Today is payday. Bills due on or before Mon, Feb 1, the payday after this one, that are not fully funded, earliest first. Then what your targets ask for from this paycheck.'), text(byCls('fhead')[0]));
 });
@@ -617,7 +621,7 @@ test('N3: several overdue bills in one category: oldest first, apart from the on
   await show(await setup({ day: 15, cats, assigned: {}, scheduled }));
   await click(payTile());
   const row = byCls('frow2').map(text).map(noIcons)[0];
-  assert.ok(row.startsWith('GroceriesOverdue since Mon, Dec 28 (also Mon, Jan 4, Mon, Jan 11 and Tue, Jan 12), then due Mon, Jan 18, Mon, Jan 25 and Mon, Feb 1 · $230.00 in 7 bills'), row);
+  assert.ok(row.startsWith('GroceriesOverdue since Mon, Dec 28 (also Mon, Jan 4, Mon, Jan 11 and Tue, Jan 12), then due Mon, Jan 18 and Mon, Jan 25 · $200.00 in 6 bills$61.38 overspent · needs $261.38Due Mon, Feb 1 · $30.00 bill$0.00 set aside in February after its earlier bills · needs $30.00Fund puts $261.38 into January and $30.00 into February, each in the month its bills are due.Fund $291.38'), row);
 });
 
 test('N5: a bill whose category was deleted is counted as not in a budget category, and said so', async () => {
@@ -692,4 +696,278 @@ test('fix pass 3: a waiting total of three weekly bills is dated from the first 
   await click(payTile());
   assert.ok(screenText().includes('Not listed: Electric needs $75.00 more for 3 bills from Mon, Jan 18 to Mon, Feb 1. That is after the Fri, Jan 15 payday, so it can wait for that paycheck.'), screenText().slice(-400));
   assert.ok(!screenText().includes('more by Mon, Jan 18'));
+});
+
+// ---- A bill dated in next month is checked against next month's money (1.75.15) -------------------------------
+// The owner's case, on this file's January clock: paid every other Friday (Jan 22, Feb 5), today Friday Jan 29,
+// the page is January. Rent $2,200.00 is due Feb 1 and Car loan $400.00 Feb 4; January's are paid (Available $0.00).
+const FEB = '2027-02';
+const { fmt: fmtD } = await import('../src/budget.js');
+const AHEADCATS = [['rent', 'Rent', 'Bills', 220000], ['carloan', 'Car loan', 'Bills', 40000], ['elec', 'Electric', 'Bills', 0], ['groc', 'Groceries', 'Everyday', 40000], ['pay', 'Card payoff', 'Cards', 0]];
+const PAID = [{ id: 'r', account_id: 'chk', amount: -220000, date: '2027-01-01', category_id: 'rent', payee: 'Maple Court' }, { id: 'c', account_id: 'chk', amount: -40000, date: '2027-01-05', category_id: 'carloan', payee: 'Demo Auto Finance' }];
+const AHEADBILLS = [sched('s-rent', 'rent', 220000, '2027-02-01', { payee: 'Maple Court' }), sched('s-car', 'carloan', 40000, '2027-02-04', { payee: 'Demo Auto Finance' })];
+/** feb: February's Assigned by category (the owner budgets ahead); the rest as setup(). */
+async function ahead({ feb = {}, jan = {}, scheduled = AHEADBILLS, txs = [], income = 900000, ...o } = {}) {
+  await setup({ pay: BIWEEK, day: 29, cats: AHEADCATS, assigned: { rent: 220000, carloan: 40000, groc: 40000, ...jan }, scheduled, txs: [...PAID, ...txs], income, ...o });
+  for (const [id, a] of Object.entries(feb)) await store.assign(id, FEB, a);
+  await store.db.history.clear(); await store.db.outbox.clear();
+  return load();
+}
+const febAssigned = (d, id) => monthView(d, FEB).groups.flatMap(g => g.rows).find(r => r.id === id).assigned;
+
+test('next month: Rent and Car loan are due in February and February has their money: the tile is quiet and says how it checked', async () => {
+  const d = await ahead({ feb: { rent: 220000, carloan: 70000 } });
+  await show(d);
+  assert.ok(text(payTile()) === 'Before payday✓ $0.00' && hasCls(payTile(), 'ok'), text(payTile()));
+  await click(payTile());
+  assert.ok(text(byCls('fempty')[0]) === '✓Nothing to fund before paydayEvery scheduled bill in a budget category due on or before Fri, Feb 5, your next payday, has its money set aside. A bill due in February is checked against the money its category has in February.Show all categories', text(byCls('fempty')[0]));
+  assert.ok(byCls('frow2').length === 0 && !screenText().includes('Not listed'));
+});
+
+test('next month: February has $150.00 of Car loan\'s $400.00: the row, its Fund into February, the toast, History, and then quiet', async () => {
+  let d = await ahead({ feb: { rent: 220000, carloan: 15000 } });
+  const before = rta(d);
+  await show(d);
+  assert.ok(text(payTile()) === 'Before payday$250.001 bill', text(payTile()));
+  await click(payTile());
+  const head = text(byCls('fhead')[0]);
+  assert.ok(head === `1 bill to fund before payday Show allDue on or before Fri, Feb 5, your next payday, and not fully funded. Earliest first. A bill due in February is checked against the money its category has in February, and what it still needs is assigned there.Fund all · $250.00Ready to assign ${fmtD(before)} · after funding these ${fmtD(before - 25000)} · all of it goes into February`, head);
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'Car loanDue Thu, Feb 4 · $400.00 bill$150.00 set aside in February · needs $250.00Fund puts $250.00 into February, the month the bill is due.Fund $250.00', rows.join(' | '));
+  assert.ok(byCls('frow2').every(moneyHidden) && moneyHidden(byCls('fhead')[0]), 'every amount blurs with Hide balances');
+  const n0 = await store.db.history.count();
+  await click(button('Fund Car loan: $250.00 in February'));
+  d = await again();
+  assert.ok(toasts.pop() === 'Car loan +$250.00 in February');
+  assert.ok(rta(d) === before - 25000 && febAssigned(d, 'carloan') === 40000 && monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === 'carloan').assigned === 40000, 'February\'s Assigned rose by $250.00; January\'s did not move');
+  const hist = (await store.db.history.toArray()).slice(n0);
+  assert.ok(hist.length === 1 && hist[0].label === 'Funded Car loan before payday in February', hist.map(x => x.label).join());
+  assert.ok(text(payTile()) === 'Before payday✓ $0.00' && byCls('frow2').length === 0 && text(byCls('fempty')[0]).includes('has its money set aside. A bill due in February is checked against the money its category has in February.'));
+  // Fund all does the same, and its toast and History entry say where.
+  d = await ahead({ feb: { rent: 200000, carloan: 15000 } });
+  await show(d); await click(payTile());
+  assert.ok(text(fundAllBtn()) === 'Fund all · $450.00' && text(payTile()) === 'Before payday$450.002 bills');
+  const n1 = await store.db.history.count();
+  await click(fundAllBtn());
+  d = await again();
+  assert.ok(toasts.pop() === 'Funded $450.00 before payday: Rent $200.00 in February, Car loan $250.00 in February');
+  const h2 = (await store.db.history.toArray()).slice(n1);
+  assert.ok(h2.length === 2 && new Set(h2.map(x => x.batch)).size === 1 && h2[0].label === 'Funded $450.00 before payday in February', h2.map(x => x.label).join());
+  assert.ok(febAssigned(d, 'rent') === 220000 && febAssigned(d, 'carloan') === 40000 && text(payTile()) === 'Before payday✓ $0.00');
+});
+
+test('next month: one category with a bill this month and one next month, in the list, in Needs with its sum line, and in Fill this check', async () => {
+  // Electric: $100.00 due Jan 30 and $400.00 due Feb 4; January holds $20.00, February has $150.00 assigned. Groceries: $200.00 of $400.00.
+  const o = { scheduled: [...AHEADBILLS, sched('e1', 'elec', 10000, '2027-01-30', { payee: 'Power Co' }), sched('e2', 'elec', 40000, '2027-02-04', { payee: 'Power Co' })], jan: { elec: 2000, groc: 20000 }, feb: { rent: 220000, carloan: 40000, elec: 15000 } };
+  let d = await ahead(o);
+  const before = rta(d);
+  await show(d); await click(payTile());
+  assert.ok(text(payTile()) === 'Before payday$330.002 bills', text(payTile()));
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'ElectricDue Sat, Jan 30 · $100.00 bill$20.00 set aside · needs $80.00Due Thu, Feb 4 · $400.00 bill$150.00 set aside in February after its earlier bills · needs $250.00Fund puts $80.00 into January and $250.00 into February, each in the month its bills are due.Fund $330.00', rows.join(' | '));
+  assert.ok(text(byCls('fhead')[0]).endsWith(`Fund all · $330.00Ready to assign ${fmtD(before)} · after funding these ${fmtD(before - 33000)} · $250.00 of the $330.00 goes into February`), text(byCls('fhead')[0]));
+  await click(button('Fund Electric: $330.00 ($80.00 in January, $250.00 in February)'));
+  d = await again();
+  assert.ok(toasts.pop() === 'Electric +$330.00 ($80.00 in January, $250.00 in February)' && rta(d) === before - 33000 && febAssigned(d, 'elec') === 40000 && text(payTile()) === 'Before payday✓ $0.00');
+  // Needs, switch on.
+  d = await ahead({ ...o, split: true, view: 'needs' });
+  await show(d);
+  const c = needCards();
+  assert.ok(cardHead(c[0]) === 'From this paycheck · paid Fri, Jan 22 $530.00 needed', cardHead(c[0]));
+  assert.ok(needRows(c[0])[0] === 'ElectricBills$20.00 set aside of $100.00 (needs $80.00) · bill $400.00 due in February: $150.00 set aside in February after its earlier bills (needs $250.00) · needs $330.00Bills Sat, Jan 30 and Thu, Feb 4 · full amount$250.00 goes into February+$330.00', needRows(c[0])[0]);
+  assert.ok(screenText().includes("$530.00 from this paycheck + $0.00 later = $530.00: the $200.00 below target this month, plus $80.00 for bills that targets don't cover (Electric $80.00), plus $250.00 for bills due in February that February's money doesn't cover (Electric $250.00)."), text(c[c.length - 1]).slice(-400));
+  assert.ok(text(c[0]).includes('are asked for in full. A bill due in February is checked against the money its category has in February, and what it still needs is assigned there.'), text(c[0]).slice(-400));
+  assert.ok(c.every(moneyHidden), 'every amount blurs with Hide balances');
+  // Fill this check: the dialog says where the money goes; Fill writes each part in its month.
+  const chip = () => find(n => n.localName === 'button' && hasCls(n, 'chip') && /^Fill/.test(text(n)), 'the Fill chip');
+  assert.ok(text(chip()) === 'Fill this check · $530.00');
+  answer = true; await click(chip());
+  assert.ok(asked[0].message === "Assign $530.00 to 2 categories for this paycheck?\n\n• Electric: +$330.00 (bill Jan 30, $250.00 of it into February)\n• Groceries: +$200.00 (share 2 of 2 of its $400.00 target)\n\n$250.00 of this is for bills due in February: it goes into February's Assigned, and comes out of Ready to Assign all the same.\n\nWhole month instead fills January's targets only: the Before payday list would still ask for $330.00 (Electric).", asked[0].message);
+  d = await again();
+  assert.ok(toasts.pop() === 'Filled 2 categories for this paycheck · $250.00 of it in February');
+  assert.ok(rta(d) === before - 53000 && febAssigned(d, 'elec') === 40000 && monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === 'elec').assigned === 10000 && text(payTile()) === 'Before payday✓ $0.00');
+  // The + of a row in Needs: Car loan only short in February.
+  d = await ahead({ split: true, view: 'needs', jan: { groc: 40000 }, feb: { rent: 220000, carloan: 15000 } });
+  await show(d);
+  const c2 = needCards();
+  assert.ok(needRows(c2[0])[0] === 'Car loanBills$150.00 set aside in February of $400.00 · needs $250.00Bill Thu, Feb 4 · full amount$250.00 goes into February+$250.00', needRows(c2[0])[0]);
+  assert.ok(screenText().includes("$250.00 from this paycheck + $0.00 later = $250.00: the $0.00 below target this month, plus $250.00 for bills due in February that February's money doesn't cover (Car loan $250.00)."), text(c2[c2.length - 1]).slice(-300));
+  await click(button('Add $250.00 to Car loan in February'));
+  d = await again();
+  assert.ok(toasts.pop() === 'Car loan +$250.00 in February · funded for its bill' && febAssigned(d, 'carloan') === 40000 && text(payTile()) === 'Before payday✓ $0.00');
+});
+
+test('next month: an overspent category whose bill is due in February says so, and asks for the overspending in February', async () => {
+  // Electric: $80.00 spent with nothing assigned (debit), its $400.00 bill is due Feb 4.
+  const d = await ahead({ scheduled: [...AHEADBILLS, sched('e2', 'elec', 40000, '2027-02-04', { payee: 'Power Co' })], feb: { rent: 220000, carloan: 40000 }, txs: [{ id: 'o', account_id: 'chk', amount: -8000, date: '2027-01-20', category_id: 'elec', payee: 'Corner Shop' }] });
+  await show(d); await click(payTile());
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'ElectricDue Thu, Feb 4 · $400.00 bill$80.00 overspent in February · needs $480.00Fund puts $480.00 into February, the month the bill is due.Fund $480.00', rows.join(' | '));
+});
+
+// ---- QA round on the next-month rule ---------------------------------------------------------------------------
+const janAssigned = (d, id) => monthView(d, M).groups.flatMap(g => g.rows).find(r => r.id === id).assigned;
+const fillChip = () => find(n => n.localName === 'button' && hasCls(n, 'chip') && /^Fill/.test(text(n)), 'the Fill chip');
+// Electric: $100.00 due Jan 30 and $400.00 due Feb 4; January holds $20.00, February has $150.00 assigned. Groceries: $200.00 of $400.00.
+const BOTH = { scheduled: [...AHEADBILLS, sched('e1', 'elec', 10000, '2027-01-30', { payee: 'Power Co' }), sched('e2', 'elec', 40000, '2027-02-04', { payee: 'Power Co' })], jan: { elec: 2000, groc: 20000 }, feb: { rent: 220000, carloan: 40000, elec: 15000 } };
+
+test('QA D1: one tap that writes two months is one History entry and one Undo: the Needs +, the list\'s Fund, Fill this check', async () => {
+  /** What the tap just made, as the toast's Undo finds it (the latest change), then that Undo. */
+  const one = async (n0, label, rows) => {
+    const hist = (await store.db.history.toArray()).slice(n0);
+    assert.ok(hist.length === rows && new Set(hist.map(x => x.batch)).size === 1, `one History entry for ${rows} writes: ${hist.map(x => `${x.batch.slice(0, 4)} ${x.label}`).join(' | ')}`);
+    assert.ok(hist[0].label === label && hist.slice(1).every(x => !x.label), hist.map(x => x.label).join(' | '));
+    const latest = (await store.historyList(3))[0];
+    assert.ok(latest.batch === hist[0].batch && latest.label === label && latest.count === rows);
+    await store.undoBatch(latest.batch);
+    return again();
+  };
+  // The + of the Needs row.
+  let d = await ahead({ ...BOTH, split: true, view: 'needs' });
+  const before = rta(d);
+  await show(d);
+  let n0 = await store.db.history.count();
+  await click(button('Add $330.00 to Electric ($80.00 in January, $250.00 in February)'));
+  d = await again();
+  assert.ok(toasts.pop() === 'Electric +$330.00 ($80.00 in January, $250.00 in February) · funded for its bills' && janAssigned(d, 'elec') === 10000 && febAssigned(d, 'elec') === 40000 && rta(d) === before - 33000);
+  d = await one(n0, 'Funded Electric before payday ($80.00 in January, $250.00 in February)', 2);
+  assert.ok(janAssigned(d, 'elec') === 2000 && febAssigned(d, 'elec') === 15000 && rta(d) === before, 'one Undo takes both months back');
+  assert.ok(text(payTile()) === 'Before payday$530.002 to fund', text(payTile()));
+  // Ready to assign has $100.00: the + funds $80.00 in January and $20.00 in February, still one change.
+  d = await ahead({ ...BOTH, split: true, view: 'needs', income: 900000 - before + 10000 });
+  if (rta(d) === 10000) {
+    await show(d);
+    n0 = await store.db.history.count();
+    await click(button('Add $100.00 to Electric ($80.00 in January, $20.00 in February)'));
+    d = await again();
+    const said = toasts.pop();
+    assert.ok(said === 'Electric +$100.00 ($80.00 in January, $20.00 in February) ($230.00 still needed from this paycheck)', said);
+    d = await one(n0, 'Funded Electric before payday ($80.00 in January, $20.00 in February)', 2);
+    assert.ok(janAssigned(d, 'elec') === 2000 && febAssigned(d, 'elec') === 15000 && rta(d) === 10000);
+  } else assert.fail('the short budget should leave $100.00 in Ready to assign, has ' + fmtD(rta(d)));
+  // A + that writes one month only stays the plain assignment it was.
+  d = await ahead({ split: true, view: 'needs', jan: { groc: 40000 }, feb: { rent: 220000, carloan: 15000 } });
+  await show(d);
+  n0 = await store.db.history.count();
+  await click(button('Add $250.00 to Car loan in February'));
+  let hist = (await store.db.history.toArray()).slice(n0);
+  assert.ok(hist.length === 1 && febAssigned(await again(), 'carloan') === 40000, hist.map(x => x.label).join(' | '));
+  // The list's Fund on the same row.
+  d = await ahead(BOTH);
+  await show(d); await click(payTile());
+  n0 = await store.db.history.count();
+  await click(button('Fund Electric: $330.00 ($80.00 in January, $250.00 in February)'));
+  d = await one(n0, 'Funded Electric before payday ($80.00 in January, $250.00 in February)', 2);
+  assert.ok(janAssigned(d, 'elec') === 2000 && febAssigned(d, 'elec') === 15000);
+  // Fund all.
+  n0 = await store.db.history.count();
+  await click(fundAllBtn());
+  d = await one(n0, 'Funded $330.00 before payday ($80.00 in January, $250.00 in February)', 2);
+  assert.ok(janAssigned(d, 'elec') === 2000 && febAssigned(d, 'elec') === 15000);
+  // Fill this check: three writes (Electric in two months, Groceries), one change.
+  d = await ahead({ ...BOTH, split: true, view: 'needs' });
+  await show(d);
+  n0 = await store.db.history.count();
+  answer = true; await click(fillChip());
+  d = await again();
+  assert.ok(janAssigned(d, 'elec') === 10000 && febAssigned(d, 'elec') === 40000 && janAssigned(d, 'groc') === 40000);
+  d = await one(n0, 'Fill this check', 3);
+  assert.ok(janAssigned(d, 'elec') === 2000 && febAssigned(d, 'elec') === 15000 && janAssigned(d, 'groc') === 20000 && rta(d) === before);
+});
+
+test('QA D4, D7: a Needs row with earlier bills names the later month\'s bill as that; "the month the bills are due" for several', async () => {
+  // January's $100.00 bill is covered, so only February's is asked for, after the earlier bill.
+  let d = await ahead({ ...BOTH, jan: { elec: 10000, groc: 40000 }, split: true, view: 'needs' });
+  await show(d);
+  assert.ok(needRows(needCards()[0])[0] === 'ElectricBillsbill $400.00 due in February: $150.00 set aside in February after its earlier bills · needs $250.00Bill Thu, Feb 4 · full amount$250.00 goes into February+$250.00', needRows(needCards()[0])[0]);
+  assert.ok(!/earlier bills of/.test(screenText()) && needCards().every(moneyHidden));
+  // Two bills in February (Feb 2 and Feb 4), nothing in January.
+  d = await ahead({ scheduled: [...AHEADBILLS, sched('e1', 'elec', 10000, '2027-02-02', { payee: 'Power Co' }), sched('e2', 'elec', 40000, '2027-02-04', { payee: 'Power Co' })], feb: { rent: 220000, carloan: 40000, elec: 15000 } });
+  await show(d); await click(payTile());
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'ElectricDue Tue, Feb 2 and Thu, Feb 4 · $500.00 in 2 bills$150.00 set aside in February · needs $350.00Fund puts $350.00 into February, the month the bills are due.Fund $350.00', rows.join(' | '));
+});
+
+test('QA D6: Fill this check says what "Whole month instead" would leave on the Before payday list', async () => {
+  // Groceries: share 2 of 2, $200.00. Car loan: $250.00 into February. The whole month is Groceries' $200.00 only.
+  const o = { split: true, view: 'needs', jan: { groc: 20000 }, feb: { rent: 220000, carloan: 15000 } };
+  let d = await ahead(o);
+  await show(d);
+  assert.ok(text(fillChip()) === 'Fill this check · $450.00');
+  answer = q => (q.title === 'Fill this check' ? 'alt' : true); await click(fillChip());
+  assert.ok(asked[0].alt === 'Whole month instead · $200.00');
+  assert.ok(asked[0].message === "Assign $450.00 to 2 categories for this paycheck?\n\n• Car loan: +$250.00 (bill Feb 4, into February)\n• Groceries: +$200.00 (share 2 of 2 of its $400.00 target)\n\n$250.00 of this is for bills due in February: it goes into February's Assigned, and comes out of Ready to Assign all the same.\n\nWhole month instead fills January's targets only: $250.00 for bills due in February would still need funding (Car loan).", asked[0].message);
+  // ... and that is what it leaves.
+  d = await again();
+  assert.ok(asked.length === 2 && asked[1].title === 'Fill to targets' && janAssigned(d, 'groc') === 40000 && febAssigned(d, 'carloan') === 15000);
+  assert.ok(text(payTile()) === 'Before payday$250.001 bill', text(payTile()));
+  // A bill of this month beyond its target is left too: Electric (no target) needs $80.00 in January and $250.00 in February.
+  d = await ahead({ ...BOTH, split: true, view: 'needs' });
+  await show(d);
+  asked.length = 0; await click(fillChip());
+  assert.ok(asked[0].message.endsWith("\n\nWhole month instead fills January's targets only: the Before payday list would still ask for $330.00 (Electric)."), asked[0].message);
+  d = await again();
+  assert.ok(text(payTile()) === 'Before payday$330.002 bills', text(payTile()));
+  // Nothing would be left: nothing is said (the mockups' budget, all in January).
+  setDay(6);
+  d = await setup({ split: true, view: 'needs' });
+  await show(d);
+  answer = false; await click(fillChip());
+  assert.ok(asked[0].alt === 'Whole month instead · $1,072.00' && !asked[0].message.includes('Whole month instead'), asked[0].message);
+});
+
+test('QA D5: a waiting target that would also cover the category\'s February bill says so; "Whole month instead" then leaves nothing', async () => {
+  // Gym: target $400.00, nothing assigned or spent in January, February has $150.00, its $400.00 bill is due Feb 4.
+  const o = { cats: [...AHEADCATS.slice(0, 4), ['gym', 'Gym', 'Bills', 40000], AHEADCATS[4]], scheduled: [...AHEADBILLS, sched('s-gym', 'gym', 40000, '2027-02-04', { payee: 'Demo Fitness' })], feb: { rent: 220000, carloan: 40000, gym: 15000 }, split: true, view: 'needs' };
+  let d = await ahead(o);
+  await show(d);
+  const c = needCards();
+  assert.ok(needRows(c[0])[0] === 'GymBills$150.00 set aside in February of $400.00 · needs $250.00Bill Thu, Feb 4 · full amount$250.00 goes into February+$250.00', needRows(c[0])[0]);
+  assert.ok(needRows(c[1])[0] === "GymBills$400.00 · January's target, not needed for a bill: what its bills still need is assigned in February. Assigning it in January instead would cover that bill too (what January doesn't use carries into February), so the $250.00 asked for above would no longer be neededcan wait", needRows(c[1])[0]);
+  assert.ok(screenText().includes('$250.00 from this paycheck + $400.00 later = $650.00') && c.every(moneyHidden));
+  // The dialog has nothing to add about "Whole month instead": it fills the target, and the bill's row goes.
+  answer = q => (q.title === 'Fill this check' ? 'alt' : true); await click(fillChip());
+  assert.ok(asked[0].alt === 'Whole month instead · $400.00' && !asked[0].message.includes('Whole month instead fills'), asked[0].message);
+  d = await again();
+  assert.ok(janAssigned(d, 'gym') === 40000 && febAssigned(d, 'gym') === 15000 && text(payTile()) === 'Before payday✓ $0.00', text(payTile()));
+  // January already has $300.00 of the target and February's Assigned is -$150.00: the other $100.00 would not cover the bill's $250.00, and nothing says it would.
+  d = await ahead({ ...o, jan: { gym: 30000 }, feb: { ...o.feb, gym: -15000 } });
+  await show(d);
+  const later = needRows(needCards()[1])[0];
+  assert.ok(later === "GymBills$100.00 · January's target, not needed for a bill: what its bills still need is assigned in Februarycan wait", later);
+});
+
+test('holes #38, #54: card overspending that rolls before the bill is said in the row; a next-month bill\'s bar shows that month\'s money', async () => {
+  // Electric: $80.00 on the card in January with nothing assigned, rolling on; its $400.00 bill is due Feb 4.
+  const o = { scheduled: [...AHEADBILLS, sched('e2', 'elec', 40000, '2027-02-04', { payee: 'Power Co' })], feb: { rent: 220000, carloan: 40000, elec: 10000 }, txs: [{ id: 'o', account_id: 'visa', amount: -8000, date: '2027-01-20', category_id: 'elec', payee: 'Corner Shop' }], prefs: { roll_card_overspending: '1' } };
+  let d = await ahead(o);
+  assert.ok(monthView(d, FEB).groups.flatMap(g => g.rows).find(r => r.id === 'elec').available === 2000, 'February\'s page shows $20.00: the $100.00 less the $80.00');
+  await show(d); await click(payTile());
+  const rows = byCls('frow2').map(text).map(noIcons);
+  assert.ok(rows.join(' | ') === 'ElectricDue Thu, Feb 4 · $400.00 bill$100.00 set aside in February (counting $80.00 of card overspending that moves to Card payoff before then) · needs $300.00Fund puts $300.00 into February, the month the bill is due.Fund $300.00', rows.join(' | '));
+  assert.ok(byCls('frow2').every(moneyHidden));
+  d = await ahead({ ...o, split: true, view: 'needs' });
+  await show(d);
+  const card = needCards()[0], row = () => all(card).find(n => hasCls(n, 'needrow') && text(n).includes('Electric'));
+  assert.ok(noIcons(text(row())) === 'ElectricBills$100.00 set aside in February (counting $80.00 of card overspending that moves to Card payoff before then) of $400.00 · needs $300.00Bill Thu, Feb 4 · full amount$300.00 goes into February+$300.00', noIcons(text(row())));
+  // The bar: $100.00 of $400.00 (February's money), not January's Available (-$80.00, which would be an empty bar).
+  const bar = r => { const i = all(r).find(n => n.localName === 'i' && n.parentNode && hasCls(n.parentNode, 'thin')); return typeof i.style === 'string' ? i.style : (i.style.cssText ?? i.attributes.style); };
+  assert.ok(bar(row()) === 'width:25%', String(bar(row())));
+  // Car loan: January's Available is $0.00, February has $150.00 of the $400.00.
+  d = await ahead({ split: true, view: 'needs', jan: { groc: 40000 }, feb: { rent: 220000, carloan: 15000 } });
+  await show(d);
+  assert.ok(bar(all(needCards()[0]).find(n => hasCls(n, 'needrow'))) === 'width:38%');
+  // A row in two months: what both hold for their bills ($20.00 and $150.00 of $500.00).
+  d = await ahead({ ...BOTH, split: true, view: 'needs' });
+  await show(d);
+  assert.ok(bar(all(needCards()[0]).find(n => hasCls(n, 'needrow'))) === 'width:34%');
+});
+
+test('QA D3 on screen: the note names what is beyond the bill as February\'s Available, and every amount blurs', async () => {
+  // Electric: $94.11 overspent in January (debit); its $57.02 bill is due Feb 10, after the Feb 5 payday; February has $57.02 assigned.
+  const d = await ahead({ scheduled: [...AHEADBILLS, sched('e3', 'elec', 5702, '2027-02-10', { payee: 'Power Co' })], feb: { rent: 220000, carloan: 40000, elec: 5702 }, txs: [{ id: 'o', account_id: 'chk', amount: -9411, date: '2027-01-20', category_id: 'elec', payee: 'Corner Shop' }] });
+  await show(d); await click(payTile());
+  const note = byCls('fnote').find(n => text(n).startsWith('Not listed'));
+  assert.ok(text(note) === 'Not listed: Electric needs $94.11 more by Wed, Feb 10: its $57.02 bill and the $37.09 its Available in February is below $0.00, which counts the $94.11 it is overspent now. That is after the Fri, Feb 5 payday, so it can wait for that paycheck.', text(note));
+  assert.ok(moneyHidden(note));
 });

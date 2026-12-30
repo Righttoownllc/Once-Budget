@@ -42,7 +42,7 @@ export function Report({ data, month: m0 }) {
             <tr><td>Spent from categories</td><td class="num"><span class="money">{fmt(-spent)}</span></td></tr>
             <tr><td>Assigned this month</td><td class="num"><span class="money">{fmt(v.totals.assigned)}</span></td></tr>
             <tr><td>Available in categories</td><td class="num"><span class="money">{fmt(v.totals.available)}</span></td></tr>
-            <tr><td>Ready to assign</td><td class="num"><span class="money">{fmt(v.ready_to_assign)}</span></td></tr>
+            {month >= ym() && <tr><td>Ready to assign</td><td class="num"><span class="money">{fmt(v.ready_to_assign)}</span></td></tr>}
           </tbody>
         </table></div>
 

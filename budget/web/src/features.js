@@ -1086,6 +1086,37 @@ export function coverSources(data, month, v = monthView(data, month), { exclude 
 }
 
 /**
+ * coverSources for an EARLIER month's page (month < this month). Money taken from a category in an earlier
+ * month comes off its Available in that month and in every month since, so a category can only give what
+ * it has kept the whole time: `cap`, the least its Available has been at the end of any month from `month`
+ * through this one (never more than it has today, never more than it had then; nothing if it was at or
+ * below $0.00 at any of those month ends). Taking up to `cap` leaves no month from `month` to this one
+ * below $0.00 in that category.
+ * The list itself is TODAY's (coverSources of this month: what is free, kept for a bill or saved now, with
+ * today's paydays), because it is today's money that moves; each entry's `available` is today's. Then, per
+ * category: the free part is cut to `cap` (`only`: true, `had`: what it was); money kept for a bill or for
+ * day-to-day spending is offered only when all of it, together with the category's free part, fits in `cap`
+ * (else that entry is left out: its figures are about the whole kept amount); a savings goal is cut to `cap`
+ * (`only`, `had`). Categories with nothing to give are dropped. Same shape as coverSources, plus `past`:
+ * true and `caps`: { categoryId: cap }.
+ */
+export function coverSourcesPast(data, month, { exclude = [], t0 = today() } = {}) {
+  const now = t0.slice(0, 7);
+  const src = coverSources(data, now, monthView(data, now), { exclude, t0 });
+  const caps = {};
+  for (let m = month; m <= now; m = addMonths(m, 1)) {
+    for (const g of monthView(data, m).groups) for (const r of g.rows) caps[r.id] = Math.min(caps[r.id] ?? Infinity, r.available);
+  }
+  const cap = id => Math.max(0, caps[id] ?? 0);
+  const cut = x => (x.amount > cap(x.id) ? { ...x, had: x.amount, amount: cap(x.id), only: true } : x);
+  const free = src.free.map(cut).filter(x => x.amount > 0);
+  // An item's `free` is its category's free part: a suggested mix can take both, so both must fit.
+  const items = src.items.filter(x => Math.max(0, x.free) + x.amount <= cap(x.id));
+  const goals = src.goals.map(cut).filter(x => x.amount > 0);
+  return { ...src, free, items, before: items.filter(x => x.bucket === 'before'), after: items.filter(x => x.bucket === 'after'), goals, past: true, caps: Object.fromEntries(Object.keys(caps).map(id => [id, cap(id)])) };
+}
+
+/**
  * The suggested way to cover `left`: free money first (Ready to Assign, then the free list as given),
  * each taken whole, the last one partly. If that's not enough, all of it plus the after-payday bill
  * with the latest due date. Otherwise null.
@@ -1687,8 +1718,9 @@ export function payoffAssignFor(data, month, x) {
  * Whether money can be put INTO the payoff category on `month`'s page (Add, Move… in, Fund, Fill to
  * targets): on this month's (`now`) only. On another month's page, later or earlier, no assignment costs
  * that month and this one the same amount (see payoffAssignFor), so those actions aren't offered there: the
- * page points to this month's instead. (A typed Assigned is still written as typed, and Fill to targets on
- * an earlier month's page still includes the category, written literally: see fillToTargets.)
+ * page points to this month's instead. (A typed Assigned is still written as typed. fillToTargets still
+ * lists the category for an earlier month, written literally; the screens that fill an earlier month, the
+ * Budget page's chip and Review's "Fill to targets", leave it out, as they do from "Assign like".)
  */
 export const payoffFundable = (month, now = ym()) => month === now;
 /**

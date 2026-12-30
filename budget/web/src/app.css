@@ -1023,6 +1023,12 @@ button.warn.recon > :last-child { flex: 0 1 auto; white-space: normal; }
 /* bank check: a little tighter so it fits a small phone */
 .readysheet .card.inner { padding: 10px 12px; }
 .readysheet .rl { padding: 1px 0; }
+/* An earlier month's checks: the amount keeps its line whole (the label wraps, the amount is never squeezed or
+   cut), and the explanation of a line sits under it at full width instead of beside the amount. */
+.mcheck .ln > .money, .readysheet .rl > .money { flex: none; }
+.mcheck .ln > span:first-child, .readysheet .rl > span:first-child { min-width: 0; overflow-wrap: break-word; }
+.mcheck .ln { gap: 8px; }
+.pastln { display: block; overflow-wrap: break-word; margin: -1px 0 2px; }
 
 /* ---- payday schedule ---- */
 .paycard { gap: 8px; }

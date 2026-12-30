@@ -2,7 +2,7 @@ import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { useUI, useModal, confirmUndo, nav } from '../main.jsx';
 import { historyList, undoBatch } from '../store.js';
-import { monthView, monthLabel, addMonths, fmt, ym } from '../budget.js';
+import { monthView, readyToAssign, monthLabel, addMonths, fmt, ym } from '../budget.js';
 import { netWorthSeries, fillToTargets, ageOfMoney, isClosedMonth } from '../features.js';
 import { assign, beginBatch, endBatch } from '../store.js';
 import { CoverSheet } from './Cover.jsx';
@@ -14,7 +14,8 @@ export function Review({ data, month, onClose }) {
   useModal(onClose);
   const v = monthView(data, month);
   const next = addMonths(month, 1);
-  const vNext = monthView(data, next);
+  // Ready to assign for "Start <next month>": a next month that is itself over shows today's (readyToAssign).
+  const rtaNext = readyToAssign(data, next);
   const onBudget = new Set(data.accounts.filter(a => a.on_budget).map(a => a.id));
   const spentByGroup = v.groups.map(g => ({ name: g.name, spent: -Math.min(0, g.activity) })).filter(g => g.spent > 0).sort((a, b) => b.spent - a.spent);
   const spent = spentByGroup.reduce((s, g) => s + g.spent, 0);
@@ -24,7 +25,9 @@ export function Review({ data, month, onClose }) {
   const cur = nw.find(p => p.month === month), prev = nw.find(p => p.month === addMonths(month, -1));
   const nwDelta = cur && prev ? cur.net - prev.net : null;
   const aom = ageOfMoney(data, `${month}-28`);
-  const fills = fillToTargets(data, next);
+  // A next month that is over too: the card payoff category is left out, as on that month's own page
+  // (money isn't moved into it on an earlier month's page), so the total is what today's figure falls by.
+  const fills = fillToTargets(data, next).filter(f => next >= ym() || f.id !== payoffId);
   const fillTotal = fills.reduce((s, f) => s + f.add, 0);
   const isPast = month < ym();
   // Card overspending rolled into the payoff category at the end of this month (one history batch).
@@ -72,10 +75,10 @@ export function Review({ data, month, onClose }) {
         )}
         {isPast && (
           <div class="col" style="gap:6px">
-            <span class="eyebrow">Start {monthLabel(next).split(' ')[0]}</span>
-            <span class="head">Ready to assign in {monthLabel(next).split(' ')[0]}: <b class="money">{fmt(vNext.ready_to_assign)}</b>{moneyText(fills.length ? ` · targets need ${fmt(fillTotal)}` : '')}</span>
+            <span class="eyebrow">{next < ym() ? `${monthLabel(next).split(' ')[0]}'s targets` : `Start ${monthLabel(next).split(' ')[0]}`}</span>
+            <span class="head">Ready to assign {next < ym() ? 'today' : `in ${monthLabel(next).split(' ')[0]}`}: <b class="money">{fmt(rtaNext)}</b>{moneyText(fills.length ? ` · ${next < ym() ? `${monthLabel(next).split(' ')[0]}'s ` : ''}targets need ${fmt(fillTotal)}` : '')}</span>
             <div class="row" style="flex-wrap:wrap">
-              {fills.length > 0 && <button class="primary" onClick={fillNext} disabled={vNext.ready_to_assign <= 0}>Fill to targets</button>}
+              {fills.length > 0 && <button class="primary" onClick={fillNext} disabled={rtaNext <= 0}>Fill to targets</button>}
               <button onClick={onClose}>I'll assign by hand</button>
             </div>
           </div>

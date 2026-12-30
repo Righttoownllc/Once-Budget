@@ -37,7 +37,7 @@ export function Grid({ data }) {
             <tr><th class="sticky"></th>{months.map(() => <><th class="sub">Assigned</th><th class="sub">Spent</th><th class="sub">Avail.</th></>)}</tr>
           </thead>
           <tbody>
-            <tr class="tot"><td class="sticky">Ready to assign</td>{months.map(m => <><td></td><td></td><td class={'r money ' + (views[m].ready_to_assign < 0 ? 'neg' : 'pos')}>{m < ym() ? <span class="muted">—</span> : fmt(views[m].ready_to_assign)}</td></>)}</tr>
+            <tr class="tot"><td class="sticky">Ready to assign</td>{months.map(m => <><td></td><td></td><td class={'r money ' + (m < ym() ? 'muted' : views[m].ready_to_assign < 0 ? 'neg' : 'pos')}>{m < ym() ? <span class="muted">—</span> : fmt(views[m].ready_to_assign)}</td></>)}</tr>
             {groups.map(g => (
               <>
                 <tr class="grp"><td class="sticky" colSpan={1}>{g.name}</td>{months.map(m => { const gg = views[m].groups.find(x => x.id === g.id) || { assigned: 0, activity: 0, available: 0 }; return <><td class="r money">{fmt(gg.assigned)}</td><td class="r money">{fmt(gg.activity)}</td><td class={'r money ' + (gg.available < 0 ? 'neg' : '')}>{fmt(gg.available)}</td></>; })}</tr>
@@ -95,7 +95,7 @@ function PhoneGrid({ data, months, views, groups, cell }) {
         <table class="pgrid">
           <thead><tr><th class="sticky">Category</th>{months.map(m => <th class={m === ym() ? 'cur' : ''}>{monthLabel(m).slice(0, 3)}</th>)}</tr></thead>
           <tbody>
-            {metric === 'available' && <tr class="tot"><td class="sticky">Ready to assign</td>{months.map(m => { const v = views[m].ready_to_assign; return <td class={'money ' + (v < 0 ? 'neg' : v > 0 ? 'pos' : 'muted')}>{whole(v)}</td>; })}</tr>}
+            {metric === 'available' && <tr class="tot"><td class="sticky">Ready to assign</td>{months.map(m => { const v = views[m].ready_to_assign; return m < ym() ? <td class="muted">—</td> : <td class={'money ' + (v < 0 ? 'neg' : v > 0 ? 'pos' : 'muted')}>{whole(v)}</td>; })}</tr>}
             {groups.map(g => (
               <>
                 <tr class="grp"><td class="sticky">{g.name}</td>{months.map(m => { const gg = views[m].groups.find(x => x.id === g.id); const v = !gg ? 0 : metric === 'assigned' ? gg.assigned : metric === 'spent' ? -gg.activity : gg.available; return <td class={'money ' + cls(v)}>{whole(v)}</td>; })}</tr>

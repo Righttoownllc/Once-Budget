@@ -474,7 +474,8 @@ test('Money check on the Budget screen no longer lists overspending', () => {
   const blk = b.slice(b.indexOf('{/* 5. Money check'), b.indexOf('<PlanCheck data={data}'));
   assert.doesNotMatch(blk, /mc\.overspent|overspentToFix|ot\.fix|payoffDebt|Cover all/, 'no overspending, no card debt to fund');
   assert.match(blk, /\$\{fixN\} to fix/, 'the "to fix" pill counts moneyCheckFixes: the bookkeeping items and an off Unaccounted line');
-  assert.match(b, /moneyCheckFixes = \(mc, T\) => T\.check\.count \+ \(mc\.unaccounted !== 0 \? 1 : 0\)/);
+  // The Unaccounted line is what the list leaves (moneyCheckLeft: money taken from later months that Ready to assign counts is a line of its own).
+  assert.match(b, /moneyCheckFixes = \(mc, T\) => T\.check\.count \+ \(moneyCheckLeft\(mc\) !== 0 \? 1 : 0\)/);
   assert.match(blk, /<CheckItems data=\{data\} mc=\{mc\} ui=\{ui\} \/>/);
 });
 

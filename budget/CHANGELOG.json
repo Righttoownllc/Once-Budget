@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.75.16",
+    "date": "2026-12-29",
+    "changes": [
+      "Before payday: a bill due next month now counts the money already assigned in that month. Example: Rent $1,200.00 due Jan 3 with $1,200.00 assigned in January is no longer listed in December; with $700.00 assigned in January it asks for $500.00. Fund puts that money into the month the bill is due, and the row and the toast say so",
+      "Funding that writes into two months is one History entry, and one Undo takes all of it back",
+      "Fill this check: when Whole month instead would leave bills in a later month unfunded, the dialog says how much",
+      "Earlier months now show today's Ready to assign, labelled Ready to assign · today, instead of a figure for that month that went below $0.00 as soon as later months were budgeted. Money check, Bank check, Cover and Fill to targets on an earlier month work from that month's end and from today's money; the tables show a dash for Ready to assign in earlier months",
+      "Money check: money taken from a later month to cover overspending is now its own + line, so the list closes at $0.00 and the pill no longer says 1 to fix for it",
+      "A dialog taller than the screen now opens at its title instead of scrolled to its buttons"
+    ]
+  },
+  {
     "version": "1.75.15",
     "date": "2026-12-29",
     "changes": [

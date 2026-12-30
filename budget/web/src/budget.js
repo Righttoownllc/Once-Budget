@@ -89,6 +89,20 @@ export function monthView(data, month, raw = false) {
   if (!v) memo.set(key, v = computeMonthView(data, month, raw));
   return v;
 }
+/**
+ * Ready to assign as a month's page shows it. This month and later ones: the month's own. An earlier
+ * month: TODAY's, the same figure this month's page shows, because only money you have now can be
+ * assigned, whichever month you are looking at (assigning in an earlier month moves today's figure, since
+ * the category's Available carries forward). An earlier month's own ready_to_assign from monthView is
+ * bookkeeping only (it stops counting cash at that month's end but takes off everything assigned since,
+ * so it is far below $0.00 in any budget that goes on); the borrow rules and the identities read it,
+ * nothing shows it.
+ * readyMonth: the month the figure is of; readyView: that month's view (its held and borrowed notes
+ * belong to the figure); readyToAssign: the figure.
+ */
+export const readyMonth = (month, now = ym()) => (month < now ? now : month);
+export const readyView = (data, month, now = ym()) => monthView(data, readyMonth(month, now));
+export const readyToAssign = (data, month, now = ym()) => readyView(data, month, now).ready_to_assign;
 function computeMonthView({ accounts, groups, categories, months, txs, prefs }, month, raw) {
   const onBudget = new Set(accounts.filter(a => a.on_budget).map(a => a.id));
   const assignedNow = {}, assignedThrough = {}, actNow = {}, actThrough = {};
@@ -952,6 +966,31 @@ export function coverageAll(data, month) {
   const memo = dataMemo(coverMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs]);
   let c = memo.get(month);
   if (!c) memo.set(month, c = computeCoverage(data, month));
+  return c;
+}
+const asOfMemo = new WeakMap();
+/**
+ * coverageAll as it stood at the end of `month`: the same sums over the budget with everything after
+ * that month left out (transactions dated after its last day, and what is assigned in later months).
+ * coverageAll(data, month) itself reads a card's whole balance, so in an earlier month it counts
+ * purchases and payments made since; this is for a statement about the month's end (the Bank check of
+ * an earlier month). What that leaves in and out:
+ *  - a card's debt is its balance at the month's end: a payment dated later has not been made yet, a
+ *    purchase dated later is not owed yet;
+ *  - money put into, or taken back out of, the payoff category in a later month is not counted (a
+ *    take-back is an assignment in the month it was made in);
+ *  - a roll counts with the month it rolled ('rolled:M' and its assignments are in M, whenever the roll
+ *    was run), and a cover counts in the month it was written in, as that month's page shows them: later
+ *    months' rolls and covers are not read for `month` by anything here.
+ * With nothing after `month` it is coverageAll(data, month), the same object. Cached; read-only.
+ */
+export function coverageAsOf(data, month) {
+  const memo = dataMemo(asOfMemo, [data.txs, data.months, data.accounts, data.categories, data.groups, data.prefs]);
+  let c = memo.get(month);
+  if (!c) {
+    const txs = data.txs.filter(t => t.date.slice(0, 7) <= month), months = data.months.filter(b => b.month <= month);
+    memo.set(month, c = coverageAll(txs.length === data.txs.length && months.length === data.months.length ? data : { ...data, txs, months }, month));
+  }
   return c;
 }
 function computeCoverage(data, month) {
